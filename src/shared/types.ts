@@ -124,6 +124,15 @@ export interface AddRequest {
   dir: string;
   /** playlist only */
   selectedIndexes: number[] | null;
+  /** A hand-off from the browser (A3): main then uses its stored url, probe and headers, not the window's. */
+  handoffId?: string | null;
+}
+
+/** What the window takes for a hand-off dialog: never a referer or a User-Agent. */
+export interface HandoffOffer {
+  handoffId: string;
+  url: string;
+  probe: ProbeResult;
 }
 
 export type JobVerb = 'pause' | 'resume' | 'cancel' | 'retry' | 'remove' | 'removeWithFile';
@@ -239,4 +248,14 @@ export interface FetchlyApi {
   pairings(): Promise<PairingsView>;
   /** Removes one pairing: its token stops working at once. */
   unpair(id: string): Promise<Result<null>>;
+  /** A browser hand-off is ready to take (no payload). Returns the function that stops listening. */
+  onHandoff(cb: () => void): () => void;
+  /** The hand-off waiting for its dialog, or null. */
+  handoffTake(): Promise<HandoffOffer | null>;
+  /** The hand-off dialog is showing; false = that hand-off has ended, close the dialog. */
+  handoffShown(id: string): Promise<boolean>;
+  /** The window cannot show the hand-off (its own add dialog is open, or the install screen). */
+  handoffDeclined(id: string): Promise<boolean>;
+  /** The hand-off dialog was closed without adding. */
+  handoffClose(id: string): Promise<boolean>;
 }

@@ -161,3 +161,66 @@ export interface StatusResponse {
 /** POST /v1/unpair. */
 export type UnpairRequest = Record<string, never>;
 export type UnpairResponse = Record<string, never>;
+
+/** The longest hand-off url, in UTF-16 code units. */
+export const URL_MAX = 8192;
+/** The longest page title, in UTF-16 code units. */
+export const TITLE_MAX = 512;
+/** The most candidates in one hand-off (A4; A3 accepts only []). */
+export const CANDIDATES_MAX = 20;
+/** The most cookies in one hand-off (A5; A3 accepts only null). */
+export const COOKIES_MAX = 300;
+/** The longest `message` of a hand-off result, in UTF-16 code units. */
+export const MESSAGE_MAX = 300;
+/** A hand-off request id: 16 random bytes, base64url without padding. */
+export const REQUEST_ID_RE = /^[A-Za-z0-9_-]{22}$/u;
+
+/** Every outcome of a hand-off (architecture section 3). */
+export const OUTCOMES = ['opened', 'app_busy', 'app_unresponsive', 'no_video', 'protected', 'login_required', 'login_expired', 'probe_failed'] as const;
+export type Outcome = (typeof OUTCOMES)[number];
+
+/** A media URL the browser saw (A4). */
+export interface Candidate {
+  url: string;
+  kind: 'file' | 'hls' | 'dash';
+  /** The Referer the browser sent for this URL. */
+  referer: string | null;
+  contentType: string | null;
+  /** Content-Length; null = unknown. */
+  size: number | null;
+}
+
+/** One site cookie (A5, menu only). */
+export interface WireCookie {
+  name: string;
+  value: string;
+  domain: string;
+  hostOnly: boolean;
+  path: string;
+  secure: boolean;
+  httpOnly: boolean;
+  /** Unix seconds; null = a session cookie. */
+  expires: number | null;
+}
+
+/** POST /v1/handoff (token). */
+export interface Handoff {
+  source: 'button' | 'menu';
+  /** button: the tab's URL; menu: the link or media URL. */
+  url: string;
+  pageTitle: string | null;
+  /** menu: the URL of the frame holding the link; null for button. */
+  referer: string | null;
+  /** The browser's User-Agent. */
+  userAgent: string | null;
+  /** A4; [] before A4 and for menu. */
+  candidates: Candidate[];
+  /** A5, menu only; null = not sent. */
+  cookies: WireCookie[] | null;
+}
+export interface HandoffAccepted {
+  requestId: string;
+}
+
+/** POST /v1/handoff/result (token): body `{ requestId }`. */
+export type HandoffResult = { state: 'pending' } | { state: 'done'; outcome: Outcome; message: string };

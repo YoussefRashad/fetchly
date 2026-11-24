@@ -1,14 +1,23 @@
 import { useState } from 'react';
 import type { ProbeResult } from '../../../shared/types';
 import { errorText } from '../errors';
+import type { PasteToken } from '../handoffModel';
 import { S } from '../strings';
 
 interface Props {
-  onProbed(url: string, probe: ProbeResult): void;
+  /**
+   * The link was read; false = its dialog did not open (a browser hand-off came first, or a newer link started since),
+   * so the link stays in the bar. `token` is the one onProbeStart gave this link.
+   */
+  onProbed(url: string, probe: ProbeResult, token: PasteToken): boolean;
+  /** A link starts being read; the token names this read in its end and its result. */
+  onProbeStart(): PasteToken;
+  /** The read with this token is no longer running (resolved or failed). */
+  onProbeEnd(token: PasteToken): void;
   onOpenSettings(): void;
 }
 
-export function UrlBar({ onProbed, onOpenSettings }: Props) {
+export function UrlBar({ onProbed, onProbeStart, onProbeEnd, onOpenSettings }: Props) {
   const [url, setUrl] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -18,12 +27,15 @@ export function UrlBar({ onProbed, onOpenSettings }: Props) {
     const value = url.trim();
     if (busy || value === '') return;
     setBusy(true);
+    // Kept by this call: a remount (a language change) may run a newer submit() before this one resolves.
+    const token = onProbeStart();
     setError(null);
     const res = await window.fetchly.probe(value);
     setBusy(false);
+    onProbeEnd(token);
     if (!res.ok) return setError(errorText(res));
-    setUrl('');
-    onProbed(value, res.value);
+    // Cleared only once the dialog opened; a dropped result keeps the link.
+    if (onProbed(value, res.value, token)) setUrl('');
   }
 
   return (

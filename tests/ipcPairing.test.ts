@@ -109,6 +109,7 @@ function world(over: { settings?: Partial<Settings>; fx?: IpcFixture; deps?: Par
     confirmOpenRunnable: async () => false,
     showItem: () => undefined,
     startupNotice: () => null,
+    handoff: { take: () => null, shown: () => false, declined: () => false, close: () => false, peek: () => null, added: () => false },
     ...fx.deps,
     pairing,
     ...over.deps,

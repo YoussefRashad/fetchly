@@ -8,28 +8,41 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   BIDI,
+  CANDIDATES_MAX,
   CODE_ALPHABET,
   CODE_RE,
+  COOKIES_MAX,
   DEFAULT_SERVER_PORT,
   LABEL_MAX,
   MAX_PAIRINGS,
+  MESSAGE_MAX,
   NONCE_RE,
   ORIGIN_RE,
+  OUTCOMES,
   PAIRING_ID_RE,
   PORT_MAX,
   PORT_MIN,
   PROOF_KEY_LABEL,
   PROTOCOL,
   REFERER_MAX,
+  REQUEST_ID_RE,
+  TITLE_MAX,
   TOKEN_RE,
   UA_MAX,
+  URL_MAX,
   formatPairingString,
   helloInput,
   isServerPort,
   isUserAgent,
   parsePairingString,
   reduceReferer,
+  type Candidate,
   type ErrorToken,
+  type Handoff,
+  type HandoffAccepted,
+  type HandoffResult,
+  type Outcome,
+  type WireCookie,
 } from '../../src/shared/protocol';
 
 const chr = (code: number): string => String.fromCodePoint(code);
@@ -664,5 +677,135 @@ describe('isUserAgent', () => {
       expect(isUserAgent('Mozilla/5.0\n')).toBe(false);
     }
     expect(() => isUserAgent(new Proxy({}, { get: () => { throw new Error('read'); } }))).not.toThrow();
+  });
+});
+
+// A3 stage A3b (plan 4.1, 4.4, 11): the wire types and caps this stage adds to src/shared/protocol.ts.
+//
+// Enumeration:
+//   caps (UTF-16 units for strings, entries for lists): URL_MAX 8192, TITLE_MAX 512, CANDIDATES_MAX 20, COOKIES_MAX 300,
+//   MESSAGE_MAX 300. REFERER_MAX and UA_MAX are tested above (A3a).
+//   REQUEST_ID_RE (22 base64url characters); OUTCOMES (eight values: opened, app_busy, app_unresponsive, no_video, protected,
+//   login_required, login_expired, probe_failed).
+//   types: Handoff (seven keys), Candidate (five), WireCookie (eight), HandoffAccepted (one), HandoffResult (two shapes). Checked
+//   at compile time (tsc), with the exhaustive key lists below failing the build when a key is added or removed; "No wire type,
+//   token or Outcome is added" beyond these, and the three error tokens busy, not_ready and unknown_request already exist.
+describe('the caps of A3b', () => {
+  it('have the planned values (UTF-16 units; entries for the two lists)', () => {
+    expect(URL_MAX).toBe(8192);
+    expect(TITLE_MAX).toBe(512);
+    expect(CANDIDATES_MAX).toBe(20);
+    expect(COOKIES_MAX).toBe(300);
+    expect(MESSAGE_MAX).toBe(300);
+  });
+
+  it('are whole positive numbers', () => {
+    for (const v of [URL_MAX, TITLE_MAX, CANDIDATES_MAX, COOKIES_MAX, MESSAGE_MAX]) {
+      expect(Number.isInteger(v)).toBe(true);
+      expect(v).toBeGreaterThan(0);
+    }
+  });
+
+  it('a Referer and a url each fit in the body limit that carries them (a hand-off is a body of at most 524 288 bytes)', () => {
+    expect(URL_MAX * 3).toBeLessThan(524_288); // three UTF-8 bytes per unit at most
+  });
+});
+
+describe('REQUEST_ID_RE (22 base64url characters)', () => {
+  const b64 = (n: number): string => 'Rq7_-'.repeat(10).slice(0, n);
+
+  it('accepts exactly 22, including a real 16-byte id', () => {
+    expect(REQUEST_ID_RE.test(b64(22))).toBe(true);
+    expect(REQUEST_ID_RE.test(Buffer.alloc(16, 7).toString('base64url'))).toBe(true);
+    expect(REQUEST_ID_RE.test(Buffer.alloc(16, 255).toString('base64url'))).toBe(true);
+    expect(REQUEST_ID_RE.test('A'.repeat(22))).toBe(true);
+    expect(REQUEST_ID_RE.test('_'.repeat(22))).toBe(true);
+    expect(REQUEST_ID_RE.test('-'.repeat(22))).toBe(true);
+  });
+
+  it.each([
+    ['21 characters', b64(21)],
+    ['23 characters', b64(23)],
+    ['0 characters', ''],
+    ['43 characters (a token)', b64(43)],
+    ['a plus sign', `${b64(21)}+`],
+    ['a slash', `${b64(21)}/`],
+    ['padding', `${b64(21)}=`],
+    ['a space', `${b64(21)} `],
+    ['a dot', `${b64(21)}.`],
+    ['a trailing newline', `${b64(22)}\n`],
+    ['a leading newline', `\n${b64(22)}`],
+    ['a non-ASCII letter', `${b64(21)}é`],
+    ['an Arabic letter', `${b64(21)}ا`],
+    ['a NUL', `${b64(21)}\u0000`],
+    ['two ids joined', `${b64(22)}${b64(22)}`],
+  ])('rejects %s', (_name, v) => {
+    expect(REQUEST_ID_RE.test(v)).toBe(false);
+  });
+
+  it('carries no g or y flag: two tests in a row agree', () => {
+    expect(REQUEST_ID_RE.global).toBe(false);
+    expect(REQUEST_ID_RE.sticky).toBe(false);
+    expect(REQUEST_ID_RE.test(b64(22))).toBe(true);
+    expect(REQUEST_ID_RE.test(b64(22))).toBe(true);
+  });
+});
+
+describe('OUTCOMES', () => {
+  const EIGHT = ['opened', 'app_busy', 'app_unresponsive', 'no_video', 'protected', 'login_required', 'login_expired', 'probe_failed'];
+
+  it('holds exactly the eight outcomes of the frozen plan, each once', () => {
+    expect([...OUTCOMES].sort()).toEqual([...EIGHT].sort());
+    expect(new Set(OUTCOMES).size).toBe(8);
+  });
+
+  it('is typed: every member is an Outcome (compile-time), and an unknown text is not a member', () => {
+    const all: readonly Outcome[] = OUTCOMES;
+    expect(all).toHaveLength(8);
+    for (const unknown of ['', 'OPENED', 'opened ', 'busy', 'failed', 'mismatch', 'toString', '__proto__']) {
+      expect((OUTCOMES as readonly string[]).includes(unknown), unknown).toBe(false);
+    }
+  });
+});
+
+describe('the wire types of A3b (compile-time)', () => {
+  const HANDOFF_KEYS = ['source', 'url', 'pageTitle', 'referer', 'userAgent', 'candidates', 'cookies'] as const satisfies readonly (keyof Handoff)[];
+  const CANDIDATE_KEYS = ['url', 'kind', 'referer', 'contentType', 'size'] as const satisfies readonly (keyof Candidate)[];
+  const COOKIE_KEYS = ['name', 'value', 'domain', 'hostOnly', 'path', 'secure', 'httpOnly', 'expires'] as const satisfies readonly (keyof WireCookie)[];
+  // tsc fails here when an interface gains a key that the list above lacks.
+  const handoffComplete: [Exclude<keyof Handoff, (typeof HANDOFF_KEYS)[number]>] extends [never] ? true : false = true;
+  const candidateComplete: [Exclude<keyof Candidate, (typeof CANDIDATE_KEYS)[number]>] extends [never] ? true : false = true;
+  const cookieComplete: [Exclude<keyof WireCookie, (typeof COOKIE_KEYS)[number]>] extends [never] ? true : false = true;
+
+  it('Handoff has seven keys, Candidate five and WireCookie eight', () => {
+    expect([handoffComplete, candidateComplete, cookieComplete]).toEqual([true, true, true]);
+    expect(HANDOFF_KEYS).toHaveLength(7);
+    expect(CANDIDATE_KEYS).toHaveLength(5);
+    expect(COOKIE_KEYS).toHaveLength(8);
+  });
+
+  it('a Handoff, a Candidate and a WireCookie are shaped as the frozen plan writes them', () => {
+    const candidate = { url: 'https://a.example/v.m3u8', kind: 'hls', referer: null, contentType: 'application/vnd.apple.mpegurl', size: null } satisfies Candidate;
+    const cookie = { name: 'a', value: 'b', domain: 'a.example', hostOnly: true, path: '/', secure: true, httpOnly: false, expires: null } satisfies WireCookie;
+    const menu = { source: 'menu', url: 'https://a.example/x', pageTitle: null, referer: 'https://a.example/', userAgent: null, candidates: [candidate], cookies: [cookie] } satisfies Handoff;
+    const button = { source: 'button', url: 'https://a.example/x', pageTitle: 'T', referer: null, userAgent: 'UA', candidates: [], cookies: null } satisfies Handoff;
+    expect(Object.keys(menu).sort()).toEqual([...HANDOFF_KEYS].sort());
+    expect(Object.keys(button).sort()).toEqual([...HANDOFF_KEYS].sort());
+    expect(Object.keys(candidate).sort()).toEqual([...CANDIDATE_KEYS].sort());
+    expect(Object.keys(cookie).sort()).toEqual([...COOKIE_KEYS].sort());
+  });
+
+  it('the answers are { requestId } and { state: "pending" } or { state: "done", outcome, message }', () => {
+    const accepted = { requestId: 'R'.repeat(22) } satisfies HandoffAccepted;
+    const pending = { state: 'pending' } satisfies HandoffResult;
+    const done = { state: 'done', outcome: 'probe_failed', message: 'x' } satisfies HandoffResult;
+    expect(Object.keys(accepted)).toEqual(['requestId']);
+    expect(Object.keys(pending)).toEqual(['state']);
+    expect(Object.keys(done).sort()).toEqual(['message', 'outcome', 'state']);
+  });
+
+  it('the three error tokens of the new routes are in the ErrorToken union (no token is added)', () => {
+    const tokens = ['busy', 'not_ready', 'unknown_request'] satisfies ErrorToken[];
+    expect(new Set(tokens).size).toBe(3);
   });
 });
