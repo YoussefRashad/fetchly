@@ -5,7 +5,7 @@ import type { Exe } from './engines/media';
 import { killTree } from './killTree';
 import { sanitizeFileName } from './naming';
 import { probeArgs, sendableHeaders } from './ytdlp/args';
-import { classifyError, parseProbe } from './ytdlp/parse';
+import { classifyError, parseProbe, ruleIndex } from './ytdlp/parse';
 
 export class InvalidUrl extends Error {
   constructor() {
@@ -25,12 +25,13 @@ const NOT_INSTALLED = 'yt-dlp is not installed';
 const PROBE_OUTPUT_CAP = 64 * 1024 * 1024;
 /** After a kill, or after `exit`, the longest wait for `close` before the probe settles without it (ms). */
 const KILL_GRACE_MS = 5000;
-/** The end of yt-dlp's error output that is kept for the classifier's rules (bytes, cut on a character boundary). */
+/** The end of yt-dlp's error output that is kept for the classifier's rules (bytes, from the start of a line). */
 const STDERR_CAP = 64 * 1024;
-/** The most of the last line starting with `ERROR:` that is kept, from its start (bytes, whole characters). */
-const ERROR_LINE_CAP = 4096;
+/** The most of one stderr line that is read and kept, from its start (bytes, whole characters). */
+const LINE_CAP = 4096;
 const ERROR_PREFIX = Buffer.from('ERROR:', 'utf8');
-const NEWLINE = 0x0a;
+const LF = 0x0a;
+const CR = 0x0d;
 
 /** The two headers a probe sends; null = that header is not sent. */
 export type ProbeHeaders = { referer: string | null; userAgent: string | null };
@@ -77,10 +78,20 @@ export function validateUrl(raw: string): string {
 interface Ran {
   code: number | null;
   stdout: string;
-  /** The last STDERR_CAP bytes of stderr, whole characters only. */
-  stderr: string;
-  /** The last stderr line that starts with `ERROR:` (a final line without a newline included), its first ERROR_LINE_CAP bytes; null when there is none. */
+  /** What the probe keeps of stderr (StderrKeeper). */
+  stderr: KeptStderr;
+}
+
+/** What StderrKeeper hands over once stderr has ended. */
+interface KeptStderr {
+  /** At most the last STDERR_CAP bytes of stderr, from the start of a line, whole characters only. */
+  tail: string;
+  /** For each rule of the classifier, the first line in which it was found (its first LINE_CAP bytes), in the order seen. */
+  ruleLines: string[];
+  /** The last line that starts with `ERROR:` and has a message (its first LINE_CAP bytes); null when there is none. */
   errorLine: string | null;
+  /** Whether any line started with `ERROR:`, an empty one included. */
+  sawError: boolean;
 }
 
 const noop = (): void => undefined;
@@ -90,35 +101,53 @@ function decodeWhole(bytes: Buffer): string {
   return new StringDecoder('utf8').write(bytes);
 }
 
+const isLineEnd = (byte: number | undefined): boolean => byte === LF || byte === CR;
+
 /**
- * Keeps two things of yt-dlp's stderr, both bounded in bytes whatever its length (N1): its last STDERR_CAP bytes, and
- * the last line that starts with `ERROR:`, from its start, at most ERROR_LINE_CAP bytes. Lines may span chunks; a
- * final line without a newline counts once `result` is read.
+ * Keeps what the classifier needs of yt-dlp's stderr, bounded in bytes whatever its length (N1, NB1, NB2):
+ * - its last STDERR_CAP bytes, from the start of a line: a line cut by the start of the tail is dropped, so a word cut
+ *   in two (`…xDRM`) cannot look like a rule word;
+ * - for each rule of the classifier (`ruleIndex`), the first line in which it was found, so at most one line per rule;
+ * - the last line that starts with `ERROR:` and has a message, and apart from it whether any `ERROR:` line was seen.
+ * A line ends at LF, at CR or at CRLF, also when the CR and the LF come in two chunks; an empty line is ignored, so a
+ * CRLF reads as one line end. Of each line only its first LINE_CAP bytes (whole characters) are read and kept; a final
+ * line without an end counts once `result` is read.
+ * So for any stderr whose lines are each at most LINE_CAP bytes, the classifier finds the rule it would find in the
+ * whole stderr. The documented limit: a rule word past the first LINE_CAP bytes of one line, and outside the tail, may
+ * be missed (the line the tail cuts at its start counts as outside it).
  */
 class StderrKeeper {
   private parts: Buffer[] = [];
   private size = 0;
-  /** The kept start of the current line, at most ERROR_LINE_CAP bytes. */
+  /** The kept start of the current line, at most LINE_CAP bytes. */
   private line: Buffer[] = [];
   private lineSize = 0;
-  private lastError: Buffer | null = null;
+  /** Rule index -> the first line in which it was found; at most one entry per rule. */
+  private ruleLines = new Map<number, string>();
+  private lastError: string | null = null;
+  private sawError = false;
 
   add(chunk: Buffer | string): void {
     const piece = typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : chunk;
     if (piece.length === 0) return;
     this.parts.push(piece);
     this.size += piece.length;
-    // Compacted at twice the cap, so a stream of small chunks is not copied once per chunk.
+    // Compacted at twice the cap, so a stream of small chunks is not copied once per chunk. One byte more than the
+    // tail is kept, so `result` can tell whether the tail starts at the start of a line.
     if (this.size > 2 * STDERR_CAP) {
       const all = Buffer.concat(this.parts);
-      this.parts = [Buffer.from(all.subarray(all.length - STDERR_CAP))];
-      this.size = STDERR_CAP;
+      this.parts = [Buffer.from(all.subarray(all.length - STDERR_CAP - 1))];
+      this.size = STDERR_CAP + 1;
     }
     let at = 0;
+    let lf = piece.indexOf(LF);
+    let cr = piece.indexOf(CR);
     while (at < piece.length) {
-      const nl = piece.indexOf(NEWLINE, at);
+      if (lf !== -1 && lf < at) lf = piece.indexOf(LF, at);
+      if (cr !== -1 && cr < at) cr = piece.indexOf(CR, at);
+      const nl = lf === -1 ? cr : cr === -1 ? lf : Math.min(lf, cr);
       const end = nl === -1 ? piece.length : nl;
-      const room = ERROR_LINE_CAP - this.lineSize;
+      const room = LINE_CAP - this.lineSize;
       if (room > 0 && end > at) {
         // Copied, so a kept piece of a line does not hold its whole chunk.
         const kept = Buffer.from(piece.subarray(at, Math.min(end, at + room)));
@@ -131,24 +160,39 @@ class StderrKeeper {
     }
   }
 
-  /** The tail and the last ERROR line; a final line without a newline is ended here. */
-  result(): { tail: string; errorLine: string | null } {
+  /** What is kept; a final line without an end is ended here. */
+  result(): KeptStderr {
     this.endLine();
-    let tail = Buffer.concat(this.parts);
-    if (tail.length > STDERR_CAP) tail = tail.subarray(tail.length - STDERR_CAP);
-    // The cut may fall inside a character: its continuation bytes (10xxxxxx) at the start are dropped.
-    let start = 0;
-    while (start < tail.length && start < 3 && (tail[start] ?? 0) >> 6 === 0b10) start += 1;
+    const all = Buffer.concat(this.parts);
+    let tail = all;
+    if (all.length > STDERR_CAP) {
+      tail = all.subarray(all.length - STDERR_CAP);
+      // The tail starts inside a line (and maybe inside a character): that line is dropped, up to its end.
+      if (!isLineEnd(all[all.length - STDERR_CAP - 1])) {
+        let end = 0;
+        while (end < tail.length && !isLineEnd(tail[end])) end += 1;
+        tail = tail.subarray(Math.min(end + 1, tail.length));
+      }
+    }
     return {
-      tail: decodeWhole(tail.subarray(start)),
-      errorLine: this.lastError === null ? null : decodeWhole(this.lastError).replace(/\r$/u, ''),
+      tail: decodeWhole(tail),
+      ruleLines: [...this.ruleLines.values()],
+      errorLine: this.lastError,
+      sawError: this.sawError,
     };
   }
 
   private endLine(): void {
     if (this.lineSize > 0) {
-      const line = Buffer.concat(this.line);
-      if (line.subarray(0, ERROR_PREFIX.length).equals(ERROR_PREFIX)) this.lastError = line;
+      const bytes = Buffer.concat(this.line);
+      const text = decodeWhole(bytes);
+      const rule = ruleIndex(text);
+      if (rule !== -1 && !this.ruleLines.has(rule)) this.ruleLines.set(rule, text);
+      if (bytes.subarray(0, ERROR_PREFIX.length).equals(ERROR_PREFIX)) {
+        this.sawError = true;
+        // An `ERROR:` line with no message is not the classifier's message (classifyError skips it too).
+        if (text.slice(ERROR_PREFIX.length).trim() !== '') this.lastError = text;
+      }
     }
     this.line = [];
     this.lineSize = 0;
@@ -288,8 +332,7 @@ function run(exe: Exe, args: string[], timeoutMs: number, opts: ProbeOptions): P
           reject(new ProbeError(reason));
           return;
         }
-        const { tail, errorLine } = errKept.result();
-        resolve({ code, stdout: Buffer.concat(chunks).toString('utf8'), stderr: tail, errorLine });
+        resolve({ code, stdout: Buffer.concat(chunks).toString('utf8'), stderr: errKept.result() });
       });
     });
     child.on('error', (e: NodeJS.ErrnoException) => {
@@ -390,9 +433,15 @@ export async function probeUrl(
   if (ran.code !== 0) {
     // Ended without an error of its own: stopped from outside (a leftover-process cleanup, the
     // user in Task Manager) or crashed. Nothing about the link is known, so say that, not "download failed".
-    if (ran.errorLine === null) throw new ProbeError(STOPPED_EARLY);
-    // The last ERROR line goes after the tail, so it is the last one the classifier finds however far back it was.
-    const { reason } = classifyError(`${ran.stderr}\n${ran.errorLine}`);
+    const { tail, ruleLines, errorLine, sawError } = ran.stderr;
+    if (!sawError) throw new ProbeError(STOPPED_EARLY);
+    // The tail, then the kept rule lines (one the same as the last ERROR line adds nothing), then the last ERROR line
+    // with a message, last of all so it is the one the classifier reports however far back it was. A lone empty
+    // `ERROR:` line leaves no message: the classifier says "download failed". The tail is LF-normalised first: the
+    // classifier splits on LF and CRLF only, and a bare CR ends a line here as it does in the keeper.
+    const evidence = [tail.replace(/\r\n|\r/gu, '\n'), ...ruleLines.filter((line) => line !== errorLine)];
+    if (errorLine !== null) evidence.push(errorLine);
+    const { reason } = classifyError(evidence.join('\n'));
     if (reason === 'unsupported site') return probeFile(url, fetchImpl, headers, opts.signal);
     throw new ProbeError(reason);
   }

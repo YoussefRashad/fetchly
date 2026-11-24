@@ -7,6 +7,7 @@ import { PassThrough } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import type { Exe } from '../src/main/engines/media';
 import { InvalidUrl, ProbeError, probeUrl, UNREADABLE, validateUrl } from '../src/main/probe';
+import { classifyError } from '../src/main/ytdlp/parse';
 import type { ProbeResult } from '../src/shared/types';
 import { waitFor } from './wait';
 
@@ -1057,7 +1058,12 @@ describe('probeUrl on a real process (A3)', () => {
 // A3a review, N1: what the probe keeps of yt-dlp's stderr. Before A3a the whole of it (up to the 64 MiB buffer) went to
 // the classifier, so `ERROR: Unsupported URL: ...` was found however much diagnostic text came after it. The decision:
 // the last line that starts with `ERROR:` is kept apart from the tail, at most 4096 bytes of it, and the tail is the
-// last 65 536 BYTES (not UTF-16 units), cut on a character boundary. The classifier sees the same evidence as before.
+// last 65 536 BYTES (not UTF-16 units), cut on a character boundary. That alone is NOT the evidence of before: a rule
+// line (a DRM or sign-in line, say) that came earlier than the tail was lost. The follow-up (NB1, NB2; review decision
+// D4) restores it: for any stderr whose lines are each at most 4096 bytes the reason is the one `classifyError` gives
+// for the whole stderr, however long it is (a rule word past the first 4096 bytes of one line and outside the tail may
+// be missed: a documented limit, not a requirement), and a line ends at LF, at CR or at CRLF. What is kept stays
+// bounded: the tail, each kept line, and the number of kept lines.
 // The text the classifier receives is observable only through a spy on `classifyError`; the rest goes through the
 // result of the probe.
 // ---------------------------------------------------------------------------------------------------------------------
@@ -1191,14 +1197,17 @@ describe('the probe keeps the error line and a bounded tail of stderr (N1)', () 
     });
   });
 
-  // A rule word that sits further from the end than the tail holds is not seen; one inside the tail is. With 3-byte
-  // characters 65 536 UTF-16 units are 196 608 bytes, so a tail counted in units would still hold the first marker.
-  describe('the tail is counted in bytes, not in UTF-16 units', () => {
+  // A rule word is found wherever it sits (NB1, superseding the first form of N1, in which one further from the end than
+  // the tail holds was not seen): the reason is the whole stderr's. Inside the tail it is found by the tail itself, and
+  // further back by the kept rule line; with 3-byte characters 65 536 UTF-16 units are 196 608 bytes, so a tail counted
+  // in units would also still hold the first marker, which the text-handed describe below checks. Only the marker's
+  // reason matters here.
+  describe('a rule line far from the end is found, in multibyte text too (control: inside the tail)', () => {
     const marker = (): string => 'WARNING: this stream uses DRM\n';
 
-    it('a marker 100 000 bytes before the end of multibyte text is outside the tail: it classifies nothing', async () => {
+    it('a marker 100 000 bytes before the end of multibyte text is still found: the whole stderr’s reason', async () => {
       const outcome = await failWith(`${marker()}${unitLines('日', 100_000)}ERROR: boom\n`, { chunkBytes: 7_001 });
-      expect(reasonText(outcome.error)).toBe('boom');
+      expect(reasonText(outcome.error)).toBe('protected');
     });
 
     it('a marker 60 000 bytes before the end of multibyte text is inside the tail: the rule finds it (control)', async () => {
@@ -1211,13 +1220,512 @@ describe('the probe keeps the error line and a bounded tail of stderr (N1)', () 
       expect(reasonText(outcome.error)).toBe('protected');
     });
 
-    it('a marker 100 000 bytes before the end of ASCII text is outside the tail', async () => {
+    it('a marker 100 000 bytes before the end of ASCII text is still found: the whole stderr’s reason', async () => {
       const outcome = await failWith(`${marker()}${diagnostics(100_000)}ERROR: boom\n`);
-      expect(reasonText(outcome.error)).toBe('boom');
+      expect(reasonText(outcome.error)).toBe('protected');
     });
   });
 
-  // What the classifier is handed: at most 65 536 bytes of tail plus the last ERROR line (4096 bytes), whole characters only.
+  // -------------------------------------------------------------------------------------------------------------------
+  // NB1 and NB2 (review decision D4, the follow-up to A3a commit 2). Everything below reads the probe's result (the
+  // reason of its ProbeError, or the plain-file probe), except the bounds, which also read the last text handed to
+  // `classifyError`. `classifyError` over the whole text that was fed, its CR and CRLF read as LF (a line ends at any of
+  // the three; FIX2), is the oracle for "the whole stderr's reason"; computed before any spy exists. The tests fix no way
+  // to build the fix: the kept lines may be found by any
+  // means that leaves parse.ts as it is.
+  // -------------------------------------------------------------------------------------------------------------------
+  const PLAIN_FILE = '<the plain-file probe>';
+
+  /** The process writes `chunks` to stderr one by one, exits with code 1 and closes; a plain-file request is answered. */
+  async function failWithChunks(chunks: (string | Buffer)[], seen: Seen[] = []): Promise<Outcome<ProbeResult>> {
+    const r = await start({}, { fetchImpl: fileFetch(seen) });
+    for (const piece of chunks) {
+      r.child.stderr.write(piece);
+      await flush();
+    }
+    await finish(r.child, 1);
+    await flush();
+    return r.outcome;
+  }
+  /** What the probe ended with, as one comparable text: PLAIN_FILE for the plain-file result, else the reason. */
+  function verdictOf(outcome: Outcome<ProbeResult>): string {
+    if (outcome.state === 'resolved') {
+      return JSON.stringify(outcome.value) === JSON.stringify(FILE) ? PLAIN_FILE : `resolved with ${JSON.stringify(outcome.value)}`;
+    }
+    return reasonText(outcome.error);
+  }
+  /** The text with CRLF and a bare CR read as LF: a line ends at LF, at CR or at CRLF (D4 item 1), all the same. */
+  const lfNormalised = (text: string): string => text.replace(/\r\n|\r/gu, '\n');
+  /**
+   * What the whole stderr gives, as probeUrl maps `classifyError`'s reason: `unsupported site` is the plain-file probe.
+   * `classifyError` splits only at LF (and CRLF), so the whole stderr is read with every line end as LF first (FIX2, Q3:
+   * "the whole stderr" is the LF-normalised text); a bare CR would otherwise glue two lines into one message.
+   */
+  function wholeVerdict(stderr: string): string {
+    const { reason } = classifyError(lfNormalised(stderr));
+    return reason === 'unsupported site' ? PLAIN_FILE : reason;
+  }
+  /** `text` in pieces of at most `size` bytes. */
+  function pieces(text: string, size: number): Buffer[] {
+    const bytes = Buffer.from(text, 'utf8');
+    const out: Buffer[] = [];
+    for (let at = 0; at < bytes.length; at += size) out.push(bytes.subarray(at, at + size));
+    return out;
+  }
+  /** The probe on one stderr fed in pieces: its verdict, and how many plain-file requests it made. */
+  async function runVerdict(stderr: string, chunkBytes = 32 * 1024): Promise<{ verdict: string; requests: number }> {
+    const seen: Seen[] = [];
+    const outcome = await failWithChunks(pieces(stderr, chunkBytes), seen);
+    return { verdict: verdictOf(outcome), requests: seen.length };
+  }
+  /** The probe gives what the whole stderr gives; `want`, when named, also pins the oracle so a wrong sample cannot pass. */
+  async function expectWhole(stderr: string, want?: string, chunkBytes?: number): Promise<void> {
+    const expected = wholeVerdict(stderr);
+    if (want !== undefined) expect(expected, 'the oracle: the sample is what the test says it is').toBe(want);
+    const { verdict, requests } = await runVerdict(stderr, chunkBytes);
+    expect(verdict).toBe(expected);
+    expect(requests, 'the plain-file probe is reached exactly when the whole stderr says "unsupported site"').toBe(expected === PLAIN_FILE ? 1 : 0);
+  }
+
+  // One sample line for each class of `RULES` in src/main/ytdlp/parse.ts, in that file's priority order (first match wins):
+  //   DRM -> protected; sign-in hints -> login required; region -> unavailable in region; private video -> private;
+  //   unavailable/removed/terminated/missing -> removed; no space -> disk full; permission/EPERM/EACCES/cannot open for
+  //   writing -> cannot write to folder; Unsupported URL -> unsupported site (the plain-file probe).
+  // Each sample matches its own rule and no rule above it (the precondition test below says so).
+  interface RuleClass {
+    reason: string;
+    /** What the probe ends with for it. */
+    verdict: string;
+    line: string;
+  }
+  const CLASSES: RuleClass[] = [
+    { reason: 'protected', verdict: 'protected', line: 'this stream uses DRM' },
+    { reason: 'login required', verdict: 'login required', line: 'login required for this video' },
+    { reason: 'unavailable in region', verdict: 'unavailable in region', line: 'The uploader has not made this video available in your country' },
+    { reason: 'private', verdict: 'private', line: 'this is a private video' },
+    { reason: 'removed', verdict: 'removed', line: 'this video has been removed by the uploader' },
+    { reason: 'disk full', verdict: 'disk full', line: 'No space left on device' },
+    { reason: 'cannot write to folder', verdict: 'cannot write to folder', line: 'unable to open for writing' },
+    { reason: 'unsupported site', verdict: PLAIN_FILE, line: `Unsupported URL: ${URL}` },
+  ];
+  const klass = (i: number): RuleClass => {
+    const c = CLASSES[i];
+    if (c === undefined) throw new Error(`no class ${i}`);
+    return c;
+  };
+  const PREFIXES = ['WARNING: ', 'ERROR: '];
+
+  describe('a line ends at LF, at CR or at CRLF (NB2)', () => {
+    const ENDS: [string, string][] = [
+      ['LF', '\n'],
+      ['CR', '\r'],
+      ['CRLF', '\r\n'],
+    ];
+    const AFTER: [string, string][] = [['nothing', ''], ...ENDS];
+    const grid = ENDS.flatMap(([sepName, sep]) => AFTER.map(([endName, end]): [string, string, string, string] => [sepName, endName, sep, end]));
+    const PROGRESS = '[download]  10.0% of 5.00MiB at 1.00MiB/s ETA 00:04';
+
+    it.each(grid)('a progress line, %s, "ERROR: Unsupported URL: <url>", then %s: the plain-file probe, as on its own line', async (_s, _e, sep, end) => {
+      const seen: Seen[] = [];
+      const outcome = await failWithChunks([`${PROGRESS}${sep}ERROR: Unsupported URL: ${URL}${end}`], seen);
+      expect(verdictOf(outcome)).toBe(PLAIN_FILE);
+      expect(seen).toEqual([{ url: URL, range: 'bytes=0-0' }]);
+    });
+
+    it.each(grid)('a progress line, %s, "ERROR: boom", then %s: the reason is boom', async (_s, _e, sep, end) => {
+      const outcome = await failWithChunks([`${PROGRESS}${sep}ERROR: boom${end}`]);
+      expect(reasonText(outcome.error)).toBe('boom');
+    });
+
+    /** `count` progress updates, each ended by CR as yt-dlp redraws one line. */
+    const updates = (count: number): string =>
+      Array.from({ length: count }, (_, i) => `[download]  ${i % 100}.0% of 5.00MiB at 1.00MiB/s ETA 00:04\r`).join('');
+
+    it('300 KB of CR-ended progress updates and then "ERROR: boom": the reason is boom', async () => {
+      const outcome = await failWithChunks(pieces(`${updates(6_000)}ERROR: boom\r\n`, 16 * 1024));
+      expect(reasonText(outcome.error)).toBe('boom');
+    });
+
+    it('300 KB of CR-ended progress updates with a rule line among them, then "ERROR: boom": the whole stderr’s reason', async () => {
+      await expectWhole(`${updates(3_000)}WARNING: this stream uses DRM\r${updates(3_000)}ERROR: boom\n`, 'protected');
+    });
+
+    it('a line ended by CR that is an "Unsupported URL" error, 300 KB before the end of CR-ended progress: the plain-file probe', async () => {
+      await expectWhole(`${updates(3_000)}ERROR: Unsupported URL: ${URL}\r${updates(3_000)}ERROR: boom\r`, PLAIN_FILE);
+    });
+
+    describe('where the chunks are cut changes nothing (including a CR and its LF in two chunks)', () => {
+      const SAMPLES: [string, string, string][] = [
+        ['a progress line, CR, the ERROR line', '[download] 5%\rERROR: boom\n', 'boom'],
+        ['a progress line, CRLF, the ERROR line without an end', '[download] 5%\r\nERROR: boom', 'boom'],
+        ['the ERROR line, then blank lines of every shape', 'ERROR: boom\r\n\r\n\n\r\r\n\n', 'boom'],
+        ['blank lines of every shape, then the ERROR line', '\r\n\n\r\r\n\nERROR: boom', 'boom'],
+        ['two ERROR lines, CRLF between', 'ERROR: first\r\nERROR: second\r\n', 'second'],
+        ['two ERROR lines, CR between and after', 'ERROR: first\rERROR: second\r', 'second'],
+        ['two ERROR lines, a blank CRLF line between', 'ERROR: first\r\n\r\nERROR: second\r\n', 'second'],
+        ['a CR, a line ended by LF alone, then an ERROR line (a CR seen earlier must not swallow a later LF)', 'ERROR: first\rmiddle\nERROR: second\n', 'second'],
+        ['an unsupported link, ended by CR', `ERROR: Unsupported URL: ${URL}\r`, PLAIN_FILE],
+        ['an unsupported link, ended by CRLF', `progress\r\nERROR: Unsupported URL: ${URL}\r\n`, PLAIN_FILE],
+      ];
+
+      it.each(SAMPLES)('%s: every cut into two chunks, and one chunk per character, give the same result', async (_name, text, want) => {
+        for (let k = 0; k <= text.length; k += 1) {
+          const parts = [text.slice(0, k), text.slice(k)].filter((p) => p !== '');
+          const outcome = await failWithChunks(parts);
+          expect(verdictOf(outcome), `cut at ${k}: ${JSON.stringify(parts)}`).toBe(want);
+        }
+        const outcome = await failWithChunks(Array.from(text));
+        expect(verdictOf(outcome), 'one chunk per character').toBe(want);
+      });
+
+      // The rule line is more than the tail's 65 536 bytes before the end, so only a kept line can find it; the cut moves
+      // through the line and across its end, so a word and a CR/LF pair are each split in turn.
+      it.each<[string, string, string]>([
+        ['a DRM line ended by CR', 'WARNING: this stream uses DRM\r', 'protected'],
+        ['a DRM line ended by CRLF', 'WARNING: this stream uses DRM\r\n', 'protected'],
+        ['a private-video line ended by LF', 'WARNING: this is a private video\n', 'private'],
+        ['an "Unsupported URL" line ended by CRLF', `ERROR: Unsupported URL: ${URL}\r\n`, PLAIN_FILE],
+      ])('%s, 70 000 bytes before the end: cut at every byte of it, the whole stderr’s result', async (_name, head, want) => {
+        const rest = `${diagnostics(70_000)}ERROR: boom\n`;
+        for (let k = 0; k <= head.length; k += 1) {
+          const parts = [head.slice(0, k), `${head.slice(k)}${rest}`].filter((p) => p !== '');
+          const outcome = await failWithChunks(parts);
+          expect(verdictOf(outcome), `cut at ${k}: ${JSON.stringify(head.slice(0, k))} | ${JSON.stringify(head.slice(k))}…`).toBe(want);
+        }
+      });
+    });
+  });
+
+  describe('the reason is the whole stderr’s, whatever its length (NB1)', () => {
+    it.each(CLASSES.map((c): [string, string] => [c.reason, c.line]))('precondition: the sample of "%s" gives that reason by itself, with either prefix', (reason, line) => {
+      for (const prefix of PREFIXES) expect(classifyError(`${prefix}${line}`).reason).toBe(reason);
+    });
+
+    // A rule line, then more diagnostic text than the tail holds (the gap), then the last ERROR line. The first two gaps
+    // are inside the tail (controls); the others are not.
+    const GAPS = [100, 60_000, 70_000, 100_000, 400_000];
+    const placed = CLASSES.flatMap((c) =>
+      PREFIXES.flatMap((prefix) => GAPS.map((gap) => ({ reason: c.reason, prefix: prefix.trim(), gap, line: c.line, verdict: c.verdict }))),
+    );
+    it.each(placed)('$reason as a $prefix line, then $gap bytes of diagnostic, then "ERROR: boom": the whole stderr’s reason', async ({ prefix, gap, line, verdict }) => {
+      await expectWhole(`${prefix}: ${line}\n${diagnostics(gap)}ERROR: boom\n`, verdict);
+    });
+
+    // "Whatever its length": a rule line followed by megabytes, not only a few hundred KB (a kept line must not expire).
+    it.each([0, 7].map((i) => ({ reason: klass(i).reason, line: klass(i).line, verdict: klass(i).verdict })))(
+      '$reason, then 5 000 000 bytes of diagnostic, then "ERROR: boom": the whole stderr’s reason',
+      async ({ line, verdict }) => {
+        await expectWhole(`WARNING: ${line}\n${diagnostics(5_000_000)}ERROR: boom\n`, verdict, 64 * 1024);
+      },
+      30_000,
+    );
+
+    const EOLS: [string, string][] = [
+      ['LF', '\n'],
+      ['CRLF', '\r\n'],
+      ['CR', '\r'],
+    ];
+    const lineEnds = CLASSES.flatMap((c) => EOLS.map(([eolName, eol]) => ({ reason: c.reason, eolName, eol, line: c.line, verdict: c.verdict })));
+    it.each(lineEnds)('$reason with every line ended by $eolName, 100 000 bytes before the end: the whole stderr’s reason', async ({ eol, line, verdict }) => {
+      await expectWhole(`WARNING: ${line}${eol}${diagnostics(100_000, eol)}ERROR: boom${eol}`, verdict);
+    });
+
+    // Both lines are further from the end than the tail holds, in both orders; the winner is the higher class of RULES,
+    // not the first line and not the last. Case last-ERROR: the second one is the last ERROR line itself.
+    const ordered = CLASSES.flatMap((first, i) =>
+      CLASSES.flatMap((second, j) =>
+        i === j ? [] : [{ first: first.reason, second: second.reason, firstLine: first.line, secondLine: second.line, want: klass(Math.min(i, j)).verdict }],
+      ),
+    );
+    it.each(ordered)('$first, then $second, both before the tail, then "ERROR: boom": the higher class wins', async ({ firstLine, secondLine, want }) => {
+      await expectWhole(`WARNING: ${firstLine}\n${diagnostics(70_000)}WARNING: ${secondLine}\n${diagnostics(70_000)}ERROR: boom\n`, want);
+    });
+    it.each(ordered)('$first before the tail, then $second as the last ERROR line: the higher class wins', async ({ firstLine, secondLine, want }) => {
+      await expectWhole(`WARNING: ${firstLine}\n${diagnostics(70_000)}ERROR: ${secondLine}\n`, want);
+    });
+    it.each(ordered)('$first before the tail, then $second inside the tail, then "ERROR: boom": the higher class wins', async ({ firstLine, secondLine, want }) => {
+      await expectWhole(`WARNING: ${firstLine}\n${diagnostics(100_000)}WARNING: ${secondLine}\n${diagnostics(10_000)}ERROR: boom\n`, want);
+    });
+
+    // Every class from `m` down, 70 000 bytes apart: the winner is class m, whatever the order of the lines.
+    const from = CLASSES.map((c, m) => ({ reason: c.reason, m, want: c.verdict }));
+    it.each(from)('the lines of $reason and of every class below it, lowest class first, each 70 000 bytes apart: $reason wins', async ({ m, want }) => {
+      const lines = CLASSES.slice(m).reverse();
+      await expectWhole(`${lines.map((c) => `WARNING: ${c.line}\n${diagnostics(70_000)}`).join('')}ERROR: boom\n`, want);
+    });
+    it.each(from)('the same, highest class first: $reason wins', async ({ m, want }) => {
+      const lines = CLASSES.slice(m);
+      await expectWhole(`${lines.map((c) => `WARNING: ${c.line}\n${diagnostics(70_000)}`).join('')}ERROR: boom\n`, want);
+    });
+
+    it('a rule word inside the tail is found with no rule line kept before it (control)', async () => {
+      await expectWhole(`${diagnostics(100_000)}WARNING: this stream uses DRM\n${diagnostics(1_000)}ERROR: boom\n`, 'protected');
+    });
+    it('a plain failure with no rule word anywhere keeps the last ERROR line, however long the text before it', async () => {
+      await expectWhole(`ERROR: first problem\n${diagnostics(300_000)}ERROR: second problem\n`, 'second problem');
+    });
+  });
+
+  // Reads "the reason equals classifyError of the whole stderr" literally for the fallback too: classifyError takes the last
+  // ERROR line that has a message (an empty one is skipped). Kept apart so it can be dropped as one block if the owner
+  // reads D4 item 2 as being about the rules only.
+  describe('the fallback message is the last ERROR line that has one (NB1, literal reading)', () => {
+    it.each<[string, string, string]>([
+      ['an empty "ERROR:" line', 'ERROR: real problem\n', 'ERROR:\n'],
+      ['an "ERROR:" line of spaces', 'ERROR: real problem\n', 'ERROR:    \r\n'],
+    ])('a message, then more than the tail holds, then %s: the message', async (_name, first, last) => {
+      await expectWhole(`${first}${diagnostics(100_000)}${last}`, 'real problem');
+    });
+    it('the same with the empty line close behind the message (control)', async () => {
+      await expectWhole('ERROR: real problem\nERROR:\n', 'real problem');
+    });
+    it('no message anywhere: "download failed", with or without a long text before', async () => {
+      await expectWhole(`${diagnostics(100_000)}ERROR:\n`, 'download failed');
+      await expectWhole('ERROR:\n', 'download failed');
+    });
+  });
+
+  // FIX2 (the review of the NB1/NB2 fix, finding 1; decisions f-advise-fix2 Q3 and Q4). A bare CR is a line end for the
+  // fallback message as well, and "the whole stderr" is the stderr with CR and CRLF read as LF: `classifyError` itself
+  // splits only at LF, so the oracle (`wholeVerdict`) normalises first. The case that failed: `ERROR:<CR>diagnostic<CR>`
+  // is an empty ERROR line and a diagnostic, so the reason is "download failed", not "diagnostic" (an empty ERROR line
+  // has no message, and the diagnostic after a CR is a line of its own, not its message). Every short sample is cut into
+  // two chunks at every byte and fed one byte per chunk (the samples are ASCII), so each CR, each LF and each word is
+  // split in turn; the long ones are cut at every byte of their last lines.
+  describe('a bare CR is a line end for the fallback message and for the rule words too (FIX2)', () => {
+    /** Every cut of `text` into two chunks, then one chunk per byte: all give `want`, the whole stderr’s result. */
+    async function expectEveryCut(text: string, want: string): Promise<void> {
+      expect(bytesOf(text), 'ASCII, so a cut at every character is a cut at every byte').toBe(text.length);
+      expect(wholeVerdict(text), 'the oracle: the sample is what the test says it is').toBe(want);
+      for (let k = 0; k <= text.length; k += 1) {
+        const parts = [text.slice(0, k), text.slice(k)].filter((p) => p !== '');
+        const outcome = await failWithChunks(parts);
+        expect(verdictOf(outcome), `cut at ${k}: ${JSON.stringify(parts)}`).toBe(want);
+      }
+      const outcome = await failWithChunks(Array.from(text));
+      expect(verdictOf(outcome), 'one chunk per byte').toBe(want);
+    }
+    /** A long `prefix` in pieces of 7 001 bytes, then `last` cut at every byte into two chunks: all give `want`. */
+    async function expectLastCuts(prefix: string, last: string, want: string): Promise<void> {
+      expect(wholeVerdict(`${prefix}${last}`), 'the oracle: the sample is what the test says it is').toBe(want);
+      for (let k = 0; k <= last.length; k += 1) {
+        const parts = [...pieces(prefix, 7_001), last.slice(0, k), last.slice(k)].filter((p) => p.length > 0);
+        const outcome = await failWithChunks(parts);
+        expect(verdictOf(outcome), `the last lines cut at ${k}: ${JSON.stringify([last.slice(0, k), last.slice(k)])}`).toBe(want);
+      }
+    }
+    /** At least `bytes` bytes of diagnostic lines ended in turn by CR, LF and CRLF. */
+    function mixedDiagnostics(bytes: number): string {
+      const ends = ['\r', '\n', '\r\n'];
+      const parts: string[] = [];
+      let size = 0;
+      for (let n = 0; size < bytes; n += 1) {
+        const line = `[debug] diagnostic line ${n}: nothing a rule looks for${ends[n % ends.length] ?? '\n'}`;
+        parts.push(line);
+        size += line.length; // ASCII
+      }
+      return parts.join('');
+    }
+
+    // [what the sample is, the stderr, the whole stderr's result]
+    const SAMPLES: [string, string, string][] = [
+      // An empty ERROR line, then diagnostics ended by CR: no message anywhere.
+      ['an empty ERROR line, CR, a diagnostic, CR (the reviewed case)', 'ERROR:\rdiagnostic\r', 'download failed'],
+      ['an empty ERROR line, CR, a diagnostic that ends the output', 'ERROR:\rdiagnostic', 'download failed'],
+      ['an empty ERROR line, then three CR-ended diagnostics', 'ERROR:\rdiagnostic one\rdiagnostic two\rdiagnostic three\r', 'download failed'],
+      ['an ERROR line of spaces, CR, a diagnostic', 'ERROR:   \rdiagnostic\r', 'download failed'],
+      ['a CR-ended progress line, an empty ERROR line, a diagnostic', '[download] 5%\rERROR:\rdiagnostic\r', 'download failed'],
+      // An empty ERROR line, CR, diagnostics, CR, another empty ERROR line.
+      ['an empty ERROR line, CR, a diagnostic, CR, another empty ERROR line', 'ERROR:\rdiagnostic\rERROR:\r', 'download failed'],
+      ['the same, the last empty ERROR line without an end', 'ERROR:\rdiagnostic\rERROR:', 'download failed'],
+      ['an empty ERROR line, diagnostics, another empty ERROR line, a diagnostic', 'ERROR:\rdiagnostic one\rdiagnostic two\rERROR:\rdiagnostic three\r', 'download failed'],
+      // A real ERROR line among CR-ended diagnostics: its message, whatever follows it.
+      ['a real ERROR line, then CR-ended diagnostics', 'ERROR: x\rdiagnostic\r', 'x'],
+      ['a real ERROR line, then CR-ended diagnostics, the last without an end', 'ERROR: x\rdiagnostic one\rdiagnostic two', 'x'],
+      ['a real ERROR line with diagnostics on both sides', 'diagnostic\rERROR: x\rdiagnostic\r', 'x'],
+      ['a real ERROR line, an empty one, a diagnostic', 'ERROR: x\rERROR:\rdiagnostic\r', 'x'],
+      ['an empty ERROR line, a diagnostic, a real ERROR line, a diagnostic', 'ERROR:\rdiagnostic\rERROR: x\rdiagnostic\r', 'x'],
+      // A word cut by a CR is two lines, as it is with an LF: the halves do not join into a rule word.
+      ['"DRM" cut by a CR is not DRM', 'ERROR:\rthis stream uses DR\rM\r', 'download failed'],
+      ['"private video" cut by a CR is not a private video', 'ERROR:\rthis is a private\rvideo\r', 'download failed'],
+      ['"sign in" cut by a CR is not a sign-in hint', 'ERROR:\rplease sign\rin\r', 'download failed'],
+      ['"Unsupported URL" cut by a CR is not an unsupported link: its first half is the message', `ERROR: Unsupported\rURL: ${URL}\r`, 'Unsupported'],
+      // CR, CRLF and LF in one stderr.
+      ['CR, CRLF and LF, empty ERROR lines among them', 'ERROR:\r\ndiagnostic\rmore\nERROR:\rdiagnostic\r\n', 'download failed'],
+      ['the same with a real ERROR line first', 'ERROR: x\r\ndiagnostic\rmore\nERROR:\rdiagnostic\r\n', 'x'],
+      ['a real ERROR line between empty ones, every end different', 'diagnostic\r\nERROR:\nERROR: y\rdiagnostic\r\nERROR:\r', 'y'],
+      ['a rule word on a CRLF line between CR lines', 'ERROR:\rdiagnostic\r\nthis stream uses DRM\rmore\n', 'protected'],
+      ['rule words cut by a CR and by a CRLF, in a mixed stderr', 'ERROR:\r\nthis is a private\rvideo\nplease sign\r\nin\r', 'download failed'],
+    ];
+
+    it.each(SAMPLES)('%s: every cut into two chunks, and one chunk per byte, give the whole stderr’s result', async (_name, text, want) => {
+      await expectEveryCut(text, want);
+    });
+
+    // Each class of rule words on CR-ended lines, as an ERROR line and as a WARNING line, among diagnostics and empty
+    // ERROR lines: the rule the whole stderr gives.
+    it.each(CLASSES.map((c) => ({ reason: c.reason, line: c.line, verdict: c.verdict })))(
+      '$reason on CR-ended lines, with empty ERROR lines around: every cut gives the class’s result',
+      async ({ line, verdict }) => {
+        await expectEveryCut(`ERROR:\rWARNING: ${line}\rdiagnostic\rERROR:\r`, verdict);
+        await expectEveryCut(`diagnostic\rERROR: ${line}\rdiagnostic\r`, verdict);
+      },
+      30_000,
+    );
+
+    it('CR-ended progress and no ERROR line at all is still "stopped"', async () => {
+      const text = '[download]  5.0% of 5.00MiB\r[download] 10.0% of 5.00MiB\r';
+      for (let k = 0; k <= text.length; k += 1) {
+        const outcome = await failWithChunks([text.slice(0, k), text.slice(k)].filter((p) => p !== ''));
+        expect(reasonText(outcome.error), `cut at ${k}`).toBe(STOPPED_EARLY_TEXT);
+      }
+    });
+
+    // Long: the empty ERROR line sits where the tail cut falls, or inside the tail, with CR-ended text all around.
+    describe('after more text than the tail holds', () => {
+      const LAST = 'ERROR:\rdiagnostic\r';
+      const LAST_TWICE = 'ERROR:\rdiagnostic\rERROR:\r';
+      const MIXED_LAST = 'ERROR:\r\ndiagnostic\rmore\nERROR:\rdiagnostic\r\n';
+      // The text before `last` ends in a bare CR, and a tail of nothing but CR-ended lines is one long line to the
+      // classifier, so its ERROR line is in the middle of that line and is not seen. After an LF or a CRLF it starts a
+      // line, which is where the bare CR in it is read wrongly: `last` as it is, and after each of the two.
+      async function expectLasts(prefix: string, last: string, want: string): Promise<void> {
+        for (const lead of ['', '\n', '\r\n']) await expectLastCuts(prefix, `${lead}${last}`, want);
+      }
+
+      it('an empty ERROR line far back, CR-ended diagnostics, an empty ERROR line and a diagnostic at the end: no message', async () => {
+        await expectLasts(`ERROR:\r${diagnostics(100_000, '\r')}`, LAST, 'download failed');
+      });
+      it('a real ERROR line far back, then the same: the real message, kept apart from the tail', async () => {
+        await expectLasts(`ERROR: real problem\r${diagnostics(100_000, '\r')}`, LAST, 'real problem');
+      });
+      it('a real ERROR line far back, then CR-ended diagnostics, then two empty ERROR lines around a diagnostic: the real message', async () => {
+        await expectLasts(`ERROR: real problem\r${diagnostics(100_000, '\r')}`, LAST_TWICE, 'real problem');
+      });
+      it('no ERROR line before the tail, an empty one and a diagnostic in it: no message', async () => {
+        await expectLasts(diagnostics(100_000, '\r'), LAST, 'download failed');
+      });
+      it('a rule word inside the tail on a CR-ended line, an empty ERROR line and a diagnostic after it: the rule', async () => {
+        await expectLasts(`${diagnostics(100_000, '\r')}WARNING: this stream uses DRM\r${diagnostics(1_000, '\r')}`, LAST, 'protected');
+      });
+      // Past byte 4096 of its line a rule word is not in the kept line (that stops at 4096 bytes); inside the tail it is
+      // still in the text, whatever ends its line (the documented limit is for a word outside the tail).
+      it.each<[string, string]>([
+        ['CR', '\r'],
+        ['CRLF', '\r\n'],
+        ['LF', '\n'],
+      ])('a rule word past byte 4096 of a long line ended by %s, inside the tail: found, as in the whole stderr', async (_name, eol) => {
+        const long = `WARNING: ${'x'.repeat(5_000)} this stream uses DRM`;
+        await expectWhole(`${diagnostics(100_000, eol)}${long}${eol}diagnostic${eol}ERROR:${eol}`, 'protected', 7_001);
+        await expectWhole(`${diagnostics(100_000, eol)}${long}${eol}diagnostic${eol}ERROR:${eol}`, 'protected', 1_000);
+      });
+      it('CR, CRLF and LF in turn all through: an empty ERROR line far back, a mixed end: no message', async () => {
+        await expectLastCuts(`ERROR:\r\n${mixedDiagnostics(100_000)}`, MIXED_LAST, 'download failed');
+      });
+      it('CR, CRLF and LF in turn all through: a real ERROR line far back, the same mixed end: the real message', async () => {
+        await expectLastCuts(`ERROR: real problem\n${mixedDiagnostics(100_000)}`, MIXED_LAST, 'real problem');
+      });
+    });
+  });
+
+  // What is kept stays bounded. The plan fixes no number of kept lines; the 8 classes of RULES need 8, and this is the
+  // tests' generous ceiling. The handed text is the last call to `classifyError`: the whole of what was classified.
+  describe('what is kept stays bounded (N1, NB1)', () => {
+    const MAX_KEPT_LINES = 64;
+    /** Tail + the last ERROR line + the kept rule lines, each at most 4096 bytes, + separators. */
+    const CEILING = TAIL_BYTES + (MAX_KEPT_LINES + 1) * LINE_BYTES + 1_024;
+    const longestLine = (text: string): number => text.split(/\r\n|\r|\n/u).reduce((most, l) => Math.max(most, bytesOf(l)), 0);
+
+    async function handedTo(stderr: string): Promise<{ text: string; verdict: string }> {
+      const parse = await import('../src/main/ytdlp/parse');
+      const spy = vi.spyOn(parse, 'classifyError');
+      const outcome = await failWithChunks(pieces(stderr, 64 * 1024));
+      const calls = spy.mock.calls;
+      const text = calls[calls.length - 1]?.[0];
+      spy.mockRestore();
+      expect(text, 'the probe classified').toBeDefined();
+      return { text: text ?? '', verdict: verdictOf(outcome) };
+    }
+    /** `count` lines of class `c`, each about 170 bytes and different. */
+    const flood = (c: number, count: number, from = 0): string =>
+      Array.from({ length: count }, (_, n) => `WARNING: ${klass(c).line} (copy ${from + n}) ${'.'.repeat(120)}\n`).join('');
+
+    it('a flood of rule lines of one class: 2 000 lines and 40 000 lines hand the classifier no more than a fixed amount, the same amount', async () => {
+      const small = await handedTo(`${flood(0, 2_000)}ERROR: boom\n`);
+      const large = await handedTo(`${flood(0, 40_000)}ERROR: boom\n`);
+      expect(small.verdict).toBe('protected');
+      expect(large.verdict).toBe('protected');
+      expect(bytesOf(large.text)).toBeLessThanOrEqual(CEILING);
+      expect(bytesOf(large.text), 'no growth with the flood').toBeLessThanOrEqual(bytesOf(small.text) + 512);
+    });
+
+    it('a flood of lines of every class in turn: the whole stderr’s reason, and a fixed amount', async () => {
+      const lines = Array.from({ length: 40_000 }, (_, n) => flood(n % CLASSES.length, 1, n)).join('');
+      const stderr = `${lines}ERROR: boom\n`;
+      const expected = wholeVerdict(stderr);
+      const { text, verdict } = await handedTo(stderr);
+      expect(expected).toBe('protected');
+      expect(verdict).toBe(expected);
+      expect(bytesOf(text)).toBeLessThanOrEqual(CEILING);
+    });
+
+    it('the highest class once, first, then a flood of a lower class: the highest class still wins', async () => {
+      const stderr = `${flood(0, 1)}${flood(3, 40_000)}ERROR: boom\n`;
+      const { text, verdict } = await handedTo(stderr);
+      expect(verdict).toBe('protected');
+      expect(bytesOf(text)).toBeLessThanOrEqual(CEILING);
+    });
+
+    it('one line of a higher class in the middle of a flood of a lower class: it still wins', async () => {
+      const stderr = `${flood(4, 20_000)}${flood(3, 1)}${flood(4, 20_000, 20_000)}ERROR: boom\n`;
+      const { text, verdict } = await handedTo(stderr);
+      expect(verdict).toBe('private');
+      expect(bytesOf(text)).toBeLessThanOrEqual(CEILING);
+    });
+
+    it('a single login line in the middle of a flood of six lower classes: it wins', async () => {
+      const lower = (count: number, from: number): string =>
+        Array.from({ length: count }, (_, n) => flood(2 + (n % 6), 1, from + n)).join('');
+      const stderr = `${lower(20_000, 0)}${flood(1, 1)}${lower(20_000, 20_000)}ERROR: boom\n`;
+      const { text, verdict } = await handedTo(stderr);
+      expect(verdict).toBe('login required');
+      expect(bytesOf(text)).toBeLessThanOrEqual(CEILING);
+    });
+
+    // 200 rule lines of 20 000 bytes each, the rule word at their start: a kept line is cut at 4096 bytes, and only a
+    // fixed number of them is kept (200 lines of 4096 bytes would be 819 200 bytes).
+    it.each(CLASSES.map((c, m) => ({ reason: c.reason, m, want: c.verdict })))('200 lines of 20 000 bytes, of $reason and the classes below it in turn: each kept line is at most 4096 bytes, a fixed number are kept', async ({ m, want }) => {
+      const lines = Array.from({ length: 200 }, (_, n) => `WARNING: ${klass(m + (n % (CLASSES.length - m))).line} ${'x'.repeat(20_000)}\n`).join('');
+      const stderr = `${lines}${diagnostics(100_000)}ERROR: boom\n`;
+      expect(wholeVerdict(stderr), 'the oracle').toBe(want);
+      const { text, verdict } = await handedTo(stderr);
+      expect(verdict).toBe(want);
+      expect(longestLine(text), 'no kept line is longer than 4096 bytes').toBeLessThanOrEqual(LINE_BYTES);
+      expect(bytesOf(text)).toBeLessThanOrEqual(CEILING);
+    });
+
+    // The rule word ends at byte 4096 of a line of 100 000 bytes that is far from the end: the line's first 4096 bytes are
+    // the ones that are kept, so it is found; one byte less kept would cut it.
+    it.each(CLASSES.map((c) => ({ reason: c.reason, line: c.line, want: c.verdict })))('$reason: a rule word that ends at byte 4096 of a 100 000-byte line, far before the end, is found', async ({ line, want }) => {
+      const long = `${'x'.repeat(LINE_BYTES - bytesOf(line))}${line} ${'x'.repeat(100_000)}`;
+      expect(long.indexOf(line) + bytesOf(line), 'the word ends at byte 4096').toBe(LINE_BYTES);
+      await expectWhole(`${long}\n${diagnostics(100_000)}ERROR: boom\n`, want);
+    });
+
+    it('a multibyte rule line cut inside a character at byte 4096 is cut whole: no broken character, from its start', async () => {
+      // 30 bytes of prefix, then 3-byte characters: byte 4096 falls one byte into a character.
+      const stderr = `WARNING: this stream uses DRM ${'日'.repeat(50_000)}\n${diagnostics(100_000)}ERROR: boom\n`;
+      const { text, verdict } = await handedTo(stderr);
+      expect(verdict).toBe('protected');
+      expect(text).not.toContain('�');
+      expect(/\p{Surrogate}/u.test(text)).toBe(false);
+      expect(longestLine(text)).toBeLessThanOrEqual(LINE_BYTES);
+    });
+  });
+
+  // What the classifier is handed when no rule line was kept (the diagnostic below holds no rule word): at most 65 536
+  // bytes of tail plus the last ERROR line (4096 bytes), whole characters only. With kept rule lines the bound is the
+  // one of the describe above.
   describe('the text handed to the classifier', () => {
     /** The bytes of the diagnostic lines in `text` (every line but the ERROR line), each with its newline. */
     const fillerBytes = (text: string): number =>

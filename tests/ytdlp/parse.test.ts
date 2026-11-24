@@ -1,5 +1,8 @@
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
-import { classifyError, MAX_HEIGHTS, parseLine, parseProbe } from '../../src/main/ytdlp/parse';
+import { classifyError, MAX_HEIGHTS, parseLine, parseProbe, ruleIndex } from '../../src/main/ytdlp/parse';
 
 /** A yt-dlp video description whose formats have these heights, in this order. */
 const probeJson = (heights: unknown[]): string => JSON.stringify({ title: 'Talk', formats: heights.map((height) => ({ height })) });
@@ -20,6 +23,33 @@ const ORDERS = (count: number): [string, number[]][] => [
   ['falling', top(count)],
   ['shuffled', Array.from({ length: count }, (_, i) => ((i * 7) % count) + 1)],
 ];
+
+/**
+ * How many entries the module-level `const RULES = [...]` in `source` (TypeScript text) has. RULES is private to parse.ts
+ * and stays so, so the guard reads its source: with the TypeScript parser, not a pattern, so a bracket, a quote or a slash
+ * inside a regular expression, a string or a comment is never taken for the array's own. It throws rather than guess when
+ * RULES is not a plain array literal of whole entries (no declaration, a spread or a hole in it, another form).
+ */
+function countRules(source: string): number {
+  const file = ts.createSourceFile('parse.ts', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+  const initialisers: (ts.Expression | undefined)[] = [];
+  for (const statement of file.statements) {
+    if (!ts.isVariableStatement(statement)) continue;
+    for (const declaration of statement.declarationList.declarations) {
+      if (ts.isIdentifier(declaration.name) && declaration.name.text === 'RULES') initialisers.push(declaration.initializer);
+    }
+  }
+  if (initialisers.length !== 1) throw new Error(`expected one module-level RULES declaration, found ${initialisers.length}`);
+  let init = initialisers[0];
+  while (init !== undefined && (ts.isAsExpression(init) || ts.isSatisfiesExpression(init) || ts.isParenthesizedExpression(init) || ts.isTypeAssertionExpression(init))) {
+    init = init.expression;
+  }
+  if (init === undefined || !ts.isArrayLiteralExpression(init)) throw new Error('RULES is not an array literal');
+  for (const element of init.elements) {
+    if (ts.isSpreadElement(element) || ts.isOmittedExpression(element)) throw new Error('RULES has an element that is not a whole entry (a spread or a hole)');
+  }
+  return init.elements.length;
+}
 
 describe('parseProbe', () => {
   it('reads a playlist, marking entries that cannot be downloaded', () => {
@@ -265,5 +295,286 @@ describe('classifyError', () => {
   it('keeps a very long error readable', () => {
     const { reason } = classifyError(`ERROR: ${'x'.repeat(1000)}`);
     expect(reason.length).toBeLessThanOrEqual(200);
+  });
+});
+
+describe('ruleIndex', () => {
+  /**
+   * One entry per rule of RULES, in RULES priority order: the first entry is tried first, so its index is the lowest.
+   * `reason` is what classifyError returns for every line of the entry, which ties the entry to its rule.
+   * An entry's position in this table is the index ruleIndex must give its lines.
+   */
+  interface RuleClass {
+    reason: string;
+    lines: [string, ...string[]];
+  }
+
+  const CLASSES: RuleClass[] = [
+    { reason: 'protected', lines: ['ERROR: [x] 1: This video is DRM protected', 'ERROR: this stream is drm protected'] },
+    {
+      reason: 'login required',
+      lines: [
+        'ERROR: [youtube] abc: Sign in to confirm you are not a bot',
+        'ERROR: [instagram] x: You need to log in to access this content',
+        'ERROR: [facebook] 1: login required',
+        'ERROR: Join this channel to get access to members-only content',
+        'ERROR: Use --cookies-from-browser or --cookies for the authentication',
+        'ERROR: [youtube] abc: This video is age-restricted',
+        'ERROR: [youtube] abc: Sign in to confirm your age',
+      ],
+    },
+    {
+      reason: 'unavailable in region',
+      lines: [
+        'ERROR: The uploader has not made this video available in your country',
+        'ERROR: This video is geo-restricted',
+        'ERROR: [x] 2: This video is not available in your country',
+      ],
+    },
+    { reason: 'private', lines: ['ERROR: [youtube] x: Private video', 'PRIVATE VIDEO'] },
+    {
+      reason: 'removed',
+      lines: [
+        'ERROR: [youtube] abc: Video unavailable',
+        'ERROR: [youtube] zzzzzzzzzz0: This video is unavailable',
+        'ERROR: This video has been removed by the uploader',
+        'ERROR: The account associated with this video has been terminated',
+        'ERROR: [x] 9: This page does not exist',
+      ],
+    },
+    {
+      reason: 'disk full',
+      lines: [
+        'ERROR: unable to write data: [Errno 28] No space left on device',
+        'OSError: ENOSPC',
+        'ERROR: There is not enough space on the disk',
+      ],
+    },
+    {
+      reason: 'cannot write to folder',
+      lines: [
+        "ERROR: unable to open for writing: [Errno 13] Permission denied: 'x.part'",
+        'Error: EACCES: permission denied',
+        'Error: EPERM: operation not permitted',
+      ],
+    },
+    { reason: 'unsupported site', lines: ['ERROR: Unsupported URL: https://example.com/page'] },
+  ];
+
+  const SAMPLES = CLASSES.flatMap(({ reason, lines }, index) => lines.map((line) => ({ line, reason, index })));
+
+  /** Text with no rule word: a retry for classifyError, so -1 for ruleIndex. */
+  const NO_RULE = [
+    '',
+    ' ',
+    '\n',
+    'ERROR:',
+    'WARNING: slow',
+    '[youtube] Extracting URL',
+    'ERROR: unable to download video data: HTTP Error 503',
+    'ERROR: unable to download webpage: timed out',
+    'ERROR: login failed',
+    'ERROR: unable to open the file',
+    'WARNING: slow\nERROR: first problem\nERROR: unable to download video data: HTTP Error 503\n',
+  ];
+
+  /** Every pair of classes, the higher-priority one first. */
+  const PAIRS = CLASSES.flatMap((high, i) =>
+    CLASSES.slice(i + 1).map((low) => ({
+      high: high.reason,
+      low: low.reason,
+      highLine: high.lines[0],
+      lowLine: low.lines[0],
+    })),
+  );
+
+  const classIndex = (reason: string): number => CLASSES.findIndex((c) => c.reason === reason);
+
+  it.each(SAMPLES)('$index ($reason): $line', ({ line, index }) => {
+    expect(ruleIndex(line)).toBe(index);
+  });
+
+  it('names the rule whose reason classifyError returns: one reason gives one index, another reason another', () => {
+    const rows = SAMPLES.map(({ line }) => {
+      const { reason, retryable } = classifyError(line);
+      return { line, reason, retryable, index: ruleIndex(line) };
+    });
+    // The table itself: every sample is a rule line for the reason it is listed under.
+    expect(rows.map((r) => [r.reason, r.retryable])).toEqual(SAMPLES.map((s) => [s.reason, false]));
+    expect(rows.filter((r) => r.index < 0).map((r) => r.line)).toEqual([]);
+    const disagreements: string[] = [];
+    for (const a of rows) {
+      for (const b of rows) {
+        if ((a.index === b.index) !== (a.reason === b.reason)) disagreements.push(`${a.line} | ${b.line}`);
+      }
+    }
+    expect(disagreements).toEqual([]);
+    expect(new Set(rows.map((r) => r.index)).size).toBe(CLASSES.length);
+  });
+
+  it('follows the RULES priority order: a higher-priority rule has a lower index', () => {
+    const indexes = CLASSES.map(({ lines }) => ruleIndex(lines[0]));
+    expect(new Set(indexes).size).toBe(CLASSES.length);
+    expect(indexes).toEqual([...indexes].sort((a, b) => a - b));
+    expect(Math.min(...indexes)).toBeGreaterThanOrEqual(0);
+  });
+
+  // The tables above agree with each other and with the rules they list; they cannot know a rule that was added without
+  // a class (the review's drift guard). RULES is private, so parse.ts is read as source, and its entries counted.
+  it('has one sample class for every rule of RULES: a rule added or dropped without its class fails here', () => {
+    const source = readFileSync(fileURLToPath(new URL('../../src/main/ytdlp/parse.ts', import.meta.url)), 'utf8');
+    expect(countRules(source), 'the entries of RULES in parse.ts, against the classes of CLASSES').toBe(CLASSES.length);
+  });
+
+  it.each(NO_RULE)('gives -1 for text with no rule word: %j', (text) => {
+    expect(ruleIndex(text)).toBe(-1);
+    expect(classifyError(text).retryable).toBe(true);
+  });
+
+  it.each(PAIRS)(
+    'one text with a $high word and a $low word gives $high, in either order and on one line or two',
+    ({ high, highLine, lowLine }) => {
+      const texts = [
+        `${highLine}\n${lowLine}`,
+        `${lowLine}\n${highLine}`,
+        `${highLine} ${lowLine}`,
+        `${lowLine} ${highLine}`,
+      ];
+      const alone = ruleIndex(highLine);
+      expect(alone).toBeLessThan(ruleIndex(lowLine));
+      expect(texts.map((text) => ruleIndex(text))).toEqual(texts.map(() => alone));
+      // The lower index is the rule classifyError picks.
+      expect(texts.map((text) => classifyError(text).reason)).toEqual(texts.map(() => high));
+    },
+  );
+
+  it('gives the lowest index among any number of rule words', () => {
+    CLASSES.forEach((rule, k) => {
+      const lines = CLASSES.slice(k).map((c) => c.lines[0]);
+      const texts = [lines.join('\n'), [...lines].reverse().join('\n'), lines.join(' ')];
+      expect(texts.map((text) => ruleIndex(text))).toEqual(texts.map(() => k));
+      expect(texts.map((text) => classifyError(text).reason)).toEqual(texts.map(() => rule.reason));
+    });
+  });
+
+  it.each([
+    {
+      line: 'ERROR: [youtube] abc: Private video. Sign in if you have been granted access',
+      winner: 'login required',
+    },
+    {
+      line: 'ERROR: [youtube] abc: This video is unavailable. Sign in to confirm your age',
+      winner: 'login required',
+    },
+    {
+      line: 'ERROR: [youtube] abc: Video unavailable. This video is not available in your country',
+      winner: 'unavailable in region',
+    },
+    {
+      line: 'ERROR: [youtube] abc: Video unavailable. Sign in, it is not available in your country',
+      winner: 'login required',
+    },
+  ])('a real yt-dlp line with two rule words gives the lower index: $winner for $line', ({ line, winner }) => {
+    expect(ruleIndex(line)).toBe(classIndex(winner));
+    expect(classifyError(line).reason).toBe(winner);
+  });
+
+  describe('is pure', () => {
+    it('gives the same index for the same text on every call, matching or not', () => {
+      for (const { line, index } of SAMPLES) {
+        expect([ruleIndex(line), ruleIndex(line), ruleIndex(line)]).toEqual([index, index, index]);
+      }
+      for (const text of NO_RULE) {
+        expect([ruleIndex(text), ruleIndex(text), ruleIndex(text)]).toEqual([-1, -1, -1]);
+      }
+    });
+
+    it('does not carry a match position from one call to the next', () => {
+      for (const { line, index } of SAMPLES) {
+        // A match far into a long text, then the same word early in a short one.
+        expect(ruleIndex(`${'x'.repeat(5000)}\n${line}`)).toBe(index);
+        expect(ruleIndex(line)).toBe(index);
+        expect(ruleIndex('plain text')).toBe(-1);
+        expect(ruleIndex(line)).toBe(index);
+      }
+    });
+
+    it('leaves classifyError unchanged', () => {
+      for (const { line } of SAMPLES) {
+        const before = classifyError(line);
+        ruleIndex(line);
+        ruleIndex(line);
+        expect(classifyError(line)).toEqual(before);
+      }
+    });
+  });
+});
+
+describe('countRules (the RULES completeness guard)', () => {
+  const HEAD = "const RULES: [RegExp, 'failed' | 'skipped', string][] = [";
+  const entry = (n: number): string => `  [/word ${n}/i, 'failed', 'reason ${n}'],`;
+  const withRules = (count: number): string => `${HEAD}\n${Array.from({ length: count }, (_, n) => entry(n)).join('\n')}\n];\n`;
+
+  it.each([0, 1, 2, 8, 9, 40])('counts %i entries', (count) => {
+    expect(countRules(withRules(count))).toBe(count);
+  });
+
+  it('counts a last entry with no trailing comma, and entries on one line or on several', () => {
+    expect(countRules(`${HEAD}\n  [/a/, 'failed', 'a'],\n  [\n    /b/,\n    'skipped',\n    'b',\n  ]\n];`)).toBe(2);
+    expect(countRules(`${HEAD}[/a/, 'failed', 'a'], [/b/, 'failed', 'b'], [/c/, 'failed', 'c']];`)).toBe(3);
+  });
+
+  it('is not misled by brackets, quotes, slashes or comments inside the entries', () => {
+    const source = String.raw`
+// RULES = [ [ ] ] in a comment
+const OTHER = [1, 2, 3, 4];
+/** RULES: ] [ */
+${HEAD}
+  [/age[- ]restricted|\]|\[|"|'|\`/i, 'failed', "login ] [ required"], // one ] [ [ ] comment
+  /* [/x/, 'a', 'b'], */
+  [/a\/b|c/u, 'skipped', 'x,y]'],
+  [/[/]]/, 'failed', 'three'],
+];
+const AFTER = [1, 2];
+`;
+    expect(countRules(source)).toBe(3);
+  });
+
+  it('counts the module-level RULES only: other arrays, and a RULES inside a function, are not it', () => {
+    const source = `const OTHER = [[1], [2], [3]];\nfunction f() { const RULES = [1, 2, 3, 4, 5]; return RULES; }\n${withRules(3)}const AFTER = [[1], [2]];\n`;
+    expect(countRules(source)).toBe(3);
+  });
+
+  it('counts an exported array, and one with a type assertion', () => {
+    expect(countRules(`export ${withRules(4)}`)).toBe(4);
+    expect(countRules('const RULES = [[/a/, 1, 2], [/b/, 3, 4]] as const;')).toBe(2);
+    expect(countRules('const RULES = ([[/a/, 1, 2]] satisfies unknown[]);')).toBe(1);
+  });
+
+  it.each<[string, string]>([
+    ['no declaration', 'const OTHER = [[/a/, 1, 2]];'],
+    ['a RULES that is only in a function', 'function f() { const RULES = [1]; return RULES; }'],
+    ['two declarations', `${withRules(1)}{ }\nvar RULES = [1];`],
+    ['a spread entry', "const RULES = [...MORE, [/a/, 'failed', 'a']];"],
+    ['a hole', "const RULES = [[/a/, 'failed', 'a'], , [/b/, 'failed', 'b']];"],
+    ['a call instead of a literal', 'const RULES = build();'],
+    ['no initialiser', 'declare const RULES: unknown[];'],
+  ])('throws rather than guess: %s', (_name, source) => {
+    expect(() => countRules(source)).toThrow();
+  });
+
+  it('sees a rule added to the real parse.ts, at its end or in its middle (the guard has teeth)', () => {
+    const source = readFileSync(fileURLToPath(new URL('../../src/main/ytdlp/parse.ts', import.meta.url)), 'utf8');
+    const count = countRules(source);
+    expect(count).toBeGreaterThan(0);
+    const last = source.replace(/\r?\n\];/u, "\n  [/added/i, 'failed', 'added'],\n];");
+    expect(last, 'the end of RULES was found').not.toBe(source);
+    expect(countRules(last)).toBe(count + 1);
+    const middle = source.replace('[/private video/i,', "[/added/i, 'failed', 'added'],\n  [/private video/i,");
+    expect(middle, 'the middle of RULES was found').not.toBe(source);
+    expect(countRules(middle)).toBe(count + 1);
+    const dropped = source.replace(/^ {2}\[\/private video\/i.*$/mu, '');
+    expect(dropped, 'a rule of RULES was found').not.toBe(source);
+    expect(countRules(dropped)).toBe(count - 1);
   });
 });

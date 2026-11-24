@@ -116,6 +116,11 @@ const RULES: [RegExp, 'failed' | 'skipped', string][] = [
 
 const MAX_REASON = 200;
 
+/** The index in RULES of the first rule that matches `text`, or -1 when none does. */
+export function ruleIndex(text: string): number {
+  return RULES.findIndex(([pattern]) => pattern.test(text));
+}
+
 export function classifyError(stderr: string): Classified {
   for (const [pattern, outcome, reason] of RULES) {
     if (pattern.test(stderr)) return { outcome, reason, retryable: false };
