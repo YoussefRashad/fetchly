@@ -17,10 +17,11 @@ extension --HTTP POST 127.0.0.1:<port>--> main (local server)
 
 | Path | Role |
 |---|---|
-| `index.ts` | App start: data dir, window (sandbox, context isolation), single-instance lock, server start, IPC registration, quit order |
+| `index.ts` | App start: data dir, window (sandbox, context isolation), single-instance lock, server start, hand-off slot and window recovery wiring, IPC registration, quit order |
 | `ipc.ts` | ⚠ Every IPC handler (`createHandlers`), argument validation, `Result` wrapping, the port-change flow |
 | `server/server.ts` | ⚠ Loopback HTTP listener and the request check order |
-| `server/routes.ts` | ⚠ Route table and the four `/v1/*` handlers |
+| `server/routes.ts` | ⚠ Route table and the four A1 `/v1/*` handlers (pair, hello, status, unpair) |
+| `server/handoffRoutes.ts` | ⚠ `/v1/handoff` and `/v1/handoff/result`: body checks, then the slot |
 | `server/pairing.ts` | ⚠ Pairing codes, token hashes, server proof, rate limit, `pairing.json` |
 | `jobs/state.ts` | Job state machine (transition table) |
 | `jobs/queue.ts` | Queue: slots, retries, pause/resume, saving, quit |
@@ -33,7 +34,11 @@ extension --HTTP POST 127.0.0.1:<port>--> main (local server)
 | `engines/file.ts` | aria2 daemon and JSON-RPC client |
 | `engines/engine.ts` | Engine interface shared by both |
 | `ytdlp/args.ts`, `ytdlp/parse.ts` | yt-dlp argument building and output parsing |
-| `probe.ts` | URL validation and "what is this link" probe |
+| `probe.ts` | URL validation and "what is this link" probe (takes the hand-off's Referer and User-Agent; a timeout, cap or abort ends it by a tree kill) |
+| `handoff.ts` | ⚠ The hand-off slot (one browser hand-off at a time, probe to dialog) and the result table the extension polls |
+| `windowRecovery.ts` | Shows the window; reloads one whose renderer crashed; `closed` and crash callbacks that ignore a replaced window |
+| `extras.ts` | Per-job headers (`headersFor`: Referer and User-Agent) and the sign-in step behind `QueueDeps.extrasFor` |
+| `killTree.ts` | Ends a child process and its descendants (`taskkill /T /F`); used by the media engine and the probe |
 | `binaries.ts` | ⚠ Fetch and checksum-verify the three tools |
 | `toolGate.ts` | Serializes stray cleanup, probes and tool updates |
 | `strays.ts` | Ends leftover tool processes from `%APPDATA%\fetchly\bin` at start |
@@ -50,14 +55,29 @@ extension --HTTP POST 127.0.0.1:<port>--> main (local server)
 | `src/shared/types.ts` | Types used by both sides, including `FetchlyApi` and `Result<T>` |
 | `src/shared/protocol.ts` | ⚠ Browser wire protocol: limits, formats, error tokens, proof input |
 | `src/shared/i18n.ts`, `text.ts` | Language resolution, direction, isolates, control-character checks |
-| `src/renderer/src/` | The window: `App.tsx`, `components/`, `strings.ts` + `strings.ar.ts`, `banners.ts`, `format.ts` |
-| `extension/` | ⚠ MV3 extension for Chrome and Edge: `manifest.json`, `src/service-worker.ts`, `src/popup.ts`, `src/lib/*`; built into `extension/dist/` |
+| `src/renderer/src/` | The window: `App.tsx`, `components/`, `strings.ts` + `strings.ar.ts`, `banners.ts`, `format.ts`, `handoffModel.ts` (pure: what the window does with a hand-off offer, and the pasted-link race rules) |
+| `extension/` | ⚠ MV3 extension for Chrome and Edge, built into `extension/dist/` (see below) |
+
+### `extension/` (⚠ sensitive)
+
+| Path | Role |
+|---|---|
+| `manifest.json` | Permissions (`contextMenus`; http, https and loopback host access) and the content script entry |
+| `src/service-worker.ts` | Worker start: builds the client and store, registers the popup handlers and the hand-off handlers at the top level |
+| `src/popup.ts`, `src/lib/{popupModel,view,pairingInput}.ts` | The popup: pairing form and status |
+| `src/lib/store.ts`, `client.ts`, `messages.ts` | ⚠ The token store (IndexedDB), the one `call` to the app (hello proof, token, no retry), the popup's message handlers |
+| `src/lib/handoff.ts` | ⚠ Worker side of the hand-off: message checks, the X12 and X20 throttles, the context-menu item, the poll reply, result-to-toast mapping |
+| `src/lib/handoffInput.ts` | Pure: builds the `Handoff` body from a button click or a menu click |
+| `src/lib/contentModel.ts` | Pure: poll loop, toast state, click gate, video choice, button placement, worker-message checks |
+| `src/content.ts` | ⚠ The content script: DOM glue only (button, toast, observers, teardown); built as a classic script |
+| `src/lib/strings.ts` | EN and AR texts for the popup, the button, the menu item and the toasts |
+| `vite.config.mjs`, `vite.content.config.mjs` | Build pass 1 (popup and worker) and pass 2 (`content.js`, an IIFE); `npm run build:ext` runs both |
 
 ## Tests and tooling
 
 | Path | Role |
 |---|---|
-| `tests/` | Vitest specs mirroring `src/main` (`jobs/`, `engines/`, `server/`, `ytdlp/`, `renderer/`) |
+| `tests/` | Vitest specs mirroring `src/main` (`jobs/`, `engines/`, `server/`, `ytdlp/`, `renderer/`), and `extension/` for the extension |
 | `tests/fakes/` | `fake-ytdlp.mjs` (scripted child process) and `fake-aria2.ts` (in-process RPC stand-in) |
 | `tests/helpers.ts`, `tests/wait.ts` | `makeJob`, `makeSettings`, `waitFor`, `sleep` |
 | `e2e/real/` | Opt-in Playwright driver for the manual checklist (real sites, real tools) |

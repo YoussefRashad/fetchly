@@ -5,11 +5,20 @@
 ## Needs Manual Review
 <!-- Inferred, not confirmed. file:line + what to confirm. -->
 
-- `src/main/ytdlp/args.ts`, `probeArgs`: the link probe passes the URL without `--`, unlike `heightProbeArgs` and
-  `downloadArgs`. `validateUrl` (`src/main/probe.ts`) requires an http(s) URL first, so a URL cannot start with
-  `-`. Confirm every caller of `probeUrl` validates first, and decide whether to add `--` for consistency.
 - `src/main/jobs/store.ts`, `load()`: the `renameSync` that sets a corrupt `jobs.json` aside runs inside the catch
   block and is not guarded. Confirm what the app does when that rename fails (for example, a locked file).
+- `src/main/handoff.ts`, `safeMessage` (X19): the frozen A3 plan says "No URL and no query is echoed" (section 6) and "It
+  holds no URL and no query, but it can hold a host name or a video id" (A3-Q17). The code drops a reason only when it is
+  over 300 units, holds a control or bidi character, or holds `://`, so a reason with a host, path and query but no
+  scheme passes as written (the function's own comment says so). Confirm that is intended, or also drop a reason that
+  holds `?` or `/`. Documented as the code behaves in `.ai/context/error-contract.md`.
+- A3b NB3, deferred: a rejected `handoffClose` can leave an invisible `shown` slot. `AddDialog.tsx` dismisses the dialog
+  even when the call rejects; if main never ran it and the window survives, the slot stays `shown`, its ack timer is
+  cleared, and every later hand-off gets `busy`. Fix: keep the dialog recoverable until Close settles, or reconcile
+  through `handoffTake`.
+- `src/renderer/src/components/UrlBar.tsx`, `submit()`: if `window.fetchly.probe(value)` rejects (not an `{ ok: false }`
+  result), `setBusy(false)` and `onProbeEnd(token)` are skipped, so for the latest paste `pastedProbe` stays true and the
+  bar refuses another submission. Predates A3. Fix: a `finally` around the await, with a rejected-promise test.
 
 ## Missing Information
 <!-- Could not be inferred from code. -->
@@ -29,6 +38,9 @@
   leave the setup screen waiting indefinitely. (Availability, not integrity: checksums still gate every install.)
 - Not defended by design (stated in `README.md`): same-user programs can read `pairing.json` and the extension's
   storage; any local process can fill the server's 16 connections or hold its port.
+- A3b NB2, deferred: `Queue.snapshot()` and the `fetchly:changed` push send whole jobs to the renderer, including the
+  stored (query-free) Referer and the browser's User-Agent. The hand-off offer itself carries neither. Fix: project the
+  renderer's job fields at both IPC boundaries, keeping the full snapshot for persistence.
 
 ## Inconsistencies
 <!-- Pattern / naming / config deviations. -->
@@ -36,8 +48,8 @@
 - `src/main/ipc.ts`: IPC error texts (`BAD_REQUEST`, `statusText`, `describe`) are English only. The renderer
   translates job reasons through `S.reasons` but shows other `error` texts as they are (`App.tsx`), so an Arabic
   user can see English errors. This conflicts with "every user-facing string has EN and AR".
-- `src/shared/protocol.ts`: error tokens `busy`, `not_ready`, `unknown_request`, `storage_unavailable` and
-  `bad_site` are declared but not produced on `main` (planned Phase 2 routes).
+- `src/shared/protocol.ts`: error tokens `storage_unavailable` and `bad_site` are declared but not produced (planned
+  Phase 2 routes). `busy`, `not_ready` and `unknown_request` are produced by the A3 hand-off routes.
 
 ## Unverified Controls
 <!-- Controls generated but not proven at runtime (see the capability report). -->
@@ -49,9 +61,44 @@
   is added to the user config and checked with a canary run, Codex lanes are protected by instruction only.
 - The reviewer is read-only by instruction in Codex (no `default_permissions` profile in
   `.codex/agents/reviewer.toml`).
+- A3 in real browsers: rows 1 to 47 of `docs/manual-checklist-phase2.md` ("A3: hand-off") have not been run. The
+  context-menu item's fields and survival (PA3-2) could not be automated, and no headless probe shows what Chrome and
+  Edge draw for a toast inside a standalone SVG document (row 38).
 
 ## Cleanup
 <!-- Dead code, stale config, missing tests. -->
 
 - Two `project-setup` copies are visible to Claude Code on the maintainer's machine (a user copy 3.2.0 and a
   claude.ai-synced 3.1.0). Keep one, so later runs cannot load the older copy.
+- A3 non-blocking follow-ups (from the A3a, A3b and A3c reviews):
+  - `extension/src/content.ts`, `ensureToast`: the toast's inner elements come from `createElement`, so in a standalone
+    SVG document (the manifest matches those) they are not XHTML elements: the close control is not a real button there
+    (no keyboard activation), and an HTML host directly under `<svg>` may not be drawn although the toast was
+    acknowledged. Fix: make the inner elements XHTML too. Manual row 38 records what each browser does.
+  - `extension/src/content.ts`, `ensureButton`: a replacement button mounted while a click is still waiting shows the
+    normal enabled label instead of the busy one. The click gate still refuses a second click, so only the look and the
+    accessible state are wrong, until the answer or the 5 s release. Fix: start the new button from `clickGate.busy`.
+  - `extension/vite.config.mjs`, pass 1: on a clean `dist`, a chunk collision fails `generateBundle` before `popup.html`
+    is written, and `closeBundle` then reads that file unconditionally, so a missing-file error can replace the
+    collision's reason. The build still fails. Pass 2 already keeps its own reason; do the same here, with a test that
+    covers both hooks.
+  - `tests/extension/handoff.test.ts`: the section 7 result-to-toast matrix is written by hand. A new failure kind in
+    `extension/src/lib/client.ts` would take the `mismatch` fallback while the matrix stays green. Add a test-only check
+    against the client's failure-kind union (without importing it into production code, E8d).
+  - `src/main/engines/media.ts` (the stderr tails near lines 237 and 333): they count UTF-16 units, not bytes, can cut a
+    surrogate pair, and discard error prefixes. Existing behaviour, not introduced by A3 (A3a review run 2).
+  - `tests/ytdlp/parse.test.ts`: the completeness guard on `RULES` counts the array's initialiser only, so a later
+    `RULES.push(...)` adds a rule it does not see. Fix: reject mutation of `RULES` outside its initialiser, with a
+    negative self-test.
+  - `tests/probe.test.ts` and `tests/engines/media.test.ts`: one timeout each in two full-suite runs under load
+    (10 084 of 10 086, then 10 237 of 10 239 passed); both files pass alone. Loosen or re-time the load-sensitive cases.
+
+## Provisional decisions
+<!-- Owner questions with a default that is not confirmed. -->
+
+- **A3-Q30 (AM1-7, PROVISIONAL).** A content-script poll run tolerates the worker's `{ state: 'wait' }` replies for its
+  whole 120 000 ms and then shows `stillWorking`; the gap after a `wait` is 2 000 ms. This follows the owner's option
+  (a) in `docs/plans/2026-11-25-phase2-a3-amendment-1.md`. The alternative, not chosen: cap the waiting at about 20 s
+  (the worker's 18 s call limit, plus 1 s, plus a margin) and end with `tryAgain`. A real run of only `wait` replies is
+  theoretical, because the client's call is bounded at 18 s.
+- A3-Q1 to Q29 are in section 11 of `docs/plans/2026-11-24-phase2-a3-handoff.md` (frozen).

@@ -42,6 +42,9 @@ and lists such items as `skipped: protected`.
 - **One-time setup** that fetches the three tools from their official
   release pages and verifies them by checksum, plus an in-app yt-dlp update
   for when a site changes.
+- **Browser hand-off.** In Chrome and Edge, a button over videos and a
+  "Download with Fetchly" link menu send the link to Fetchly's add dialog (see
+  *The extension* below).
 - **No silent failures.** Every failed or skipped item says why, and banners
   explain engine, save and cut-off-download problems with a button to fix
   them.
@@ -216,8 +219,65 @@ Then open `chrome://extensions` (or `edge://extensions`), turn on
 folder. Open the Fetchly icon's popup, type the pairing string from
 **Settings → Browser → Pair a browser**, and press **Pair**.
 
-- The extension asks for no permission except access to `http://127.0.0.1`.
-  It does not use the browser's extension storage: the pairing (the port and
+- The extension asks for two permissions, and nothing else:
+  - **Website access** to `http://*/*` and `https://*/*` (and to
+    `http://127.0.0.1/*`, where Fetchly listens). It lets a small script run in
+    the pages you open, to draw the "Download with Fetchly" button over a
+    video and the status message. This access lets an extension read and change
+    every http(s) page. Fetchly's script only draws the button and the status
+    message, and when you send a link the background worker reads that tab's
+    address and title. Only the `http://127.0.0.1/*` part is needed to reach
+    Fetchly. The script never calls Fetchly itself and never holds the token.
+  - **Context menu** (`contextMenus`): adds "Download with Fetchly" to the
+    right-click menu. The extension does not ask for cookies, tabs, storage or
+    scripting, and it sends no cookies.
+- **The video button.** On a page with a video at least 200 × 120 px and in
+  view, a "Download with Fetchly" button sits 8 px inside the video's top
+  corner (the right corner, or the left one in a right-to-left page). It
+  follows the video when you scroll or resize, and it is hidden in fullscreen.
+  Videos inside a frame get their own button; the status message still shows
+  in the page. Only a real click works: a page that clicks the button from its
+  own script does nothing. After a click the button stays disabled until the
+  status message appears, or for 5 s.
+- **The menu item.** Right-click a link, a video or an audio element on an
+  http(s) page and choose "Download with Fetchly". The link's address is used;
+  a video or audio with no link uses its source. A `blob:` or `data:` source
+  cannot be sent, and the message says so. The menu item needs no script in
+  the page, so it also works on a page that was open before the extension was
+  reloaded.
+- **A hand-off opens Fetchly's normal add dialog.** Fetchly reads the link,
+  then brings its window forward (also from the tray) and opens the same dialog
+  as for a pasted link, with the same quality and folder choices. Nothing is
+  downloaded until you press Add. A message in the page follows the steps:
+  "Fetchly is reading the link…", then "Opened in Fetchly", or the reason it
+  could not (protected, needs a sign-in, could not be read, or "Still working"
+  after 2 minutes). For a link that could not be read, the message may add a
+  short reason from Fetchly or from its download tool. It can name the site, a
+  video id or part of the link's address. The page can read what the message
+  shows, including a page you went to after sending the link.
+- **One link at a time.** While Fetchly reads a link or its hand-off dialog is
+  open, another one is refused with "Fetchly is showing another link", and the
+  window comes forward. If the dialog for a pasted link is open, the message
+  says Fetchly has another window open; close it and send the link again. The
+  extension also ignores a second link sent from the same tab within 3 s. If Fetchly
+  is closed or restarted while a link is being read, the message says so; send
+  the link again.
+- **The page address and the browser's User-Agent are kept with the download.**
+  A link sent from the menu keeps the address of the page (or frame) that held
+  it, without its query or fragment, as the Referer, and every sent link keeps
+  the browser's User-Agent. The Referer is kept only when it can be sent (plain
+  ASCII, no `"`); otherwise the link is sent without one. Both are stored in
+  `jobs.json` and sent as headers when Fetchly reads the link and when the
+  download runs, so that a link that checks them still works. A link sent from
+  the video button carries no Referer.
+- **After the extension reloads.** A page that was already open when you
+  reloaded or updated the extension, or turned it off and on, keeps a dead copy
+  of the script. Its button stays visible until you click it; that click
+  removes the button and sends nothing. Reload the page to get a working button
+  again. A page opened before the extension was first installed has no script
+  either: no button, and no message after a menu click (the link is still
+  sent). The menu item works in both cases without a reload.
+- The extension does not use the browser's extension storage: the pairing (the port and
   the token) is kept in the extension's own IndexedDB, which web pages and
   other extensions cannot open.
 - **Moving the `extension` folder, or changing the port in Fetchly, means
@@ -226,8 +286,9 @@ folder. Open the Fetchly icon's popup, type the pairing string from
   running, with a hint to pair again.
 - **Same-user limit:** the token sits in the browser profile, so any program
   running as your Windows user can read it. That is not defended.
-- The popup follows the browser's language (Arabic or English); there is no
-  language switch.
+- The popup, the button, the menu item and the messages follow the browser's
+  language (Arabic or English; Arabic is right to left); there is no language
+  switch.
 - A browser entry that no longer works (a moved folder, a removed extension)
   stays in Fetchly's list until you remove it in **Settings → Browser**. When
   a new pairing replaces an old one, the extension removes the old entry itself
@@ -285,7 +346,7 @@ src/main/fileSafety.ts   Mark-of-the-Web and runnable-file checks
 src/main/ipc.ts          what the window may ask for
 src/preload/             the bridge exposed as window.fetchly
 src/renderer/            the window (React)
-extension/               the Chrome/Edge extension (MV3): popup and service worker
+extension/               the Chrome/Edge extension (MV3): popup, service worker, content script
 tests/                   Vitest specs and the fake tools
 scripts/app-icon.mjs     draws the exe icon for the portable build
 electron-builder.yml     packager config for npm run dist:portable
@@ -293,10 +354,9 @@ electron-builder.yml     packager config for npm run dist:portable
 
 ## Roadmap
 
-Phase 1, the desktop app, is done. Planned next:
+Phase 1, the desktop app, and the extension's hand-off (the video button and
+the "Download with Fetchly" link menu) are done. Planned next:
 
-- A Chrome/Edge extension that adds a download button on videos and a
-  "Download with Fetchly" link menu, handing the URL to the app.
 - Course playlists, and courses the user has bought on login-gated sites,
   using the user's own browser session (best effort).
 

@@ -6,7 +6,7 @@ Fetchly has three error surfaces. Each has one shape; do not invent a fourth.
 
 - Body: `{"error": <token>}` as JSON (`ErrorBody`, `src/shared/protocol.ts`). Tokens are a closed union
   (`ErrorToken`); add a token there before producing it.
-- Tokens produced today, by check (`src/main/server/server.ts`, `routes.ts`):
+- Tokens produced today, by check (`src/main/server/server.ts`, `routes.ts`, `handoffRoutes.ts`):
 
 | Token | Status | When |
 |---|---|---|
@@ -23,11 +23,68 @@ Fetchly has three error surfaces. Each has one shape; do not invent a fourth.
 | `bad_code` | 401 | Wrong pairing code |
 | `pairing_closed` | 403 | No live code (none opened, expired, or closed after 5 wrong tries), or 4 pairings already |
 | `unknown_pairing` | 404 | `/v1/hello` for an unknown pairing id |
+| `unknown_request` | 404 | `/v1/handoff/result` for an id that is unknown, expired (330 s after `done`) or made by another pairing |
+| `busy` | 429 | `/v1/handoff` while another hand-off holds the slot (a link is being read, or its dialog is open) |
+| `not_ready` | 503 | `/v1/handoff` before the engines have made a queue |
 
-- Declared but not produced on `main` yet: `busy`, `not_ready`, `unknown_request`, `storage_unavailable`,
-  `bad_site` (planned Phase 2 routes).
+- Declared but not produced yet: `storage_unavailable`, `bad_site` (planned Phase 2 routes).
 - A handler that throws gets no answer: the socket is destroyed with zero bytes. Node's own parser errors give a
   bare 400, 408, 413 or 431 with no body.
+
+### Hand-off routes (A3)
+
+`src/main/server/handoffRoutes.ts`; both are token routes, registered after the A1 routes. A route's own body check
+runs after the server's checks and before the slot (`src/main/handoff.ts`) is asked. No error body names a field or
+echoes a value.
+
+`POST /v1/handoff` (limit `LARGE_BODY_LIMIT`, 512 KiB). Body: exactly `source`, `url`, `pageTitle`, `referer`,
+`userAgent`, `candidates`, `cookies`.
+
+| Answer | When |
+|---|---|
+| `200 { requestId }` | Accepted; the link is being read. `requestId` is 22 base64url characters |
+| `400 bad_request` | A key missing or extra; `source` not `button` or `menu`; `url` empty, over 8192 UTF-16 units, not http(s), with userinfo or a control character; `referer` non-null for `button`, or not reducible (a query or fragment is dropped, not refused); `userAgent` not 1 to 512 printable ASCII characters; `pageTitle` empty, over 512 units or with a control character; `candidates` not `[]`; `cookies` not `null` (A4 and A5 relax the last two). `null` is accepted for `pageTitle`, `referer` and `userAgent` |
+| `429 busy` | The slot is taken; the app window is shown |
+| `503 not_ready` | No queue yet |
+
+`POST /v1/handoff/result` (limit 64 KiB). Body: exactly `{ requestId }` (else `400 bad_request`).
+
+| Answer | When |
+|---|---|
+| `200 { state: 'pending' }` | The slot still exists and has no outcome |
+| `200 { state: 'done', outcome, message }` | Final |
+| `404 unknown_request` | Unknown id, an id more than 330 s after its `done`, an id made by another pairing, or after an app restart (results live in memory) |
+
+Outcomes the app produces (`OUTCOMES`, `src/shared/protocol.ts`): `opened` (the dialog was shown, not that a job was
+added), `app_busy` (the window declined: the app's own add dialog, or the install screen, was showing), `app_unresponsive` (no acknowledgement
+within 10 s, the window went away before showing the dialog, or the app quit), `protected`, `login_required`
+(`message` is `sign in needed`) and `probe_failed`. `no_video` and `login_expired` are in the list but not produced yet
+(A4, A6). `message` is `''` except for `login_required` and `probe_failed`.
+
+The `probe_failed` `message` takes this path: `safeMessage` (`src/main/handoff.ts`) gives the probe's English reason
+(`ProbeError.reason`: app text, or yt-dlp's last error line) only when it is at most 300 UTF-16 units with no control
+or bidi character and no `://`; otherwise it gives `could not read the video information`. The result entry holds it,
+the route returns it as `200 { state: 'done', ... }`, and the server writes that JSON. A reason with a host, path or
+query but no scheme passes as written, so the message can name a site or a video id (A3-Q17), and a path or query, which is wider than A3-Q17 (open in `TODO.md`). A thrown value that is not a `ProbeError` also gives the fallback text. `protected` and `login required` never pass through `safeMessage`: they become their own outcomes.
+
+The extension turns these answers into toasts (`extension/src/lib/handoff.ts`, by status and token together, never by
+the status alone):
+
+| Answer | Toast key |
+|---|---|
+| `401 bad_token`, `403 bad_origin`; client results `not_paired`, `unpaired` | `pairFirst` |
+| `429 busy` / `429 rate_limited` | `busy` / `rateLimited` |
+| `503 not_ready` / `404 unknown_request` | `notReady` / `requestLost` |
+| Another `5xx`, or a `200` that is not JSON | `appError` |
+| Client results `storage_blocked`, `app_not_running`, `wrong_program`, `stale_proof`, `too_large_local` | `storageBlocked`, `appNotRunning`, `wrongProgram`, `tryAgain`, `badLink` |
+| `wrong_shape`, and anything not listed (`400`, `403 bad_host`, `404 not_found`, `405`, `413`, `415`, status 0) | `mismatch` |
+| `done` outcomes `opened`, `app_busy`, `app_unresponsive`, `no_video`, `protected`, `login_required`, `login_expired`, `probe_failed` | `opened`, `appBusy`, `appUnresponsive`, `noVideo`, `protectedLink`, `loginRequired`, `loginExpired`, `probeFailed` |
+
+A `probe_failed` toast shows `message` under its title only when it is 1 to 300 units with no control or bidi
+character; an outcome outside `OUTCOMES` is `mismatch`.
+
+Inside the extension the worker also answers the content script's poll with `pending`, `done`, `stop` or `wait`;
+that is not a wire reply. See `critical-modules.md`, section 1.
 
 ## 2. IPC (renderer-facing)
 

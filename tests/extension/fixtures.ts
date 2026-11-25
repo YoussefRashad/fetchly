@@ -11,7 +11,8 @@
  *     browserName(nav: { userAgent: string; userAgentData?: { brands: readonly { brand: string }[] } }): string   E3  CHOSEN: one navigator-shaped argument
  *     isAppVersion(v: unknown): v is string                                                 E11
  *   extension/src/lib/strings.ts
- *     EN, AR: the 27 keys of plan section 5 and amendment 2 (see strings.test.ts); pick(locale: string | undefined): typeof EN
+ *     EN, AR: 45 keys since A3c: the 27 of A2 plan section 5 and amendment 2, plus the 18 of A3 plan section 10 (see
+ *     strings.test.ts); pick(locale: string | undefined): typeof EN
  *   extension/src/lib/store.ts
  *     type PairingRecord = { v: 1; pairingId; token; port; appVersion; label; pairedAt }
  *     createStore({ idb, setTimer, clearTimer }): Store     idb is the factory { open(name, version) } or undefined
@@ -175,3 +176,37 @@ export function bodyOfBytes(n: number): { pad: string } {
 export function secretsOf(...records: Rec[]): string[] {
   return [...MARKERS, ...records.flatMap((r) => [r.token, r.pairingId, String(r.port)])];
 }
+
+// ---------------------------------------------------------------------------------------------
+// A3c (hand-off): shared by handoff.test.ts, handoffInput.test.ts and contentModel.test.ts. The TEST CONTRACT of each
+// new module is in the header of its own spec (tests/extension/handoffInput.test.ts, handoff.test.ts,
+// contentModel.test.ts). Nothing here names a symbol of the implementation.
+
+/** Two hand-off request ids, 22 characters of the base64url alphabet (REQUEST_ID_RE). They hold no digit of PORT. */
+export const RID = 'RQ_abcdefghijklmnopqrs';
+export const RID_B = 'RQ_B_abcdefghijklmnopq';
+
+/** The id of the menu item (plan X11). */
+export const MENU_ID = 'fetchly-send';
+
+/** A tab URL with a query, the way sender.tab.url gives it (PA3-1: query and hash included). */
+export const PAGE_URL = 'https://www.example.com/watch?v=abc123&t=9#frag';
+export const PAGE_URL_REDUCED = 'https://www.example.com/watch';
+
+/** The eight outcomes of a hand-off (architecture section 3), each with the toast key and English text of plan section 10. */
+export const OUTCOME_TOASTS: readonly (readonly [outcome: string, key: string, english: string])[] = [
+  ['opened', 'opened', 'Opened in Fetchly'],
+  ['app_busy', 'appBusy', 'Fetchly has another window open. Close it and try again.'],
+  ['app_unresponsive', 'appUnresponsive', 'Fetchly did not answer. Open its window and try again.'],
+  ['no_video', 'noVideo', 'No downloadable video found on this page'],
+  ['protected', 'protectedLink', 'This video is protected and cannot be downloaded'],
+  ['login_required', 'loginRequired', 'This link needs a sign-in'],
+  ['login_expired', 'loginExpired', 'The saved sign-in for this site has expired'],
+  ['probe_failed', 'probeFailed', 'Fetchly could not read this link'],
+];
+
+/** The toast keys the worker itself can send (plan section 7): the targets of the CallResult mapping. */
+export const WORKER_TOAST_KEYS = ['pairFirst', 'storageBlocked', 'appNotRunning', 'wrongProgram', 'tryAgain', 'busy', 'rateLimited', 'notReady', 'requestLost', 'appError', 'badLink', 'mismatch'] as const;
+
+/** A string of exactly `n` UTF-16 units. */
+export const units = (n: number, ch = 'a'): string => ch.repeat(n);

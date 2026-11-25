@@ -13,9 +13,12 @@ cookies yet.
 
 | Call | Arguments | Timeout |
 |---|---|---|
-| Link probe (`probeArgs`) | `-J --flat-playlist --no-warnings <url>`, run with `execFile`, 64 MB output buffer | 30 s; on "unsupported site" or a generic direct link, falls back to an HTTP Range probe (20 s) |
-| Height probe (`heightProbeArgs`) | `-J --no-playlist --no-warnings -- <url>`, before a Best download with no known height | 30 s |
-| Download (`downloadArgs`) | `--no-playlist --newline --progress --no-warnings --continue --no-overwrites --retries 3`, `--ffmpeg-location`, `-P <dir> -o <base>.%(ext)s`, a `FETCHLY_PROGRESS` progress template, `--print after_move:FETCHLY_FILE ...`, format and merge flags, optional subtitles and `--limit-rate`, then `-- <url>` | none (stopped by the user or the queue) |
+| Link probe (`probeArgs`) | `-J --flat-playlist --no-warnings [--add-headers Referer:<r>] [--add-headers User-Agent:<ua>] -- <url>`, run with `execFile`, 64 MB output buffer | 30 s; on "unsupported site" or a generic direct link, falls back to an HTTP Range probe (20 s) |
+| Height probe (`heightProbeArgs`) | `-J --no-playlist --no-warnings [--add-headers Referer:<r>] [--add-headers User-Agent:<ua>] -- <url>`, before a Best download with no known height | 30 s |
+| Download (`downloadArgs`) | `--no-playlist --newline --progress --no-warnings --continue --no-overwrites --retries 3`, `--ffmpeg-location`, `-P <dir> -o <base>.%(ext)s`, a `FETCHLY_PROGRESS` progress template, `--print after_move:FETCHLY_FILE ...`, format and merge flags, optional subtitles and `--limit-rate`, then the optional `--add-headers Referer:<r>` and `--add-headers User-Agent:<ua>` elements, then `-- <url>` | none (stopped by the user or the queue) |
+
+Each header is checked again by `sendableHeaders` (`src/main/ytdlp/args.ts`) and is the second half of one argv element,
+so it can never start an option; a refused value adds nothing.
 
 Spawned with `windowsHide`, no shell, stdin ignored, and `PYTHONIOENCODING=utf-8`, `PYTHONUTF8=1`. stderr is kept
 up to 64 KB.

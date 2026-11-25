@@ -43,6 +43,15 @@ Read through a strict parser in `src/main/jobs/validate.ts`, write through `writ
 Build arguments in a pure function (`src/main/ytdlp/args.ts`), one element per value, `--` before the URL, and test
 the function directly (`tests/ytdlp/args.test.ts`). Spawn with `windowsHide` and no shell.
 
+## Extension modules
+
+- A rule that needs no browser lives in a pure module (`extension/src/lib/contentModel.ts`, `handoffInput.ts`) with every
+  clock, timer and send passed in; `content.ts` is only the DOM glue. Specs inject fakes (`tests/fakes/fake-chrome.ts`,
+  `tests/extension/fakeDom.ts`).
+- The worker's modules read the app client's result by its shape and do not import `./client` (`handoff.ts`).
+- Content-script UI follows the rules in `critical-modules.md`, section 1: plain `div` hosts, a closed shadow root, one
+  constructed sheet, CSSOM for geometry, `textContent` for text, nothing built from a string.
+
 ## Tests
 
 - Vitest, `environment: 'node'`, specs in `tests/**/*.test.ts` mirroring `src/`. Default timeout 10 s.
