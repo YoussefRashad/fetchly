@@ -19,9 +19,47 @@
 //                        h.userAgent. The probe is called as probe(h.url, { referer: h.referer, userAgent: h.userAgent }, signal),
 //                        synchronously inside accept, with one signal per hand-off. `randomId()` is called for the two ids
 //                        (requestId, handoffId) in an order the specs do not fix. take() gives { handoffId, url, probe }.
+//
+// AMENDMENT 2 (docs/plans/2026-11-25-phase2-a3-amendment-2.md, AM2-1 to AM2-3). Its rule, that a reason holding `://`, `/`, `\`, `?`, `#`, `&`, `=` or `%`
+// gives UNREADABLE, is still true, but amendment 3 below supersedes it: only an app reason passes. What it added stays and still gives UNREADABLE: each
+// of the seven characters at the start, the middle and the end of a reason; at 299, 300 and 301 units a reason with one of them; the four AM2-3 cases
+// (`a:/b`, `a.example/x?token=1`, `a//b`, `http:/x`); and the answer for a reason does not depend on the calls before it, which now asks the question of an
+// app reason (UNREACHABLE) and not of a host name.
+//
+// AMENDMENT 3 (docs/plans/2026-11-25-phase2-a3-amendment-3.md, AM3-1 to AM3-5; it wins over the frozen plan's X19, 6 and T5, and over amendment 2).
+// The X19 block holds the rule: the probe_failed message is the reason only when isAppReason(reason) is true (src/main/probe.ts; tested directly in
+// tests/appReason.test.ts and guarded in tests/guards/probeReasons.test.ts); otherwise it is UNREADABLE. An app reason is one of the AM3-2 texts:
+// RULE_REASONS, GENERIC_FAILURE, STOPPED_EARLY, UNREADABLE, TIMED_OUT, NOT_INSTALLED, UNREACHABLE, WEB_PAGE, and `server answered N` for N from 100 to
+// 999 (serverAnswered); PROTECTED and LOGIN_REQUIRED are RULE_REASONS rows that X3 maps to their own outcomes before X19. Every app text is read here
+// from its export, never from a copy or from the source text. The checks in front of the allowlist (length, control, bidi, `://`, the seven characters)
+// are not observable by behaviour: their cases stay and give UNREADABLE.
+//   added:      the nested block "every app reason passes unchanged": each app text passes through the slot unchanged; protected and login
+//               required keep their own outcome (X3 regression, read from PROTECTED and LOGIN_REQUIRED); an app text with one character added, before or
+//               after, two app texts joined, and a malformed or out-of-range status give UNREADABLE; a tool `ERROR:` line whose text equals an app
+//               reason (`ERROR: download failed`, through the real classifyError) passes, the accepted exception; classifyError's other result
+//               (the last `ERROR:` line, a link, a 200-unit line with the ellipsis) gives UNREADABLE; a non-ProbeError that carries a `reason` gives UNREADABLE.
+//   superseded: each of these gave the reason back under amendment 2 and now gives UNREADABLE (it is not an app reason), AM3-5:
+//               1. "passes a clean reason as it is" (`HTTP Error 404: Not Found`, `ERROR: [youtube] abc: Video unavailable`);
+//               2. "MESSAGE_MAX is 300 units here": a 299- or 300-unit string no longer passes (the length is not how a reason passes);
+//               3. "counts UTF-16 units": 150 emoji (300 units) no longer pass;
+//               4. "passes characters next to the bidi and control ranges, and Arabic letters";
+//               5. "AM2 acceptance: a clean reason, a colon alone, a host name, a video id with - and _, and Arabic text pass unchanged";
+//               6. "AM2-1: every printable ASCII character that is not one of the seven passes" (the 88 characters);
+//               7. "keeps what is not a link: a host name and a video id" (the A3-Q17 residual is withdrawn);
+//               8. the nested block "every fixed reason text of the app passes X19 unchanged": rewritten on the exports; the scan of src/main/probe.ts and
+//                  parse.ts is gone, and the trigger lines for RULES moved to tests/appReason.test.ts;
+//               9. the ProbeError table row with the reason '' (the message was ''; it is UNREADABLE: '' is not an app reason);
+//               10. "only the exact reason counts as protected or login required" (seven rows: `Protected`, `protected `, `not protected`, ...): each is still a
+//                  probe_failed, with UNREADABLE instead of its own text;
+//               11. the cap case with the reasons `reason 0` to `reason 64`: the last message is UNREADABLE;
+//               12. "AM2-1 at the boundary", its last assertions: 299 and 300 clean units, and 149 emoji and `ab` (300 units), passed; each gives UNREADABLE;
+//               13. "AM2-1: the answer for a reason does not depend on the calls before it": its `a.example` assertion passed; it asks UNREACHABLE instead.
+//   unchanged:  the `://` cases, the control, bidi and seven-character cases, the AM2-3 cases, the non-string and request-value cases, X3's two own
+//               outcomes, a throw that is not a ProbeError, and every case outside the X19 block.
 import { describe, expect, it } from 'vitest';
 import { createHandoff } from '../src/main/handoff';
-import { InvalidUrl, ProbeError, UNREADABLE, type ProbeHeaders } from '../src/main/probe';
+import { InvalidUrl, NOT_INSTALLED, ProbeError, serverAnswered, STOPPED_EARLY, TIMED_OUT, UNREACHABLE, UNREADABLE, WEB_PAGE, type ProbeHeaders } from '../src/main/probe';
+import { classifyError, GENERIC_FAILURE, LOGIN_REQUIRED, PROTECTED, RULE_REASONS } from '../src/main/ytdlp/parse';
 import { BIDI, MESSAGE_MAX, type Handoff, type HandoffResult, type Outcome } from '../src/shared/protocol';
 import type { HandoffOffer, ProbeResult } from '../src/shared/types';
 import { FakeClock } from './server/fakes';
@@ -407,7 +445,7 @@ describe('the end of the probe (X3)', () => {
     { reason: 'this link is a web page, not a file', outcome: 'probe_failed', message: 'this link is a web page, not a file' },
     { reason: UNREADABLE, outcome: 'probe_failed', message: UNREADABLE },
     { reason: 'download failed', outcome: 'probe_failed', message: 'download failed' },
-    { reason: '', outcome: 'probe_failed', message: '' }, // an empty reason is not "protected" and is passed on as it is (X19, 4.6: the message may be '')
+    { reason: '', outcome: 'probe_failed', message: UNREADABLE }, // AM3-5 (supersedes "passed on as it is", X19, 4.6): an empty reason is not "protected" and is not an app reason
   ])('a ProbeError with the reason "$reason" gives $outcome: the slot is cleared, the window is not shown, no ack timer', async ({ reason, outcome, message }) => {
     const r = makeRig();
     const requestId = await failWith(r, new ProbeError(reason));
@@ -426,10 +464,10 @@ describe('the end of the probe (X3)', () => {
     ['a login text with a trailing space', 'login required '],
     ['a login text with a capital', 'Login required'],
     ['a login text with a full stop', 'login required.'],
-  ])('only the exact reason counts as protected or login required: %s is a probe_failed with its own text', async (_name, reason) => {
+  ])('only the exact reason counts as protected or login required: %s is a probe_failed with the fixed text (AM3-5: it is not an app reason either)', async (_name, reason) => {
     const r = makeRig();
     const requestId = await failWith(r, new ProbeError(reason));
-    expect(resultOf(r, requestId)).toStrictEqual(doneResult('probe_failed', reason));
+    expect(resultOf(r, requestId)).toStrictEqual(doneResult('probe_failed', UNREADABLE));
   });
 
   it.each<[string, unknown]>([
@@ -496,22 +534,25 @@ describe('the probe_failed message (X19, B2, DV8)', () => {
   const BIDI_CHARS = [0x200e, 0x200f, 0x202a, 0x202b, 0x202c, 0x202d, 0x202e, 0x2066, 0x2067, 0x2068, 0x2069].map((c) => String.fromCodePoint(c));
   const CONTROLS = ['\u0000', '\u0001', '\t', '\n', '\r', '\u001f', '\u007f'];
   const emoji = '\u{1F600}';
+  /** AM2-1: the seven characters that make a path, a query, a fragment or a percent-encoded value (`://` is covered by `/`). */
+  const PATH_CHARS = ['/', '\\', '?', '#', '&', '=', '%'];
+  const hex4 = (c: string): string => `U+${(c.codePointAt(0) ?? 0).toString(16).padStart(4, '0')}`;
 
-  it('passes a clean reason as it is', async () => {
-    expect(await messageFor('HTTP Error 404: Not Found')).toBe('HTTP Error 404: Not Found');
-    expect(await messageFor('ERROR: [youtube] abc: Video unavailable')).toBe('ERROR: [youtube] abc: Video unavailable');
+  // AM3-1 and AM3-5: the message is the reason only when isAppReason says so (the allowlist). The amendment 2 cases that gave a clean reason
+  // back are rewritten below and each says "AM3-5 (supersedes ...)"; the checks in front of the allowlist (length, control, bidi, `://` and
+  // the seven characters) are defence in depth and are not observable by behaviour (AM3-1), so their cases stay and still give UNREADABLE.
+  it('AM3-5 (supersedes "passes a clean reason as it is"): a clean tool line gives the fixed text, not the line', async () => {
+    expect(await messageFor('HTTP Error 404: Not Found')).toBe(UNREADABLE);
+    expect(await messageFor('ERROR: [youtube] abc: Video unavailable')).toBe(UNREADABLE);
   });
 
-  it('MESSAGE_MAX is 300 units here: 300 units pass, 301 give the fixed text, in both a letter and a two-unit character', async () => {
-    expect(MESSAGE_MAX).toBe(300);
-    expect(await messageFor('a'.repeat(299))).toBe('a'.repeat(299));
-    expect(await messageFor('a'.repeat(300))).toBe('a'.repeat(300));
-    expect(await messageFor('a'.repeat(301))).toBe(UNREADABLE);
-    expect(await messageFor('a'.repeat(5000))).toBe(UNREADABLE);
+  it('AM3-5 (supersedes the MESSAGE_MAX case): a string of 299, 300 or 301 units gives the fixed text, so the length is no longer how a reason passes', async () => {
+    expect(MESSAGE_MAX).toBe(300); // the protocol constant; it stays observable only in the extension's toast filter (AM3-5, section 11)
+    for (const length of [1, 299, MESSAGE_MAX, 301, 5000]) expect(await messageFor('a'.repeat(length)), `${length} units`).toBe(UNREADABLE);
   });
 
-  it('counts UTF-16 units, not characters: 150 emoji are 300 units and pass; 150 emoji and a letter are 301 and do not', async () => {
-    expect(await messageFor(emoji.repeat(150))).toBe(emoji.repeat(150));
+  it('AM3-5 (supersedes "counts UTF-16 units"): 150 emoji (300 units), 150 emoji and a letter (301) and 151 emoji all give the fixed text', async () => {
+    expect(await messageFor(emoji.repeat(150))).toBe(UNREADABLE);
     expect(await messageFor(`${emoji.repeat(150)}a`)).toBe(UNREADABLE);
     expect(await messageFor(emoji.repeat(151))).toBe(UNREADABLE);
   });
@@ -532,9 +573,12 @@ describe('the probe_failed message (X19, B2, DV8)', () => {
     expect(await messageFor(`abcd${c}`)).toBe(UNREADABLE);
   });
 
-  it('passes characters next to the bidi and control ranges, and Arabic letters themselves', async () => {
-    for (const c of ['\u200d', '\u200b', '\u2065', '\u206a', '\u061c', '\u0080', ' ']) expect(await messageFor(`ab${c}cd`), `U+${c.charCodeAt(0).toString(16)}`).toBe(`ab${c}cd`);
-    expect(await messageFor('متصفح')).toBe('متصفح');
+  it('AM3-5 (supersedes "passes characters next to the bidi and control ranges, and Arabic letters"): they give the fixed text, in a clean reason and next to an app text', async () => {
+    for (const c of ['\u200d', '\u200b', '\u2065', '\u206a', '\u061c', '\u0080', ' ']) {
+      expect(await messageFor(`ab${c}cd`), `U+${c.charCodeAt(0).toString(16)}`).toBe(UNREADABLE);
+      expect(await messageFor(`${PROTECTED}${c}`), `protected and U+${c.charCodeAt(0).toString(16)}`).toBe(UNREADABLE);
+    }
+    expect(await messageFor('متصفح')).toBe(UNREADABLE);
   });
 
   it.each([
@@ -550,12 +594,208 @@ describe('the probe_failed message (X19, B2, DV8)', () => {
     expect(await messageFor(reason)).toBe(UNREADABLE);
   });
 
-  it('keeps what is not a link: a host name, a video id, a single slash (the documented residual, G3 and A3-Q17)', async () => {
-    expect(await messageFor('a:/b')).toBe('a:/b');
-    expect(await messageFor('a.example/x?token=1')).toBe('a.example/x?token=1');
-    expect(await messageFor('dQw4w9WgXcQ: Video unavailable')).toBe('dQw4w9WgXcQ: Video unavailable');
-    expect(await messageFor('a//b')).toBe('a//b');
-    expect(await messageFor('http:/x')).toBe('http:/x');
+  it.each(PATH_CHARS.map((c) => [`${hex4(c)} ${c}`, c]))('AM2-1: a reason with %s gives the fixed text, at the start, the middle and the end, between spaces, alone and twice', async (_name, c) => {
+    expect(await messageFor(`${c}abcd`)).toBe(UNREADABLE);
+    expect(await messageFor(`ab${c}cd`)).toBe(UNREADABLE);
+    expect(await messageFor(`abcd${c}`)).toBe(UNREADABLE);
+    expect(await messageFor(`ab ${c} cd`)).toBe(UNREADABLE);
+    expect(await messageFor(c)).toBe(UNREADABLE);
+    expect(await messageFor(`${c}${c}`)).toBe(UNREADABLE);
+  });
+
+  it.each([
+    ['a host, path and query with no scheme and a sentence around them', 'failed for a.example/x?token=1'],
+    ['an absolute path', 'cannot read /private/video'],
+    ['a relative path', 'a/b'],
+    ['a Windows path', 'cannot write C:\\Users\\x\\a.mp4'],
+    ['a UNC path', '\\\\server\\share\\a.mp4'],
+    ['a drive path with forward slashes', 'C:/Users/x/a.mp4'],
+    ['one query pair', 'v=abc'],
+    ['two query pairs', 'a=1&b=2'],
+    ['a fragment', 'page #top'],
+    ['a percent-encoded value', 'a%20b'],
+    ['a percent sign and two hex digits', 'a%2Fb'],
+    ['a percent sign and one hex digit', 'a%2'],
+    ['a percent sign and no hex digit', 'a%zz'],
+    ['a percent sign at the end', '100%'],
+    ['a percent sign in a sentence', '50% of the video'],
+    ['a lone ampersand', 'fish & chips'],
+    ['a lone equals sign', 'a = b'],
+    ['a lone question mark', 'what?'],
+    ['a lone number sign', 'item #5'],
+  ])('AM2-1: %s gives the fixed text', async (_name, reason) => {
+    expect(await messageFor(reason)).toBe(UNREADABLE);
+  });
+
+  it('AM2-1 at the boundary: a reason of 299, 300 or 301 units with one of the seven gives the fixed text wherever it is; AM3-5: 299 and 300 clean units give it too', async () => {
+    for (const c of PATH_CHARS) {
+      for (const length of [MESSAGE_MAX - 1, MESSAGE_MAX, MESSAGE_MAX + 1]) {
+        for (const at of [0, 1, Math.floor(length / 2), length - 2, length - 1]) {
+          const reason = `${'a'.repeat(at)}${c}${'a'.repeat(length - 1 - at)}`;
+          expect(reason).toHaveLength(length);
+          expect(await messageFor(reason), `${hex4(c)} at ${at} of ${length}`).toBe(UNREADABLE);
+        }
+      }
+    }
+    expect(await messageFor('a'.repeat(MESSAGE_MAX - 1))).toBe(UNREADABLE); // AM3-5 (supersedes "pass"): the length passes nothing
+    expect(await messageFor('a'.repeat(MESSAGE_MAX))).toBe(UNREADABLE);
+    // Two-unit characters count as two: 149 emoji and two more units are 300 units, with the character last or clean.
+    for (const c of PATH_CHARS) {
+      const reason = `${emoji.repeat(149)}a${c}`;
+      expect(reason).toHaveLength(MESSAGE_MAX);
+      expect(await messageFor(reason), hex4(c)).toBe(UNREADABLE);
+    }
+    const clean = `${emoji.repeat(149)}ab`;
+    expect(clean).toHaveLength(MESSAGE_MAX);
+    expect(await messageFor(clean)).toBe(UNREADABLE); // AM3-5 (supersedes "passes")
+  });
+
+  it('AM2-1: the answer for a reason does not depend on the calls before it (one shared pattern with a /g flag would flip it)', async () => {
+    for (const reason of ['a/b', 'a\\b', 'a?b', 'a#b', 'a&b', 'a=b', 'a%b', 'ab/', '/ab']) {
+      for (let call = 1; call <= 4; call += 1) expect(await messageFor(reason), `${reason}, call ${call}`).toBe(UNREADABLE);
+    }
+    // AM3-5: 'a.example' is no longer an app reason; an app reason is the answer that a shared /g pattern would flip, and the answer is not cached either.
+    for (let call = 1; call <= 4; call += 1) expect(await messageFor(UNREACHABLE), `call ${call}`).toBe(UNREACHABLE);
+    for (let call = 1; call <= 4; call += 1) expect(await messageFor('a.example'), `call ${call}`).toBe(UNREADABLE);
+  });
+
+  it('AM3-5 (supersedes "AM2 acceptance ... pass unchanged"): a clean reason, a colon alone, a host name, a video id, Arabic text and the other tool-text forms give the fixed text', async () => {
+    for (const reason of [
+      'a clean reason',
+      'HTTP Error 404: Not Found',
+      'a.example',
+      'failed for a.example',
+      'ERROR: [youtube] dQw4w9WgXcQ: Video unavailable',
+      'ERROR: [youtube] a-b_c-D_e12: Video unavailable',
+      '-_-_-_-_-_-',
+      'متصفح',
+      'تعذّر قراءة الفيديو: متصفح',
+      'mailto:reader@example.invalid',
+      'javascript:void(0)',
+      'data:,hello',
+      'C:report.txt',
+      'a.example:8080',
+      'user@a.example',
+      'Zm9vYmFyLV9iYXNlNjR1cmw',
+      'preview',
+    ]) {
+      expect(await messageFor(reason), reason).toBe(UNREADABLE);
+    }
+  });
+
+  it('AM3-5 (supersedes "AM2-1: every printable ASCII character that is not one of the seven passes"): each gives the fixed text, at the start, the middle and the end', async () => {
+    const others: string[] = [];
+    for (let code = 0x20; code <= 0x7e; code += 1) {
+      const c = String.fromCharCode(code);
+      if (!PATH_CHARS.includes(c)) others.push(c);
+    }
+    expect(others).toHaveLength(0x7e - 0x20 + 1 - PATH_CHARS.length); // 88 characters
+    for (const c of ':.-_+@!()[]') expect(others, c).toContain(c); // the ones next to the set of AM2-1
+    for (const c of others) {
+      for (const reason of [`${c}abcd`, `ab${c}cd`, `abcd${c}`]) expect(await messageFor(reason), JSON.stringify(reason)).toBe(UNREADABLE);
+    }
+  });
+
+  it('AM3-5 (supersedes "keeps what is not a link"): a host name and a video id give the fixed text; the residual of A3-Q17 and AM2-2 is withdrawn', async () => {
+    expect(await messageFor('a.example')).toBe(UNREADABLE);
+    expect(await messageFor('dQw4w9WgXcQ: Video unavailable')).toBe(UNREADABLE);
+    expect(await messageFor('a-b_c-D_e12')).toBe(UNREADABLE);
+  });
+
+  it.each([
+    ['a scheme and one slash', 'a:/b'],
+    ['a host, path and query with no scheme', 'a.example/x?token=1'],
+    ['two slashes with no scheme', 'a//b'],
+    ['http and one slash', 'http:/x'],
+  ])('AM2-3 (supersedes the old "keeps what is not a link" case): %s gives the fixed text, not the reason', async (_name, reason) => {
+    expect(await messageFor(reason)).toBe(UNREADABLE);
+  });
+
+  describe('every app reason passes unchanged (AM3-1, AM3-2; plan section 8, row X19); protected and login required keep their own outcome', () => {
+    /** The two RULES reasons the slot gives their own outcome (X3); they never reach the message. */
+    const ownOutcome = (): Map<string, HandoffResult> =>
+      new Map<string, HandoffResult>([
+        [PROTECTED, doneResult('protected')],
+        [LOGIN_REQUIRED, doneResult('login_required', 'sign in needed')],
+      ]);
+
+    /** Every app text that reaches the message, each read from its export (AM3-2): all but protected and login required. */
+    const passing = (): [string, string][] => [
+      ...[...RULE_REASONS]
+        .filter((text) => text !== PROTECTED && text !== LOGIN_REQUIRED)
+        .map((text): [string, string] => [`RULE_REASONS: ${text}`, text]),
+      ['GENERIC_FAILURE', GENERIC_FAILURE],
+      ['STOPPED_EARLY', STOPPED_EARLY],
+      ['UNREADABLE', UNREADABLE],
+      ['TIMED_OUT', TIMED_OUT],
+      ['NOT_INSTALLED', NOT_INSTALLED],
+      ['UNREACHABLE', UNREACHABLE],
+      ['WEB_PAGE', WEB_PAGE],
+      ...[100, 301, 403, 404, 500, 503, 599, 999].map((n): [string, string] => [`serverAnswered(${n})`, serverAnswered(n)]),
+    ];
+
+    it('passes each of them through the slot unchanged: six RULES texts, the generic text, the six probe texts and the statuses', async () => {
+      const all = passing();
+      expect(all.length).toBe(6 + 1 + 6 + 8);
+      for (const [name, text] of all) expect(await messageFor(text), name).toBe(text);
+    });
+
+    it('protected and login required keep their own outcome before X19, read from PROTECTED and LOGIN_REQUIRED (X3 regression)', async () => {
+      expect(RULE_REASONS).toContain(PROTECTED);
+      expect(RULE_REASONS).toContain(LOGIN_REQUIRED);
+      for (const [reason, expected] of ownOutcome()) {
+        const r = makeRig();
+        const requestId = await failWith(r, new ProbeError(reason));
+        expect(resultOf(r, requestId), reason).toStrictEqual(expected);
+      }
+    });
+
+    it('an app reason with one character added, before or after it, gives the fixed text (strict equality, no trim)', async () => {
+      for (const [name, text] of passing()) {
+        for (const extra of [' ', 'x', '.', '\u0000', '\u200e', '/']) {
+          expect(await messageFor(`${text}${extra}`), `${name} and ${JSON.stringify(extra)}`).toBe(UNREADABLE);
+          expect(await messageFor(`${extra}${text}`), `${JSON.stringify(extra)} and ${name}`).toBe(UNREADABLE);
+        }
+      }
+    });
+
+    it('two app reasons joined give the fixed text', async () => {
+      expect(await messageFor(`${TIMED_OUT} ${UNREACHABLE}`)).toBe(UNREADABLE);
+      expect(await messageFor(`${PROTECTED}${LOGIN_REQUIRED}`)).toBe(UNREADABLE);
+      expect(await messageFor(`${GENERIC_FAILURE}\n${GENERIC_FAILURE}`)).toBe(UNREADABLE);
+      expect(await messageFor(`${serverAnswered(404)} ${serverAnswered(500)}`)).toBe(UNREADABLE);
+    });
+
+    it('a status outside 100 to 999, and a malformed one, gives the fixed text', async () => {
+      for (const reason of ['server answered 99', 'server answered 099', 'server answered 1000', 'server answered 404 ', 'Server answered 404', 'server answered 4e2', 'server answered ']) {
+        expect(await messageFor(reason), reason).toBe(UNREADABLE);
+      }
+    });
+
+    it('a tool ERROR: line whose text equals an app reason passes: the accepted exception (AM3-2), through the real classifyError', async () => {
+      const generic = classifyError('ERROR: download failed').reason;
+      expect(generic).toBe(GENERIC_FAILURE);
+      expect(await messageFor(generic)).toBe(GENERIC_FAILURE);
+      const unreachable = classifyError(`ERROR: ${UNREACHABLE}`).reason;
+      expect(unreachable).toBe(UNREACHABLE);
+      expect(await messageFor(unreachable)).toBe(UNREACHABLE);
+    });
+
+    it('classifyError\'s other result, the last ERROR: line of the tool, gives the fixed text: a clean line, a link, an address and a 200-unit line with the ellipsis', async () => {
+      for (const line of ['HTTP Error 404: Not Found', '[youtube] abc: something nobody wrote a rule for', 'mailto:reader@example.invalid', 'unable to download a.example/v?id=1', 'x'.repeat(500)]) {
+        const { reason } = classifyError(`ERROR: ${line}`);
+        expect(reason, 'the check of this spec: the line reaches the last-line branch of classifyError').not.toBe(GENERIC_FAILURE);
+        expect(await messageFor(reason), line).toBe(UNREADABLE);
+      }
+      expect(classifyError(`ERROR: ${'x'.repeat(500)}`).reason).toHaveLength(200);
+    });
+
+    it('a throw that is not a ProbeError gives the fixed text even when it carries an app reason', async () => {
+      const r = makeRig();
+      expect(resultOf(r, await failWith(r, Object.assign(new Error('x'), { reason: 'private' })))).toStrictEqual(doneResult('probe_failed', UNREADABLE));
+      const r2 = makeRig();
+      expect(resultOf(r2, await failWith(r2, { reason: PROTECTED }))).toStrictEqual(doneResult('probe_failed', UNREADABLE));
+    });
   });
 
   it('gives the fixed text for a reason that is not a string', async () => {
@@ -1523,7 +1763,7 @@ describe('the results (X7, Q5)', () => {
 
     r.last().reject(new ProbeError('reason 64'));
     await settle();
-    expect(resultOf(r, open)).toStrictEqual(doneResult('probe_failed', 'reason 64'));
+    expect(resultOf(r, open)).toStrictEqual(doneResult('probe_failed', UNREADABLE)); // AM3-5: 'reason 64' is tool-like text, not an app reason
     const next = accept(r); // the 66th: the oldest is now ids[1]
     expect(resultOf(r, ids[1] as string)).toBeNull();
     expect(resultOf(r, ids[2] as string)?.state).toBe('done');

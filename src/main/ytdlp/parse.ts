@@ -97,6 +97,13 @@ export interface Classified {
   retryable: boolean;
 }
 
+/** The reason of the DRM rule; X3 maps it to its own `protected` outcome. */
+export const PROTECTED = 'protected';
+/** The reason of the sign-in rule; X3 maps it to its own `login_required` outcome. */
+export const LOGIN_REQUIRED = 'login required';
+/** classifyError's reason when no rule matches and no `ERROR:` line has a message. */
+export const GENERIC_FAILURE = 'download failed';
+
 /**
  * First match wins, so the order is part of the rule. Any sign-in hint wins over
  * private, region and removed: a login may fix it, so it stays a retryable failure
@@ -104,8 +111,8 @@ export interface Classified {
  * writes it "This video is unavailable").
  */
 const RULES: [RegExp, 'failed' | 'skipped', string][] = [
-  [/\bDRM\b/i, 'skipped', 'protected'],
-  [/sign in|log in|login required|cookies|members-only|confirm your age|age[- ]restricted/i, 'failed', 'login required'],
+  [/\bDRM\b/i, 'skipped', PROTECTED],
+  [/sign in|log in|login required|cookies|members-only|confirm your age|age[- ]restricted/i, 'failed', LOGIN_REQUIRED],
   [/not (made this video )?available in your country|geo.?restrict/i, 'skipped', 'unavailable in region'],
   [/private video/i, 'skipped', 'private'],
   [/video (?:is )?unavailable|has been removed|account .*terminated|does not exist/i, 'skipped', 'removed'],
@@ -113,6 +120,9 @@ const RULES: [RegExp, 'failed' | 'skipped', string][] = [
   [/permission denied|EACCES|EPERM|unable to open for writing/i, 'failed', 'cannot write to folder'],
   [/unsupported url/i, 'failed', 'unsupported site'],
 ];
+
+/** The reason text of every RULES row, in RULES order: a new row is an app reason by construction (X19, amendment 3). */
+export const RULE_REASONS: readonly string[] = RULES.map(([, , reason]) => reason);
 
 const MAX_REASON = 200;
 
@@ -130,6 +140,6 @@ export function classifyError(stderr: string): Classified {
     .filter((l) => l.startsWith('ERROR:'))
     .map((l) => l.slice('ERROR:'.length).trim())
     .filter((l) => l !== '');
-  const last = errors[errors.length - 1] ?? 'download failed';
+  const last = errors[errors.length - 1] ?? GENERIC_FAILURE;
   return { outcome: 'failed', reason: last.length > MAX_REASON ? `${last.slice(0, MAX_REASON - 1)}…` : last, retryable: true };
 }

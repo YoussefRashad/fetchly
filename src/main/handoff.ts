@@ -5,7 +5,7 @@
 import { BIDI, MESSAGE_MAX, type Handoff, type HandoffResult, type Outcome } from '../shared/protocol';
 import { CONTROL } from '../shared/text';
 import type { HandoffOffer, ProbeResult } from '../shared/types';
-import { ProbeError, UNREADABLE, type ProbeHeaders } from './probe';
+import { isAppReason, ProbeError, UNREADABLE, type ProbeHeaders } from './probe';
 
 /** A hand-off whose body passed the route's checks; its referer is already reduced (reduceReferer). */
 export type ValidHandoff = Handoff;
@@ -67,14 +67,23 @@ interface Entry {
 }
 
 /**
- * X19: the `probe_failed` message. The probe's reason only when it is at most MESSAGE_MAX units with no control or bidi
- * character and no `://`; otherwise the fixed text. This drops a reason holding a full URL, but not every link: a host,
- * path and query with no scheme (such as `a.example/x?token=1`) still passes and leaves the app as written.
+ * X19 (amendment 2, kept by amendment 3 as a front check): a path, query, fragment, percent-encoded or Windows-path
+ * character. No `g` flag, so `test` keeps no state between calls.
+ */
+const PATH_OR_QUERY = /[/\\?#&=%]/;
+
+/**
+ * X19 (amendment 3, AM3-1): the `probe_failed` message. The probe's reason only when it is word for word one of
+ * Fetchly's own reason texts (isAppReason); otherwise the fixed text (UNREADABLE). So no tool text leaves the app in a
+ * message: a tool line passes only when it is exactly an app reason. The amendment-2 checks (a string, at most
+ * MESSAGE_MAX UTF-16 units, no control or bidi character, no `://`, none of `/`, `\`, `?`, `#`, `&`, `=` and `%`) stay
+ * in front of the allowlist as defence in depth; no app reason fails them.
  */
 function safeMessage(reason: unknown): string {
   if (typeof reason !== 'string') return UNREADABLE;
-  if (reason.length > MESSAGE_MAX || CONTROL.test(reason) || BIDI.test(reason) || reason.includes('://')) return UNREADABLE;
-  return reason;
+  if (reason.length > MESSAGE_MAX || CONTROL.test(reason) || BIDI.test(reason)) return UNREADABLE;
+  if (reason.includes('://') || PATH_OR_QUERY.test(reason)) return UNREADABLE;
+  return isAppReason(reason) ? reason : UNREADABLE;
 }
 
 export function createHandoff(deps: HandoffDeps) {

@@ -102,7 +102,9 @@ own rule file (`extension/AGENTS.md`) does not exist yet (`TODO.md`).
     (`tests/extension/build.test.ts`), and it makes no `fetch` or `crypto` call. The word `token` does occur: it names
     the click token (`contentModel.ts`). There is no `console.` call in `extension/src`.
   - A page can read what a toast shows (a closed root is not a secrecy boundary): only fixed toast texts and the app's
-    filtered `probe_failed` message are shown.
+    `probe_failed` message are shown. That message is one of Fetchly's own fixed reason texts (`isAppReason`,
+    `src/main/probe.ts`) or `could not read the video information`, so no tool text reaches the page; the one value chosen outside Fetchly is the
+    status number in `server answered N` (amendment 3, AM3-5).
 
 ## 2. Persisted state (migration-class)
 

@@ -34,7 +34,7 @@ extension --HTTP POST 127.0.0.1:<port>--> main (local server)
 | `engines/file.ts` | aria2 daemon and JSON-RPC client |
 | `engines/engine.ts` | Engine interface shared by both |
 | `ytdlp/args.ts`, `ytdlp/parse.ts` | yt-dlp argument building and output parsing |
-| `probe.ts` | URL validation and "what is this link" probe (takes the hand-off's Referer and User-Agent; a timeout, cap or abort ends it by a tree kill) |
+| `probe.ts` | URL validation and "what is this link" probe (takes the hand-off's Referer and User-Agent; a timeout, cap or abort ends it by a tree kill); exports the fixed reason texts and `isAppReason`, the allowlist of the hand-off's `probe_failed` message (X19) |
 | `handoff.ts` | ⚠ The hand-off slot (one browser hand-off at a time, probe to dialog) and the result table the extension polls |
 | `windowRecovery.ts` | Shows the window; reloads one whose renderer crashed; `closed` and crash callbacks that ignore a replaced window |
 | `extras.ts` | Per-job headers (`headersFor`: Referer and User-Agent) and the sign-in step behind `QueueDeps.extrasFor` |
@@ -80,6 +80,8 @@ extension --HTTP POST 127.0.0.1:<port>--> main (local server)
 | `tests/` | Vitest specs mirroring `src/main` (`jobs/`, `engines/`, `server/`, `ytdlp/`, `renderer/`), and `extension/` for the extension |
 | `tests/fakes/` | `fake-ytdlp.mjs` (scripted child process) and `fake-aria2.ts` (in-process RPC stand-in) |
 | `tests/helpers.ts`, `tests/wait.ts` | `makeJob`, `makeSettings`, `waitFor`, `sleep` |
+| `tests/appReason.test.ts` | `isAppReason`: only Fetchly's own fixed probe reasons pass (X19); every tool-text form fails |
+| `tests/guards/probeReasons.test.ts` | Guard spec: walks the `.ts` files under `src/main/` with the TypeScript compiler API and fails on a `new ProbeError(...)` or `killOnce(...)` argument that is not an app-reason constant, a `serverAnswered(...)` call (or `?:`/`??` of those) or, in `new ProbeError(...)` only, a named dynamic site; catches honest mistakes, not a security boundary (AM4-1) |
 | `e2e/real/` | Opt-in Playwright driver for the manual checklist (real sites, real tools) |
 | `.github/workflows/ci.yml` | Typecheck, lint, test, build on Windows, Node 22 and 24 |
 | `docs/` | Manual checklists (living), screenshots, `superpowers/` design spec and frozen plans |

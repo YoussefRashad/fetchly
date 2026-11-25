@@ -5,7 +5,7 @@ import type { Exe } from './engines/media';
 import { killTree } from './killTree';
 import { sanitizeFileName } from './naming';
 import { probeArgs, sendableHeaders } from './ytdlp/args';
-import { classifyError, parseProbe, ruleIndex } from './ytdlp/parse';
+import { classifyError, GENERIC_FAILURE, parseProbe, RULE_REASONS, ruleIndex } from './ytdlp/parse';
 
 export class InvalidUrl extends Error {
   constructor() {
@@ -15,11 +15,34 @@ export class InvalidUrl extends Error {
 }
 
 /** Why a link cannot be added; `reason` is shown to the user as is. */
-const STOPPED_EARLY = 'yt-dlp stopped before it could read the link. Try again.';
+export const STOPPED_EARLY = 'yt-dlp stopped before it could read the link. Try again.';
 /** The fixed text of a result that cannot be read: output that is not usable JSON, or more than the output cap. */
 export const UNREADABLE = 'could not read the video information';
-const TIMED_OUT = 'timed out reading the link';
-const NOT_INSTALLED = 'yt-dlp is not installed';
+export const TIMED_OUT = 'timed out reading the link';
+export const NOT_INSTALLED = 'yt-dlp is not installed';
+/** The plain-file request got no answer. */
+export const UNREACHABLE = 'could not reach the server';
+/** The plain-file request answered with an HTML page. */
+export const WEB_PAGE = 'this link is a web page, not a file';
+
+/** The reason for a plain-file request answered with a status other than 200 or 206. */
+export function serverAnswered(status: number): string {
+  return `server answered ${status}`;
+}
+
+/** The fixed app reasons (X19, amendment 3 AM3-2); PROTECTED and LOGIN_REQUIRED are in RULE_REASONS. */
+const APP_REASONS: ReadonlySet<string> = new Set([STOPPED_EARLY, UNREADABLE, TIMED_OUT, NOT_INSTALLED, UNREACHABLE, WEB_PAGE, GENERIC_FAILURE, ...RULE_REASONS]);
+/** What serverAnswered gives for a status of 100 to 999. No `g` flag, so `test` keeps no state between calls. */
+const SERVER_ANSWERED = /^server answered [1-9][0-9]{2}$/;
+
+/**
+ * X19 (amendment 3, AM3-3): whether `s` is word for word one of Fetchly's own reason texts: a string equal (`===`, no
+ * trim, case fold or normalisation) to one of the AM3-2 constants or a RULES reason, or `server answered N` for N from
+ * 100 to 999. Anything else, a tool's own line included, is not.
+ */
+export function isAppReason(s: unknown): boolean {
+  return typeof s === 'string' && (APP_REASONS.has(s) || SERVER_ANSWERED.test(s));
+}
 
 /** The most yt-dlp output a link probe reads (bytes of stdout); a long playlist is several MB of JSON. */
 const PROBE_OUTPUT_CAP = 64 * 1024 * 1024;
@@ -384,7 +407,7 @@ async function probeFile(url: string, fetchImpl: typeof fetch, headers: ProbeHea
   try {
     res = await fetchImpl(url, { headers: sent, redirect: 'follow', signal: abort.signal });
   } catch {
-    throw new ProbeError('could not reach the server');
+    throw new ProbeError(UNREACHABLE);
   } finally {
     clearTimeout(timer);
     signal?.removeEventListener('abort', onAbort);
@@ -392,9 +415,9 @@ async function probeFile(url: string, fetchImpl: typeof fetch, headers: ProbeHea
   // Only the headers are needed; do not pull a whole file from a server that ignored the range.
   void res.body?.cancel().catch(() => undefined);
 
-  if (res.status !== 200 && res.status !== 206) throw new ProbeError(`server answered ${res.status}`);
+  if (res.status !== 200 && res.status !== 206) throw new ProbeError(serverAnswered(res.status));
   if ((res.headers.get('content-type') ?? '').toLowerCase().startsWith('text/html')) {
-    throw new ProbeError('this link is a web page, not a file');
+    throw new ProbeError(WEB_PAGE);
   }
 
   let size: number | null;

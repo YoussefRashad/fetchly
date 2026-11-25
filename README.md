@@ -252,9 +252,13 @@ folder. Open the Fetchly icon's popup, type the pairing string from
   "Fetchly is reading the link…", then "Opened in Fetchly", or the reason it
   could not (protected, needs a sign-in, could not be read, or "Still working"
   after 2 minutes). For a link that could not be read, the message may add a
-  short reason from Fetchly or from its download tool. It can name the site, a
-  video id or part of the link's address. The page can read what the message
-  shows, including a page you went to after sending the link.
+  short reason. It is always one of Fetchly's own fixed texts (for example
+  "could not read the video information" or "server answered 404"), never the
+  download tool's own line, so it names no site, video id or part of the
+  link's address. The only value that comes from outside Fetchly is the status
+  number in "server answered N". The page can read what the message shows,
+  including a page you went to after sending the link. Fetchly's own add bar
+  still shows the tool's reason for a link you paste.
 - **One link at a time.** While Fetchly reads a link or its hand-off dialog is
   open, another one is refused with "Fetchly is showing another link", and the
   window comes forward. If the dialog for a pasted link is open, the message

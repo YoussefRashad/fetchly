@@ -1,0 +1,364 @@
+// A3 amendment 3 (docs/plans/2026-11-25-phase2-a3-amendment-3.md, AM3-1 to AM3-3; section 2, "isAppReason, tested directly"): the allowlist
+// that decides which probe reason may reach the page. Only Fetchly's own fixed texts pass; every tool line does not.
+//
+// Enumeration (AM3-2, the app reasons; there are no others):
+//   RULES texts, as RULE_REASONS (src/main/ytdlp/parse.ts), eight today: protected, login required, unavailable in region, private,
+//   removed, disk full, cannot write to folder, unsupported site;
+//   GENERIC_FAILURE (parse.ts), the text classifyError gives when no `ERROR:` line has a message;
+//   PROTECTED and LOGIN_REQUIRED (parse.ts), the two RULES texts by name;
+//   STOPPED_EARLY, UNREADABLE, TIMED_OUT, NOT_INSTALLED, UNREACHABLE, WEB_PAGE (src/main/probe.ts);
+//   `server answered N` for N from 100 to 999, built by serverAnswered(N) (probe.ts) and accepted by /^server answered [1-9][0-9]{2}$/.
+//   Not app reasons, deliberately: NO_VIDEO_MESSAGE (A4), SIGN_IN_NEEDED and HANDOFF_GONE (their own outcomes), every ExtrasError text.
+//   Ways in which a string can differ from an app text (each is a false case below): wrong type; a prototype key; a different case; a
+//   look-alike character or a full-width letter; one character more or less, at the start, the end or inside; two texts joined; trailing or
+//   leading whitespace; every tool-text form of the amendment.
+//
+// TEST CONTRACT. The amendment names the exports; the specs fix where they live and their types:
+//   src/main/probe.ts       export const STOPPED_EARLY, UNREADABLE, TIMED_OUT, NOT_INSTALLED, UNREACHABLE, WEB_PAGE: string (plain constants, the
+//                           texts of AM3-2); export function serverAnswered(status: number): string, `server answered ${status}`;
+//                           export function isAppReason(s: unknown): boolean (strict equality, true or false, never another value).
+//   src/main/ytdlp/parse.ts export const PROTECTED, LOGIN_REQUIRED, GENERIC_FAILURE: string; export const RULE_REASONS, the RULES texts in order
+//                           (built as RULES.map, so a new row is an app reason by construction). GENERIC_FAILURE lives with classifyError, which uses it.
+//   Every app text is read from its export, never copied here. The exact texts of the new exports are pinned once, in the first block.
+//   RULES is not exported: its reasons are read through classifyError, with one stderr line per row (inputs, not texts), and a row with no
+//   line here fails the spec ("RULES has an entry this spec has no trigger for").
+import { describe, expect, it } from 'vitest';
+import { isAppReason, NOT_INSTALLED, serverAnswered, STOPPED_EARLY, TIMED_OUT, UNREACHABLE, UNREADABLE, WEB_PAGE } from '../src/main/probe';
+import { classifyError, GENERIC_FAILURE, LOGIN_REQUIRED, PROTECTED, RULE_REASONS, ruleIndex } from '../src/main/ytdlp/parse';
+
+/** One yt-dlp stderr line for each entry of RULES, in its order. These are inputs; the reason of each is read from classifyError. */
+const RULE_TRIGGERS = [
+  'ERROR: [generic] x: This video is DRM protected',
+  'ERROR: [youtube] x: Sign in to confirm you are not a bot',
+  'ERROR: [youtube] x: The uploader has not made this video available in your country',
+  'ERROR: [youtube] x: Private video',
+  'ERROR: [youtube] x: Video unavailable',
+  'ERROR: unable to write the file: No space left on device',
+  'ERROR: unable to open for writing: [Errno 13] Permission denied',
+  'ERROR: Unsupported URL: x',
+];
+
+/** Every AM3-2 text, each read from its export (a function, so a missing export fails the test that uses it, not the whole file). */
+const appTexts = (): [string, string][] => [
+  ...[...RULE_REASONS].map((text, i): [string, string] => [`RULE_REASONS[${i}]`, text]),
+  ['GENERIC_FAILURE', GENERIC_FAILURE],
+  ['PROTECTED', PROTECTED],
+  ['LOGIN_REQUIRED', LOGIN_REQUIRED],
+  ['STOPPED_EARLY', STOPPED_EARLY],
+  ['UNREADABLE', UNREADABLE],
+  ['TIMED_OUT', TIMED_OUT],
+  ['NOT_INSTALLED', NOT_INSTALLED],
+  ['UNREACHABLE', UNREACHABLE],
+  ['WEB_PAGE', WEB_PAGE],
+];
+/** The distinct texts. */
+const distinctTexts = (): string[] => [...new Set(appTexts().map(([, text]) => text))];
+
+/** Full-width forms of the seven path and query characters `/ \ ? # & = %` (U+FF0F, U+FF3C, U+FF1F, U+FF03, U+FF06, U+FF1D, U+FF05). */
+const FULL_WIDTH_SEVEN = ['\uff0f', '\uff3c', '\uff1f', '\uff03', '\uff06', '\uff1d', '\uff05'];
+/** Characters that look like the Latin letter they stand for (Cyrillic, Greek, Armenian-free: each is one code unit). */
+const LOOKALIKE: Record<string, string> = {
+  a: '\u0430', e: '\u0435', o: '\u043e', p: '\u0440', c: '\u0441', i: '\u0456', s: '\u0455', d: '\u0501', k: '\u043a', l: '\u04cf', u: '\u03c5',
+};
+/** The text with its first look-alike-able letter swapped for the look-alike. */
+const withLookalike = (text: string): string => text.replace(/[aeopcisdklu]/u, (ch) => LOOKALIKE[ch] ?? ch);
+/** The text with its first letter as the full-width letter (NFKC turns it back into the Latin one). */
+const withFullWidthFirst = (text: string): string => String.fromCodePoint(text.charCodeAt(0) + 0xfee0) + text.slice(1);
+
+describe('the exports (AM3-2): exact texts', () => {
+  it('pins the new exports: UNREACHABLE, WEB_PAGE, GENERIC_FAILURE, PROTECTED, LOGIN_REQUIRED and serverAnswered(404)', () => {
+    expect(UNREACHABLE).toBe('could not reach the server');
+    expect(WEB_PAGE).toBe('this link is a web page, not a file');
+    expect(GENERIC_FAILURE).toBe('download failed');
+    expect(PROTECTED).toBe('protected');
+    expect(LOGIN_REQUIRED).toBe('login required');
+    expect(serverAnswered(404)).toBe('server answered 404');
+  });
+
+  it('keeps the texts of the four constants that already existed (AM3-2: "The texts are unchanged")', () => {
+    expect(STOPPED_EARLY).toBe('yt-dlp stopped before it could read the link. Try again.');
+    expect(UNREADABLE).toBe('could not read the video information');
+    expect(TIMED_OUT).toBe('timed out reading the link');
+    expect(NOT_INSTALLED).toBe('yt-dlp is not installed');
+  });
+
+  it('serverAnswered(N) is `server answered N`, for every status of the range', () => {
+    for (const n of [100, 101, 200, 206, 301, 403, 404, 500, 503, 599, 600, 999]) expect(serverAnswered(n), String(n)).toBe(`server answered ${n}`);
+  });
+
+  it('every app text is a non-empty string', () => {
+    const all = appTexts();
+    expect(all.length).toBeGreaterThanOrEqual(RULE_TRIGGERS.length + 9);
+    for (const [name, text] of all) {
+      expect(typeof text, name).toBe('string');
+      expect(text, name).not.toBe('');
+    }
+  });
+
+  it('RULE_REASONS equals the RULES texts in order: one trigger line per row, and the classifier gives the text at each position', () => {
+    expect(RULE_REASONS, 'RULES has an entry this spec has no trigger for (or the reverse)').toHaveLength(RULE_TRIGGERS.length);
+    RULE_TRIGGERS.forEach((line, i) => {
+      expect(ruleIndex(line), `${line} reaches row ${i}`).toBe(i);
+      expect(classifyError(line).reason, line).toBe(RULE_REASONS[i]);
+    });
+    expect(new Set(RULE_REASONS).size).toBe(RULE_REASONS.length);
+  });
+
+  it('holds protected and login required at their own rows, so other code can name them (PROTECTED, LOGIN_REQUIRED)', () => {
+    expect(classifyError(RULE_TRIGGERS[0] as string).reason).toBe(PROTECTED);
+    expect(classifyError(RULE_TRIGGERS[1] as string).reason).toBe(LOGIN_REQUIRED);
+    expect(RULE_REASONS[0]).toBe(PROTECTED);
+    expect(RULE_REASONS[1]).toBe(LOGIN_REQUIRED);
+  });
+
+  it('GENERIC_FAILURE is what classifyError says when no ERROR: line has a message', () => {
+    for (const stderr of ['', 'ERROR:', 'ERROR:   ', 'a line\nERROR: \n', 'nothing to see here']) {
+      expect(classifyError(stderr), JSON.stringify(stderr)).toStrictEqual({ outcome: 'failed', reason: GENERIC_FAILURE, retryable: true });
+    }
+  });
+});
+
+describe('isAppReason: true for the app texts (AM3-2)', () => {
+  it('is true for every AM3-2 text, each read from its export, RULE_REASONS and GENERIC_FAILURE included', () => {
+    for (const [name, text] of appTexts()) expect(isAppReason(text), name).toBe(true);
+  });
+
+  it('is true for the reason classifyError gives for each RULES row and for its generic text (a check through behaviour, not through RULE_REASONS)', () => {
+    for (const line of RULE_TRIGGERS) expect(isAppReason(classifyError(line).reason), line).toBe(true);
+    expect(isAppReason(classifyError('').reason)).toBe(true);
+    expect(isAppReason(classifyError('ERROR:').reason)).toBe(true);
+  });
+
+  it('is true for serverAnswered(100), (404), (599) and (999), and for every status of the range', () => {
+    for (const n of [100, 404, 599, 999]) expect(isAppReason(serverAnswered(n)), String(n)).toBe(true);
+    for (let n = 100; n <= 999; n += 1) if (!isAppReason(`server answered ${n}`)) throw new Error(`server answered ${n} is not an app reason`);
+    expect(isAppReason('server answered 503')).toBe(true);
+  });
+
+  it('answers the same however often it is asked (a /g regex keeps state between calls)', () => {
+    for (let call = 1; call <= 5; call += 1) {
+      expect(isAppReason(serverAnswered(404)), `true, call ${call}`).toBe(true);
+      expect(isAppReason('server answered 4040'), `false, call ${call}`).toBe(false);
+      expect(isAppReason(PROTECTED), `text, call ${call}`).toBe(true);
+    }
+  });
+});
+
+describe('isAppReason: false for a `server answered` string that is not N from 100 to 999 with plain digits (AM3-2)', () => {
+  const MALFORMED = [
+    // the amendment's list
+    'server answered 99',
+    'server answered 099',
+    'server answered 1000',
+    'server answered 4040',
+    'server answered 404 ', // a trailing space
+    'server answered  404', // two spaces
+    'Server answered 404',
+    'server answered \uff14\uff10\uff14', // full-width digits
+    'server answered \u0664\u0660\u0664', // Arabic-Indic digits
+    'server answered 404.0',
+    'server answered 4e2',
+    'server answered ',
+    'server answered undefined',
+    // below 100 and the leading zero
+    'server answered 000',
+    'server answered 001',
+    'server answered 010',
+    'server answered 050',
+    'server answered 0',
+    'server answered 1',
+    'server answered 10',
+    'server answered 12345',
+    'server answered 99999',
+    // the shape
+    'server answered',
+    'server answered404',
+    'server  answered 404',
+    'server answered\t404',
+    'server answered\u00a0404',
+    'SERVER ANSWERED 404',
+    'server answered +404',
+    'server answered -404',
+    'server answered 0x194',
+    'server answered 4 04',
+    'server answered 4_04',
+    'server answered 404,0',
+    'server answered 1e3',
+    'server answered NaN',
+    'server answered null',
+    'server answered \u096a\u0966\u096a', // Devanagari digits
+    // before and after (a regex without its anchors accepts these)
+    'xserver answered 404',
+    ' server answered 404',
+    'the server answered 404',
+    'server answered 404x',
+    'server answered 404 Not Found',
+    'server answered 404\n',
+    '\nserver answered 404',
+    'server answered 404\u0000',
+    'server answered 404\r\n',
+    'server answered 404. server answered 404',
+    'server answered 404server answered 404',
+  ];
+
+  it.each(MALFORMED.map((s) => [JSON.stringify(s), s]))('%s', (_name, s) => {
+    expect(isAppReason(s)).toBe(false);
+  });
+});
+
+describe('isAppReason: false for what is not a string, and for a key of an object or an array', () => {
+  it('is false for a number, null, undefined, a boolean, a symbol, a function, an object and an array', () => {
+    for (const v of [0, 5, 404, NaN, null, undefined, true, false, Symbol('private'), () => 'private', {}, [], ['private'], [PROTECTED]]) {
+      expect(isAppReason(v), String(typeof v)).toBe(false);
+    }
+  });
+
+  it('is false for a value that turns into an app text (a String object, an object with toString or valueOf, an array holding one)', () => {
+    for (const [name, text] of appTexts()) {
+      expect(isAppReason(new String(text)), `new String: ${name}`).toBe(false);
+      expect(isAppReason(Object(text)), `Object: ${name}`).toBe(false);
+      expect(isAppReason({ toString: () => text }), `toString: ${name}`).toBe(false);
+      expect(isAppReason({ valueOf: () => text }), `valueOf: ${name}`).toBe(false);
+      expect(isAppReason([text]), `array: ${name}`).toBe(false);
+    }
+    expect(isAppReason(new String('private'))).toBe(false);
+    expect(isAppReason(new String(serverAnswered(404)))).toBe(false);
+  });
+
+  it.each([
+    'constructor', '__proto__', 'toString', 'valueOf', 'hasOwnProperty', 'isPrototypeOf', 'propertyIsEnumerable', 'toLocaleString',
+    '__defineGetter__', '__defineSetter__', '__lookupGetter__', '__lookupSetter__', 'prototype', 'length', 'name', '0', '1', '7', '-1',
+  ])('is false for the key %s (an object-key or an array lookup would find it)', (key) => {
+    expect(isAppReason(key)).toBe(false);
+  });
+
+  it('is false for the empty string and for whitespace alone', () => {
+    for (const s of ['', ' ', '  ', '\n', '\t', '\u00a0']) expect(isAppReason(s), JSON.stringify(s)).toBe(false);
+  });
+});
+
+describe('isAppReason: false for an app text that is not exactly itself (strict equality: no trim, no case fold, no normalisation)', () => {
+  it('is false for the text in another case: lower case with a capital, all capitals', () => {
+    expect(isAppReason('Download failed')).toBe(false);
+    for (const [name, text] of appTexts()) {
+      const capital = (text[0] ?? '').toUpperCase() + text.slice(1);
+      expect(capital, `${name}: the check of this spec`).not.toBe(text);
+      expect(isAppReason(capital), `capital: ${name}`).toBe(false);
+      expect(isAppReason(text.toUpperCase()), `upper: ${name}`).toBe(false);
+    }
+  });
+
+  it('is false for the text with a look-alike letter (Cyrillic, Greek) and with a full-width first letter', () => {
+    for (const [name, text] of appTexts()) {
+      const lookalike = withLookalike(text);
+      expect(lookalike, `${name}: the look-alike of this spec`).not.toBe(text);
+      expect(isAppReason(lookalike), `look-alike: ${name}`).toBe(false);
+      const wide = withFullWidthFirst(text);
+      expect(wide.normalize('NFKC'), `${name}: NFKC turns the full-width letter back`).toBe(text);
+      expect(isAppReason(wide), `full-width: ${name}`).toBe(false);
+    }
+  });
+
+  it('is false for the text with one character before or after it (a space, a line end, a tab, a no-break space, a BOM, a zero-width or bidi character, a dot, a slash)', () => {
+    const extras = [' ', '\n', '\r', '\t', '\u00a0', '\ufeff', '\u2028', '\u200b', '\u200e', '\u0000', 'x', '.', '/', '?', ':'];
+    for (const [name, text] of appTexts()) {
+      for (const extra of extras) {
+        expect(isAppReason(`${extra}${text}`), `${JSON.stringify(extra)} before ${name}`).toBe(false);
+        expect(isAppReason(`${text}${extra}`), `${JSON.stringify(extra)} after ${name}`).toBe(false);
+      }
+      expect(isAppReason(` ${text} `), `padded ${name}`).toBe(false);
+    }
+  });
+
+  it('is false for the text with a character cut, doubled, or a space changed inside it', () => {
+    for (const [name, text] of appTexts()) {
+      expect(isAppReason(text.slice(1)), `first cut: ${name}`).toBe(false);
+      expect(isAppReason(text.slice(0, -1)), `last cut: ${name}`).toBe(false);
+      expect(isAppReason(`${text}${text}`), `doubled: ${name}`).toBe(false);
+      if (text.includes(' ')) {
+        expect(isAppReason(text.replace(' ', '  ')), `two spaces: ${name}`).toBe(false);
+        expect(isAppReason(text.replace(' ', '\t')), `tab: ${name}`).toBe(false);
+        expect(isAppReason(text.replace(' ', '\u00a0')), `no-break space: ${name}`).toBe(false);
+        expect(isAppReason(text.replace(' ', '')), `no space: ${name}`).toBe(false);
+      }
+    }
+  });
+
+  it('is false for two app texts joined, in any of several ways, and for a text and a status', () => {
+    const texts = distinctTexts();
+    texts.forEach((a, i) => {
+      const b = texts[(i + 1) % texts.length] as string;
+      for (const glue of ['', ' ', '\n', ', ', ': ', ' | ', '; ', '/']) expect(isAppReason(`${a}${glue}${b}`), `${a} ${JSON.stringify(glue)} ${b}`).toBe(false);
+      expect(isAppReason(`${a} ${serverAnswered(404)}`), `${a} and a status`).toBe(false);
+      expect(isAppReason(`${serverAnswered(404)} ${a}`), `a status and ${a}`).toBe(false);
+    });
+    expect(isAppReason(`${serverAnswered(404)} ${serverAnswered(404)}`)).toBe(false);
+    expect(isAppReason(`${serverAnswered(404)}${serverAnswered(500)}`)).toBe(false);
+  });
+});
+
+describe('isAppReason: false for every tool-text form (AM3-2, AM3-5)', () => {
+  const TOOL_TEXT: [string, string][] = [
+    ['a clean yt-dlp line', 'ERROR: [youtube] abc: Video unavailable'],
+    ['a clean HTTP line', 'HTTP Error 404: Not Found'],
+    ['a clean sentence', 'a clean reason'],
+    ['a mailto link', 'mailto:reader@example.invalid'],
+    ['a javascript link', 'javascript:void(0)'],
+    ['a data link', 'data:,hello'],
+    ['a drive-relative Windows path', 'C:report.txt'],
+    ['a host and a port', 'a.example:8080'],
+    ['an address with an at sign', 'user@a.example'],
+    ['a host name alone', 'a.example'],
+    ['a video id alone', 'dQw4w9WgXcQ'],
+    ['a video id with - and _', 'a-b_c-D_e12'],
+    ['Arabic text', 'متصفح'],
+    ['a base64url string (22 characters, like an id)', 'Zm9vYmFyLV9iYXNlNjR1cmw'],
+    ['a base64url string of the pairing rig', 'P'.repeat(22)],
+    ['the bare word preview', 'preview'],
+    ['the word preview in a sentence', 'preview not available'],
+    ['a full link', 'https://a.example/x?token=1'],
+    ['a path', 'a/b'],
+    ['a Windows path', 'C:\\Users\\x\\a.mp4'],
+    ['a query pair', 'v=abc'],
+    ['a percent-encoded value', 'a%20b'],
+    ['a text that names the sign-in outcome', 'sign in needed'],
+    ['the text of HANDOFF_GONE (its own outcome)', 'This link from the browser is no longer open. Send it again from the browser.'],
+    ['an app-like text of the tool', 'Private video. Sign in if you\'ve been granted access to this video'],
+  ];
+
+  it.each(TOOL_TEXT)('is false for %s', (_name, text) => {
+    expect(isAppReason(text)).toBe(false);
+  });
+
+  it.each(FULL_WIDTH_SEVEN.map((c) => [`U+${(c.codePointAt(0) ?? 0).toString(16)}`, c]))('is false for the full-width form %s, alone, between letters and after an app text', (_name, c) => {
+    expect(isAppReason(c)).toBe(false);
+    expect(isAppReason(`a${c}b`)).toBe(false);
+    expect(isAppReason(`${c}ab`)).toBe(false);
+    expect(isAppReason(`ab${c}`)).toBe(false);
+    expect(isAppReason(`${PROTECTED}${c}`)).toBe(false);
+    expect(isAppReason(`${c}${UNREACHABLE}`)).toBe(false);
+  });
+
+  it('is false for a 200-unit line that ends in the ellipsis, as classifyError cuts a long ERROR: line', () => {
+    const line = classifyError(`ERROR: ${'x'.repeat(500)}`).reason;
+    expect(line).toHaveLength(200);
+    expect(line.endsWith('\u2026')).toBe(true);
+    expect(isAppReason(line)).toBe(false);
+    expect(isAppReason(`${'a'.repeat(199)}\u2026`)).toBe(false);
+  });
+
+  it('is false for the last ERROR: line of the tool, which classifyError gives as it is (its other result)', () => {
+    for (const message of ['HTTP Error 404: Not Found', '[youtube] abc: something nobody wrote a rule for', 'mailto:reader@example.invalid']) {
+      const { reason } = classifyError(`[info] a line\nERROR: ${message}\n`);
+      expect(reason, 'the check of this spec').toBe(message);
+      expect(isAppReason(reason), message).toBe(false);
+    }
+  });
+
+  it('is true for a tool ERROR: line whose text is exactly an app text (the accepted exception, AM3-2)', () => {
+    const { reason } = classifyError('ERROR: download failed');
+    expect(reason).toBe(GENERIC_FAILURE);
+    expect(isAppReason(reason)).toBe(true);
+    expect(isAppReason(classifyError(`ERROR: ${UNREACHABLE}`).reason)).toBe(true);
+  });
+});

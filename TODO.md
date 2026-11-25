@@ -7,11 +7,6 @@
 
 - `src/main/jobs/store.ts`, `load()`: the `renameSync` that sets a corrupt `jobs.json` aside runs inside the catch
   block and is not guarded. Confirm what the app does when that rename fails (for example, a locked file).
-- `src/main/handoff.ts`, `safeMessage` (X19): the frozen A3 plan says "No URL and no query is echoed" (section 6) and "It
-  holds no URL and no query, but it can hold a host name or a video id" (A3-Q17). The code drops a reason only when it is
-  over 300 units, holds a control or bidi character, or holds `://`, so a reason with a host, path and query but no
-  scheme passes as written (the function's own comment says so). Confirm that is intended, or also drop a reason that
-  holds `?` or `/`. Documented as the code behaves in `.ai/context/error-contract.md`.
 - A3b NB3, deferred: a rejected `handoffClose` can leave an invisible `shown` slot. `AddDialog.tsx` dismisses the dialog
   even when the call rejects; if main never ran it and the window survives, the slot stays `shown`, its ack timer is
   cleared, and every later hand-off gets `busy`. Fix: keep the dialog recoverable until Close settles, or reconcile
@@ -61,7 +56,7 @@
   is added to the user config and checked with a canary run, Codex lanes are protected by instruction only.
 - The reviewer is read-only by instruction in Codex (no `default_permissions` profile in
   `.codex/agents/reviewer.toml`).
-- A3 in real browsers: rows 1 to 47 of `docs/manual-checklist-phase2.md` ("A3: hand-off") have not been run. The
+- A3 in real browsers: rows 1 to 48 of `docs/manual-checklist-phase2.md` ("A3: hand-off") have not been run. The
   context-menu item's fields and survival (PA3-2) could not be automated, and no headless probe shows what Chrome and
   Edge draw for a toast inside a standalone SVG document (row 38).
 
@@ -92,6 +87,33 @@
     negative self-test.
   - `tests/probe.test.ts` and `tests/engines/media.test.ts`: one timeout each in two full-suite runs under load
     (10 084 of 10 086, then 10 237 of 10 239 passed); both files pass alone. Loosen or re-time the load-sensitive cases.
+  - A5: add the `safeReason` texts to the X19 allowlist (the AM3-2 constants in `src/main/probe.ts`, as plain `export const`
+    strings that `isAppReason` knows). Until then `safeMessage` turns each of them into `could not read the video
+    information`. `tests/guards/probeReasons.test.ts` enforces it for every construction in the `.ts` files under `src/main/`.
+  - A4: Y19 uses `UNREACHABLE`, Y23 row 3 uses `PROTECTED`, and Y23 row 4 rethrows the page step's own `ProbeError` (or
+    adds one named dynamic site to the guard, with the reason it is safe). The guard spec enforces it. Rows 2, 5 and 5a
+    use `NOT_INSTALLED`, `TIMED_OUT` and `STOPPED_EARLY` by name. A named site for row 4 is pinned by file, function and
+    a count of one; it is safe because the page reason is `private`, `removed` or `unavailable in region`.
+  - `tests/guards/probeReasons.test.ts` (low priority): accepted limits (amendment 4, AM4-4). The guard need not catch: a
+    quoted or computed destructuring key that yields an `Object` writer; a member key typed as a union of names;
+    `killOnce` captured in an object or array and called through it; a target or writer reached through `any`, `unknown`
+    or another type erasure; `.js` files under `src/main/`. It also does not check a rethrown `ProbeError` (`throw e`,
+    AM3-3). The run-time check in `safeMessage` (`isAppReason`) is the barrier for all of them; the guard only keeps
+    honest mistakes visible.
+  - X19 guard, open pending the owner (run5 review, `.superpowers` is not in the repo, so each gap is described in words):
+    five gaps the guard does not catch today. Two fail loudly on a correct refactor: `.once('close', ...)` instead of
+    `.on` (false failures, and a second reason site registered with `.once` is not seen); an unrelated close listener
+    that declares its own `overCap` (makes the pinned initializer fail). Three are deliberate forms outside amendment 4's
+    AM4-4 list, which the owner may accept as limits: a `Pick<typeof probe, 'serverAnswered'>` object whose member is
+    another function; a default-import alias of `ProbeError`; and `Object.assign` onto an `any` value with a literal
+    source that has no `reason` key, which the guard now accepts though an earlier fixture rejected it (a verdict
+    change amendment 4 section 2 did not list).
+  - X19 guard, follow-up with its own plan (advisor's suggestion): replace the hand-written analyser by a branded
+    `AppReason` type. The constants and `serverAnswered` return it; `ProbeError` and `killOnce` accept only it and
+    `reason` is `readonly`; the dynamic sites go through one `toAppReason()` that applies `isAppReason` or returns
+    `UNREADABLE`. `tsc` then rejects literals and tool text, and the guard shrinks to one rule: no `as AppReason`
+    outside `probe.ts`. Check first that the three pinned sites fit. Until then the guard is frozen: no more review
+    loops; edit it only when a real production change trips it.
 
 ## Provisional decisions
 <!-- Owner questions with a default that is not confirmed. -->

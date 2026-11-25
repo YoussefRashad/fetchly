@@ -193,6 +193,21 @@ describe('probe', () => {
     expect(await createHandlers(deps()).probe('https://x.y')).toEqual({ ok: false, error: 'server answered 503', code: 'linkProblem' });
   });
 
+  // AM3-4 (docs/plans/2026-11-25-phase2-a3-amendment-3.md): only the hand-off message to the page is filtered (safeMessage, X19). The app's own
+  // add dialog still shows the raw reason, tool text included, so a ProbeError whose reason is a tool line travels as it is. Regression: nothing here changes.
+  it.each([
+    ['a yt-dlp error line', 'ERROR: [youtube] dQw4w9WgXcQ: Video unavailable'],
+    ['a clean HTTP line', 'HTTP Error 404: Not Found'],
+    ['a mailto link', 'mailto:reader@example.invalid'],
+    ['a host, a path and a query', 'a.example/x?token=1'],
+    ['a host name alone', 'a.example'],
+  ])('linkProblem (AM3-4): a reason that is tool text (%s) still travels as the raw reason', async (_name, reason) => {
+    probeImpl = async () => {
+      throw new ProbeError(reason);
+    };
+    expect(await createHandlers(deps()).probe('https://x.y')).toEqual({ ok: false, error: reason, code: 'linkProblem' });
+  });
+
   it('never throws across the boundary: unexpected, with the message as its detail', async () => {
     probeImpl = async () => {
       throw new Error('boom');
