@@ -3,7 +3,7 @@
 // The rows that depend on how new URL() rewrites its input were probed (PU-1) on Node v24.14.1 and the Electron 45.4.1
 // renderer; CI's Node 22 and 24 are covered only by CI. If one of those rows fails on a CI Node, report the row:
 // the rule and the table are not adjusted by a lane.
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { acceptThumbnail, rememberThumb, thumbFor } from '../../src/renderer/src/model/thumbnail';
 import { makeJob } from '../helpers';
 
@@ -264,6 +264,41 @@ describe('rememberThumb and thumbFor', () => {
     expect(big.size).toBe(200);
     expect(big.has('https://example.com/watch?v=1')).toBe(false);
     expect(big.has('https://example.com/watch?v=201')).toBe(true);
+  });
+
+  describe('(A5) the fallback for an invalid cap is silent (OD-4: no throw, no log)', () => {
+    const CONSOLE_METHODS = ['log', 'info', 'warn', 'error', 'debug', 'trace'] as const;
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+
+    it.each([
+      ['0', 0],
+      ['1.5', 1.5],
+      ['NaN', Number.NaN],
+      ['-1', -1],
+      ['Infinity', Number.POSITIVE_INFINITY],
+      ['-Infinity', Number.NEGATIVE_INFINITY],
+      ['a numeric string', '2' as unknown as number],
+      ['undefined', undefined],
+    ])('cap %s falls back to 200 and no console method is called', (_label, cap) => {
+      const spies = CONSOLE_METHODS.map((method) => vi.spyOn(console, method).mockImplementation(() => undefined));
+      const map = new Map<string, string>();
+      for (let i = 1; i <= 201; i += 1) rememberThumb(map, `https://example.com/watch?v=${i}`, thumbOf(i), cap);
+      expect(map.size).toBe(200);
+      expect(map.has('https://example.com/watch?v=1')).toBe(false);
+      expect(map.has('https://example.com/watch?v=201')).toBe(true);
+      for (const [index, spy] of spies.entries()) expect(spy, `console.${CONSOLE_METHODS[index]}`).not.toHaveBeenCalled();
+    });
+
+    it('a valid cap is silent too (the spies do see a call: this is not a vacuous check)', () => {
+      const spy = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      console.warn('probe');
+      expect(spy).toHaveBeenCalledTimes(1);
+      spy.mockClear();
+      rememberThumb(new Map(), A, thumbOf(1), 2);
+      expect(spy).not.toHaveBeenCalled();
+    });
   });
 
   it('(+) an undefined cap is the default', () => {

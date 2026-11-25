@@ -258,6 +258,122 @@ describe('sameRow: the live entry', () => {
   });
 });
 
+describe('sameRow: the key union (A4)', () => {
+  // 5.10's "the union of their own enumerable keys" is: the enumerable own string and symbol keys of both sides. For each
+  // such key both sides are read by their OWN value: a side without that own key reads undefined, and an inherited value
+  // never counts. A key that is non-enumerable on both sides is not compared. The comparison is symmetric: every pair
+  // goes through expectSame / expectDifferent, which try both argument orders.
+  const TAG = Symbol('tag');
+  const OTHER = Symbol('other');
+
+  /** A copy of `base` with one own property, enumerable or not. */
+  const defined = <T extends object>(base: T, key: string | symbol, value: unknown, enumerable: boolean): T =>
+    Object.defineProperty({ ...base }, key, { value, enumerable, writable: true, configurable: true });
+  /** A copy of `base` whose prototype carries `key`; the copy has no own `key`. */
+  const inheriting = <T extends object>(base: T, key: string | symbol, value: unknown): T =>
+    Object.assign(Object.create({ [key]: value }) as object, base) as T;
+
+  describe('a non-enumerable key', () => {
+    it('(A4) non-enumerable extra: 1 on one side against enumerable extra: 2 on the other is unequal, in both argument orders', () => {
+      expectDifferent(defined(BASE, 'extra', 1, false), defined(BASE, 'extra', 2, true));
+    });
+
+    it('(A4) the same in the live entry', () => {
+      const entry = makeLive({ stream: 'video' });
+      expectDifferent(BASE, BASE, defined(entry, 'extra', 1, false), defined(entry, 'extra', 2, true));
+    });
+
+    it('(A4) the same in a nested object (quality)', () => {
+      expectDifferent(v({ quality: defined({ kind: 'best' }, 'extra', 1, false) }), v({ quality: defined({ kind: 'best' }, 'extra', 2, true) }));
+    });
+
+    it('(A4) non-enumerable extra: 1 against enumerable extra: undefined is unequal: the hidden side is read by its own value, 1', () => {
+      expectDifferent(defined(BASE, 'extra', 1, false), defined(BASE, 'extra', undefined, true));
+    });
+
+    it('(A4) non-enumerable extra: 1 against enumerable extra: 1 is equal: the key is in the union and both own values are 1', () => {
+      expectSame(defined(BASE, 'extra', 1, false), defined(BASE, 'extra', 1, true));
+    });
+
+    it('(A4) a key that is non-enumerable on both sides is not compared, whatever the values; nor one non-enumerable on one side and absent on the other', () => {
+      expectSame(defined(BASE, 'extra', 1, false), defined(BASE, 'extra', 2, false));
+      expectSame(defined(BASE, 'extra', 1, false), BASE);
+      const entry = makeLive();
+      expectSame(BASE, BASE, defined(entry, 'extra', 1, false), defined(entry, 'extra', 2, false));
+      expectSame(BASE, BASE, defined(entry, 'extra', 1, false), entry);
+    });
+  });
+
+  describe('a symbol key', () => {
+    it('(A4) different enumerable symbol-keyed values are unequal', () => {
+      expectDifferent(defined(BASE, TAG, 1, true), defined(BASE, TAG, 2, true));
+    });
+
+    it('(A4) equal symbol-keyed values are equal', () => {
+      expectSame(defined(BASE, TAG, 1, true), defined(BASE, TAG, 1, true));
+    });
+
+    it('(A4) a symbol key on one side only, with a value, is unequal; with undefined it reads as the absent key and is equal', () => {
+      expectDifferent(defined(BASE, TAG, 1, true), BASE);
+      expectSame(defined(BASE, TAG, undefined, true), BASE);
+    });
+
+    it('(A4) the same value under two different symbols is unequal (each side lacks the other symbol)', () => {
+      expectDifferent(defined(BASE, TAG, 1, true), defined(BASE, OTHER, 1, true));
+    });
+
+    it('(A4) a non-enumerable symbol key follows the string-key rules: hidden 1 against visible 2 is unequal; hidden on both sides is not compared', () => {
+      expectDifferent(defined(BASE, TAG, 1, false), defined(BASE, TAG, 2, true));
+      expectSame(defined(BASE, TAG, 1, false), defined(BASE, TAG, 2, false));
+    });
+
+    it('(A4) symbol keys count in the live entry and in nested objects too', () => {
+      const entry = makeLive({ connections: 2 });
+      expectDifferent(BASE, BASE, defined(entry, TAG, 1, true), defined(entry, TAG, 2, true));
+      expectSame(BASE, BASE, defined(entry, TAG, 1, true), defined(entry, TAG, 1, true));
+      expectDifferent(v({ quality: defined({ kind: 'best' }, TAG, 1, true) }), v({ quality: defined({ kind: 'best' }, TAG, 2, true) }));
+    });
+  });
+
+  describe('an inherited value', () => {
+    it('(A4) an own enumerable extra: 1 against an extra: 1 only on the prototype is unequal: the inheriting side reads undefined', () => {
+      expectDifferent(defined(BASE, 'extra', 1, true), inheriting(BASE, 'extra', 1));
+    });
+
+    it('(A4) an own enumerable extra: undefined against an extra: 1 only on the prototype is equal: both read undefined', () => {
+      expectSame(defined(BASE, 'extra', undefined, true), inheriting(BASE, 'extra', 1));
+    });
+
+    it('(A4) two inheriting sides, or one inheriting and one plain, are equal: neither has the own key', () => {
+      expectSame(inheriting(BASE, 'extra', 1), inheriting(BASE, 'extra', 2));
+      expectSame(inheriting(BASE, 'extra', 1), BASE);
+    });
+
+    it('(A4) an inherited symbol-keyed value does not count either', () => {
+      expectDifferent(defined(BASE, TAG, 1, true), inheriting(BASE, TAG, 1));
+      expectSame(inheriting(BASE, TAG, 1), BASE);
+    });
+  });
+
+  describe('0 against -0 (Object.is)', () => {
+    it('(A4) 0 against -0 is unequal in a job field', () => {
+      expectDifferent(v({ bytesDone: 0 }), v({ bytesDone: -0 }));
+      expectDifferent(v({ eta: 0 }), v({ eta: -0 }));
+    });
+
+    it('(A4) 0 against -0 is unequal in a segments cell, wherever the cell is', () => {
+      expectDifferent(BASE, BASE, makeLive({ segments: [0, 1] }), makeLive({ segments: [-0, 1] }));
+      expectDifferent(BASE, BASE, makeLive({ segments: [1, 0] }), makeLive({ segments: [1, -0] }));
+    });
+
+    it('(A4) 0 against 0 and -0 against -0 are equal', () => {
+      expectSame(v({ bytesDone: 0 }), v({ bytesDone: 0 }));
+      expectSame(v({ bytesDone: -0 }), v({ bytesDone: -0 }));
+      expectSame(BASE, BASE, makeLive({ segments: [-0, 1] }), makeLive({ segments: [-0, 1] }));
+    });
+  });
+});
+
 describe('sameRow: derived promises', () => {
   it('returns a boolean, not a truthy value', () => {
     expect(typeof sameRow(BASE, BASE, undefined, undefined)).toBe('boolean');

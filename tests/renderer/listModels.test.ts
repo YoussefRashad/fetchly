@@ -66,6 +66,17 @@ describe('filterCounts (5.4)', () => {
     filterCounts(jobs);
     expect(jobs).toEqual(before);
   });
+
+  it('(A5) filterCounts([job, job]) counts the same listed job twice (section 9: each listed job counts)', () => {
+    const one = job('downloading');
+    expect(filterCounts([one, one])).toEqual({ all: 2, downloading: 2, paused: 0, done: 0, failed: 0 });
+  });
+
+  it.each(STATES)('(A5) %s listed twice (the same object) counts twice in exactly the filters that accept it', (state) => {
+    const one = job(state);
+    const counts = filterCounts([one, one]);
+    for (const f of FILTERS) expect(counts[f]).toBe(matchesFilter(one, f) ? 2 : 0);
+  });
 });
 
 describe('groupView (5.5)', () => {
@@ -217,5 +228,66 @@ describe('groupView (5.5)', () => {
     const before = structuredClone(members);
     groupView(members);
     expect(members).toEqual(before);
+  });
+
+  describe('OD-2b: a speed that would overflow the sum (A3)', () => {
+    // A speed above Number.MAX_SAFE_INTEGER adds 0, as a non-finite or negative one does. groupView has no byte count of its own:
+    // the size rule of summary has nothing to act on here. Every speed below is finite and >= 0.
+    const MAX = Number.MAX_SAFE_INTEGER;
+    const PAST = 2 ** 53;
+    const HUGE = Number.MAX_VALUE;
+    const running = (speed: number, index = 1): Job => member('downloading', index, { speed });
+
+    it('(A3) a speed of exactly MAX_SAFE_INTEGER is used', () => {
+      expect(groupView([running(MAX)]).speed).toBe(MAX);
+    });
+
+    it('(A3) a speed of 2 ** 53 adds 0: next to a speed of 1000 the sum is 1000', () => {
+      expect(groupView([running(1000, 1), running(PAST, 2)]).speed).toBe(1000);
+      expect(groupView([running(PAST)]).speed).toBe(0);
+    });
+
+    it('(A3) two members at Number.MAX_VALUE give a finite speed: 0', () => {
+      const view = groupView([running(HUGE, 1), running(HUGE, 2)]);
+      expect(view.speed).toBe(0);
+      expect(view).toEqual({ done: 0, total: 2, skipped: 0, percent: 0, speed: 0, canPause: true, canResume: false, unfinished: true });
+    });
+
+    it('(A3) -Number.MAX_VALUE adds 0 too, and a mix of good and too-fast speeds keeps only the good ones', () => {
+      expect(groupView([running(-HUGE, 1), running(-HUGE, 2)]).speed).toBe(0);
+      expect(groupView([running(HUGE, 1), running(250, 2), running(PAST, 3), running(0, 4), running(750, 5)]).speed).toBe(1000);
+    });
+
+    it('(A3) a speed of 1e-300 is finite and >= 0, so it is counted', () => {
+      expect(groupView([running(1e-300)]).speed).toBe(1e-300);
+      expect(groupView([running(1e-300, 1), running(HUGE, 2)]).speed).toBe(1e-300);
+    });
+
+    it('(A3) the byte counts of the members, of any size, change nothing in the view', () => {
+      const plain = [member('downloading', 1, { speed: 10 }), member('queued', 2), member('done', 3)];
+      const huge = [
+        member('downloading', 1, { speed: 10, bytesDone: -HUGE, bytesTotal: HUGE }),
+        member('queued', 2, { bytesDone: HUGE, bytesTotal: PAST }),
+        member('done', 3, { bytesDone: PAST, bytesTotal: HUGE }),
+      ];
+      expect(groupView(huge)).toEqual(groupView(plain));
+    });
+
+    it('(A3) the speed is finite and >= 0 for every mix of boundary speeds, and equals the sum of the speeds in 0..MAX_SAFE_INTEGER', () => {
+      const speeds = [0, 1, 0.5, 1e-300, MAX, PAST, HUGE, -1, -HUGE, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY];
+      const counted = (list: number[]): number => list.reduce((sum, s) => (Number.isFinite(s) && s >= 0 && s <= MAX ? sum + s : sum), 0);
+      const bad: string[] = [];
+      for (const a of speeds) {
+        for (const b of speeds) {
+          for (const c of speeds) {
+            const list = [a, b, c];
+            const view = groupView(list.map((s, i) => running(s, i + 1)));
+            if (!Number.isFinite(view.speed) || view.speed < 0) bad.push(`speeds ${list.join(', ')}: ${view.speed}`);
+            else if (view.speed !== counted(list)) bad.push(`speeds ${list.join(', ')}: ${view.speed}, expected ${counted(list)}`);
+          }
+        }
+      }
+      expect(bad).toEqual([]);
+    });
   });
 });

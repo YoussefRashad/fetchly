@@ -98,6 +98,7 @@ export function statusParts(job: Job): string[] {
       const parts = [pct === null ? t.paused : t.pausedAt(pct)];
       // A cut-off job cannot resume until its old processes are known to be gone.
       if (job.interrupted) parts.push(t.waitingForCheck);
+      if (!job.resumable) parts.push(t.cannotResume);
       return parts;
     }
     case 'merging':
@@ -200,6 +201,12 @@ export function matchesFilter(job: Job, f: Filter): boolean {
   }
 }
 
+/** The number of jobs each filter shows, by matchesFilter; a playlist member counts once. */
+export function filterCounts(jobs: Job[]): Record<Filter, number> {
+  const count = (f: Filter): number => jobs.filter((job) => matchesFilter(job, f)).length;
+  return { all: count('all'), downloading: count('downloading'), paused: count('paused'), done: count('done'), failed: count('failed') };
+}
+
 /** The actions offered for a job, in the order the buttons are shown. */
 export function allowedVerbs(job: Job): JobVerb[] {
   switch (job.state) {
@@ -227,6 +234,42 @@ export function groupSummary(jobs: Job[]): { done: number; total: number; percen
   const done = countable.filter((j) => j.state === 'done').length;
   const total = countable.length;
   return { done, total, percent: total === 0 ? 0 : Math.round((done / total) * 100) };
+}
+
+export interface GroupView {
+  /** done, total and percent are groupSummary's. */
+  done: number;
+  total: number;
+  skipped: number;
+  percent: number;
+  /** Sum over downloading members of a speed that is finite and in 0..Number.MAX_SAFE_INTEGER. */
+  speed: number;
+  /** A member is queued, probing or downloading. */
+  canPause: boolean;
+  /** A member is paused. */
+  canResume: boolean;
+  /** A member is not done, skipped or failed. */
+  unfinished: boolean;
+}
+
+/** What a playlist row shows and offers, from its members; a speed above Number.MAX_SAFE_INTEGER adds 0. */
+export function groupView(members: Job[]): GroupView {
+  const { done, total, percent } = groupSummary(members);
+  let skipped = 0;
+  let speed = 0;
+  let canPause = false;
+  let canResume = false;
+  let unfinished = false;
+  for (const job of members) {
+    const state = job.state;
+    if (state === 'skipped') skipped += 1;
+    const jobSpeed = job.speed;
+    if (state === 'downloading' && Number.isFinite(jobSpeed) && jobSpeed >= 0 && jobSpeed <= Number.MAX_SAFE_INTEGER) speed += jobSpeed;
+    if (state === 'queued' || state === 'probing' || state === 'downloading') canPause = true;
+    if (state === 'paused') canResume = true;
+    if (state !== 'done' && state !== 'skipped' && state !== 'failed') unfinished = true;
+  }
+  return { done, total, skipped, percent, speed, canPause, canResume, unfinished };
 }
 
 /** The quality column; empty for a file, whose size has its own column. */

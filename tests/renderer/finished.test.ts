@@ -9,6 +9,8 @@ import { makeJob } from '../helpers';
 
 const G1: Group = { id: 'g1', title: 'Course', url: 'https://example.com/list', dir: 'D:\\Dl\\Course', createdAt: 1 };
 const G2: Group = { id: 'g2', title: 'Other course', url: 'https://example.com/list2', dir: 'D:\\Dl\\Other', createdAt: 2 };
+const G3: Group = { id: 'g3', title: 'Third course', url: 'https://example.com/list3', dir: 'D:\\Dl\\Third', createdAt: 3 };
+const ALL_GROUPS: Group[] = [G1, G2, G3];
 
 const STATES: JobState[] = ['queued', 'probing', 'downloading', 'paused', 'merging', 'done', 'failed', 'skipped'];
 const UNFINISHED: JobState[] = ['queued', 'probing', 'downloading', 'paused', 'merging'];
@@ -22,10 +24,13 @@ const snap = (specs: Spec[], groups: Group[] = [G1, G2]): Snapshot => ({ jobs: j
 
 type Expect = { job: string } | { group: Group; done: number; failed: number; skipped: number };
 
-/** The events a case expects, with the job objects taken from `next` (the plan: "job is the object from next"). */
+/**
+ * The events a case expects, with the job objects taken from `next` (the plan: "job is the object from next").
+ * A job event names a lone job, so the object is the first lone one of that id (A1: an id can also be a member).
+ */
 function eventsFor(next: Snapshot, expected: Expect[]): FinishedEvent[] {
   return expected.map((e): FinishedEvent => {
-    if ('job' in e) return { kind: 'job', job: next.jobs.find((j) => j.id === e.job) as Job };
+    if ('job' in e) return { kind: 'job', job: next.jobs.find((j) => j.id === e.job && j.groupId === null) as Job };
     return { kind: 'group', group: e.group, done: e.done, failed: e.failed, skipped: e.skipped };
   });
 }
@@ -142,6 +147,204 @@ const CASES: Case[] = [
   { name: '(+) members [done, queued] -> [done, paused]', prev: [M('m1', 'done'), M('m2', 'queued')], next: [M('m1', 'done'), M('m2', 'paused')], out: [] },
   { name: '(+) all finished in both, unchanged (done 1, failed 1)', prev: [M('m1', 'done'), M('m2', 'failed')], next: [M('m1', 'done'), M('m2', 'failed')], out: [] },
   { name: '(+) prev equals next: nothing happened', prev: [L('A', 'done'), M('m1', 'done'), M('m2', 'done')], next: [L('A', 'done'), M('m1', 'done'), M('m2', 'done')], out: [] },
+
+  // (A1) duplicate playlist members. In each snapshot a job id counts towards the tallies once, at its first member
+  // occurrence, in the playlist that occurrence names. The four rows of the amendment come first.
+  {
+    name: '(A1) prev members of g1 [A done, A queued] (the same id twice); next [A done]: none (the first occurrence was done)',
+    prev: [M('A', 'done'), M('A', 'queued')],
+    next: [M('A', 'done')],
+    out: [],
+  },
+  {
+    name: '(A1) prev [A done, B queued]; next [A done, A done, B done]: group g1, done 2 (A counted once)',
+    prev: [M('A', 'done'), M('B', 'queued')],
+    next: [M('A', 'done'), M('A', 'done'), M('B', 'done')],
+    out: [group(G1, 2, 0, 0)],
+  },
+  {
+    name: '(A1) next lists A as a member of g1, then of g2: A counts in g1 only',
+    prev: [M('A', 'queued', 'g1'), M('B', 'queued', 'g2')],
+    next: [M('A', 'done', 'g1'), M('A', 'done', 'g2'), M('B', 'done', 'g2')],
+    out: [group(G1, 1, 0, 0), group(G2, 1, 0, 0)],
+  },
+  {
+    name: '(A1) prev [A lone downloading, B member of g1 queued, A member of g1 done]; next [A lone done, B member done, A member done]: job A, then group g1, done 2',
+    prev: [L('A', 'downloading'), M('B', 'queued'), M('A', 'done')],
+    next: [L('A', 'done'), M('B', 'done'), M('A', 'done')],
+    out: [job('A'), group(G1, 2, 0, 0)],
+  },
+
+  // (A1) the same rule at its edges: which occurrence counts, in prev and in next, and where an ignored one leaves a playlist.
+  {
+    name: '(A1) next lists A as a member of g2 first, then of g1: A counts in g2 only (the first occurrence names the playlist)',
+    prev: [M('A', 'queued', 'g1'), M('Z', 'queued', 'g2')],
+    next: [M('A', 'done', 'g2'), M('A', 'done', 'g1')],
+    out: [group(G2, 1, 0, 0)],
+  },
+  {
+    name: '(A1) next lists A as a member of g1, then of g2, and g2 has no other member: g2 has no member of its own, so no event for g2',
+    prev: [M('A', 'queued', 'g1'), M('Z', 'queued', 'g2')],
+    next: [M('A', 'done', 'g1'), M('A', 'done', 'g2')],
+    out: [group(G1, 1, 0, 0)],
+  },
+  {
+    name: '(A1) prev lists A as a member of g1, then of g2: A counts in g1 only, so g2 had no member in prev and gives no event',
+    prev: [M('A', 'queued', 'g1'), M('A', 'queued', 'g2')],
+    next: [M('A', 'done', 'g1'), M('B', 'done', 'g2')],
+    out: [group(G1, 1, 0, 0)],
+  },
+  {
+    name: '(A1) prev lists A as a member of g2 first, then of g1 (queued): the first occurrence counts, so g1 had no unfinished member',
+    prev: [M('A', 'done', 'g2'), M('A', 'queued', 'g1'), M('B', 'done', 'g1')],
+    next: [M('A', 'done', 'g2'), M('B', 'done', 'g1')],
+    out: [],
+  },
+  {
+    name: '(A1) A as a member of g1 before A lone in next: each rule has its own seen-set, so job A and group g1 (done 2), in next.jobs order',
+    prev: [L('A', 'downloading'), M('A', 'done'), M('B', 'queued')],
+    next: [M('A', 'done'), L('A', 'done'), M('B', 'done')],
+    out: [group(G1, 2, 0, 0), job('A')],
+  },
+  {
+    name: '(A1) A listed three times as a member of g1 in next, with B queued in prev: counted once',
+    prev: [M('A', 'done'), M('B', 'queued')],
+    next: [M('A', 'done'), M('A', 'done'), M('A', 'done'), M('B', 'failed'), M('B', 'failed')],
+    out: [group(G1, 1, 1, 0)],
+  },
+  {
+    name: '(A1) the repeat is not next to the first occurrence: next [A done, B done, A done] counts A once',
+    prev: [M('A', 'done'), M('B', 'queued')],
+    next: [M('A', 'done'), M('B', 'done'), M('A', 'done')],
+    out: [group(G1, 2, 0, 0)],
+  },
+  {
+    name: '(A1) the same in prev: [A done, B done, A queued] (the repeat not adjacent) had nothing unfinished; next [A done, B done]: none',
+    prev: [M('A', 'done'), M('B', 'done'), M('A', 'queued')],
+    next: [M('A', 'done'), M('B', 'done')],
+    out: [],
+  },
+  {
+    name: '(A1) A lone downloading and also a done member of g1 in prev, done in both in next: the member occurrence counts once in prev too, so g1 has nothing new: job A only',
+    prev: [L('A', 'downloading'), M('A', 'done'), M('B', 'done')],
+    next: [L('A', 'done'), M('A', 'done'), M('B', 'done')],
+    out: [job('A')],
+  },
+
+  // (A1 order) the order of events. Orchestrator decision: frozen 5.7 "the order of next.jobs, a playlist at its first
+  // member" stands. A playlist's position is its FIRST member occurrence in next.jobs, counted or not: an ignored
+  // duplicate occurrence still reserves the position of its playlist. Tallies still count each id at its first member
+  // occurrence only. A playlist whose only member occurrences are ignored duplicates has no counted member: no event.
+  // The order is read from next.jobs alone; prev.jobs only feeds the tallies, whatever its order or duplicates.
+  {
+    name: '(A1 order) A queued in g1, B queued in g2, lone L downloading; next [A/g1, A/g2, L, B/g2] all done: g1, g2, then L (the ignored A/g2 reserves g2 before L)',
+    prev: [M('A', 'queued', 'g1'), M('A', 'queued', 'g2'), L('L', 'downloading'), M('B', 'queued', 'g2')],
+    next: [M('A', 'done', 'g1'), M('A', 'done', 'g2'), L('L', 'done'), M('B', 'done', 'g2')],
+    out: [group(G1, 1, 0, 0), group(G2, 1, 0, 0), job('L')],
+  },
+  {
+    name: '(A1 order) the same next with a prev that has no duplicate [A/g1, L, B/g2]: g1, g2, then L',
+    prev: [M('A', 'queued', 'g1'), L('L', 'downloading'), M('B', 'queued', 'g2')],
+    next: [M('A', 'done', 'g1'), M('A', 'done', 'g2'), L('L', 'done'), M('B', 'done', 'g2')],
+    out: [group(G1, 1, 0, 0), group(G2, 1, 0, 0), job('L')],
+  },
+  {
+    name: '(A1 order) the same next with prev.jobs in another order [L, B/g2, A/g1, A/g2]: the order is next.jobs, so g1, g2, then L',
+    prev: [L('L', 'downloading'), M('B', 'queued', 'g2'), M('A', 'queued', 'g1'), M('A', 'queued', 'g2')],
+    next: [M('A', 'done', 'g1'), M('A', 'done', 'g2'), L('L', 'done'), M('B', 'done', 'g2')],
+    out: [group(G1, 1, 0, 0), group(G2, 1, 0, 0), job('L')],
+  },
+  {
+    name: '(A1 order) the ignored A/g2 is queued, not done: it is not counted in g2, so g2 is complete (done 1) and still sits before L',
+    prev: [M('A', 'queued', 'g1'), M('A', 'queued', 'g2'), L('L', 'downloading'), M('B', 'queued', 'g2')],
+    next: [M('A', 'done', 'g1'), M('A', 'queued', 'g2'), L('L', 'done'), M('B', 'done', 'g2')],
+    out: [group(G1, 1, 0, 0), group(G2, 1, 0, 0), job('L')],
+  },
+  {
+    name: '(A1 order) the ignored A/g2 is failed, not done: g2 counts B only (done 1, failed 0), before L',
+    prev: [M('A', 'queued', 'g1'), L('L', 'downloading'), M('B', 'queued', 'g2')],
+    next: [M('A', 'done', 'g1'), M('A', 'failed', 'g2'), L('L', 'done'), M('B', 'done', 'g2')],
+    out: [group(G1, 1, 0, 0), group(G2, 1, 0, 0), job('L')],
+  },
+  {
+    name: '(A1 order) g2 is reserved by an ignored A/g2 but not complete (B still queued): no event for g2, the others keep their order [g1, L]',
+    prev: [M('A', 'queued', 'g1'), L('L', 'downloading'), M('B', 'queued', 'g2')],
+    next: [M('A', 'done', 'g1'), M('A', 'done', 'g2'), L('L', 'done'), M('B', 'queued', 'g2')],
+    out: [group(G1, 1, 0, 0), job('L')],
+  },
+  {
+    name: '(A1 order) g2 has two counted members after L, next [A/g1, A/g2, L, B/g2, C/g2]: g1, g2 (done 2), then L',
+    prev: [M('A', 'queued', 'g1'), L('L', 'downloading'), M('B', 'queued', 'g2'), M('C', 'queued', 'g2')],
+    next: [M('A', 'done', 'g1'), M('A', 'done', 'g2'), L('L', 'done'), M('B', 'done', 'g2'), M('C', 'done', 'g2')],
+    out: [group(G1, 1, 0, 0), group(G2, 2, 0, 0), job('L')],
+  },
+  {
+    name: '(A1 order) the ignored occurrence reserves g1 before g2, though g1\'s counted member comes after g2\'s: next [X/g3, X/g1, Y/g2, Z/g1] gives g3, g1, g2',
+    groups: ALL_GROUPS,
+    prev: [M('X', 'queued', 'g3'), M('Y', 'queued', 'g2'), M('Z', 'queued', 'g1')],
+    next: [M('X', 'done', 'g3'), M('X', 'done', 'g1'), M('Y', 'done', 'g2'), M('Z', 'done', 'g1')],
+    out: [group(G3, 1, 0, 0), group(G1, 1, 0, 0), group(G2, 1, 0, 0)],
+  },
+  {
+    name: '(A1 order) the same with a lone job between: next [X/g3, X/g1, L, Y/g2, Z/g1] gives g3, g1, L, g2',
+    groups: ALL_GROUPS,
+    prev: [M('X', 'queued', 'g3'), L('L', 'downloading'), M('Y', 'queued', 'g2'), M('Z', 'queued', 'g1')],
+    next: [M('X', 'done', 'g3'), M('X', 'done', 'g1'), L('L', 'done'), M('Y', 'done', 'g2'), M('Z', 'done', 'g1')],
+    out: [group(G3, 1, 0, 0), group(G1, 1, 0, 0), job('L'), group(G2, 1, 0, 0)],
+  },
+  {
+    name: '(A1 order) prev counts A in g2 (its first occurrence), next counts A in g1: g1 had no member in prev (no event), g2 gives its event before L',
+    prev: [M('A', 'queued', 'g2'), M('A', 'queued', 'g1'), M('B', 'queued', 'g2'), L('L', 'downloading')],
+    next: [M('A', 'done', 'g1'), M('A', 'done', 'g2'), L('L', 'done'), M('B', 'done', 'g2')],
+    out: [group(G2, 1, 0, 0), job('L')],
+  },
+  {
+    name: '(A1 order) a playlist whose only member occurrence in next is an ignored duplicate gives no event, and the others keep their order [g1, L, g3]',
+    groups: ALL_GROUPS,
+    prev: [M('A', 'queued', 'g1'), L('L', 'downloading'), M('Z', 'queued', 'g2'), M('B', 'queued', 'g3')],
+    next: [M('A', 'done', 'g1'), M('A', 'done', 'g2'), L('L', 'done'), M('B', 'done', 'g3')],
+    out: [group(G1, 1, 0, 0), job('L'), group(G3, 1, 0, 0)],
+  },
+  {
+    name: '(A1 order) the same with the ignored duplicate last in next [A/g1, L, B/g3, A/g2]: g1, L, g3',
+    groups: ALL_GROUPS,
+    prev: [M('A', 'queued', 'g1'), L('L', 'downloading'), M('Z', 'queued', 'g2'), M('B', 'queued', 'g3')],
+    next: [M('A', 'done', 'g1'), L('L', 'done'), M('B', 'done', 'g3'), M('A', 'done', 'g2')],
+    out: [group(G1, 1, 0, 0), job('L'), group(G3, 1, 0, 0)],
+  },
+  {
+    name: '(A1 order) g2 listed only by ignored duplicates (two of them), in the middle of next [A/g1, A/g2, A/g2, L, B/g3]: g1, L, g3',
+    groups: ALL_GROUPS,
+    prev: [M('A', 'queued', 'g1'), L('L', 'downloading'), M('Z', 'queued', 'g2'), M('B', 'queued', 'g3')],
+    next: [M('A', 'done', 'g1'), M('A', 'done', 'g2'), M('A', 'done', 'g2'), L('L', 'done'), M('B', 'done', 'g3')],
+    out: [group(G1, 1, 0, 0), job('L'), group(G3, 1, 0, 0)],
+  },
+  {
+    name: '(A1 order) g2 had a finished member in prev and is listed in next only by an ignored duplicate: no event for g2 (nothing counted), none for the unchanged g1, and g3 gives its event',
+    groups: ALL_GROUPS,
+    prev: [M('A', 'done', 'g1'), M('Z', 'done', 'g2'), M('B', 'queued', 'g3')],
+    next: [M('A', 'done', 'g1'), M('A', 'done', 'g2'), M('B', 'done', 'g3')],
+    out: [group(G3, 1, 0, 0)],
+  },
+  {
+    name: '(A1 order) a lone job listed twice: its position is its first occurrence, so [L, A/g1, L, B/g1] gives L, then g1',
+    prev: [L('L', 'downloading'), M('A', 'queued'), M('B', 'queued')],
+    next: [L('L', 'done'), M('A', 'done'), L('L', 'done'), M('B', 'done')],
+    out: [job('L'), group(G1, 2, 0, 0)],
+  },
+  {
+    name: '(A1 order) an id listed as a member and lone has a seen-set for each: next [A/g1, B/g1, L, lone A] gives g1, L, then job A',
+    prev: [M('A', 'queued'), M('B', 'queued'), L('L', 'downloading'), L('A', 'downloading')],
+    next: [M('A', 'done'), M('B', 'done'), L('L', 'done'), L('A', 'done')],
+    out: [group(G1, 2, 0, 0), job('L'), job('A')],
+  },
+  {
+    name: '(A1 order) g2 and g1 are each first listed by an ignored duplicate: next [A/g3, A/g2, A/g1, B/g1, C/g2] gives g3, g2, g1 (the order of the ignored occurrences, not of the counted members C and B)',
+    groups: ALL_GROUPS,
+    prev: [M('A', 'queued', 'g3'), M('B', 'queued', 'g1'), M('C', 'queued', 'g2')],
+    next: [M('A', 'done', 'g3'), M('A', 'done', 'g2'), M('A', 'done', 'g1'), M('B', 'done', 'g1'), M('C', 'done', 'g2')],
+    out: [group(G3, 1, 0, 0), group(G2, 1, 0, 0), group(G1, 1, 0, 0)],
+  },
 
   // Derived: stated field rules.
   { name: 'derived: a job whose groupId names a playlist missing from next.groups gives no event (downloading -> done)', prev: [M('m1', 'downloading', 'gX')], next: [M('m1', 'done', 'gX')], out: [] },
@@ -361,6 +564,26 @@ describe('prev.groups is not read (+)', () => {
     const prev: Snapshot = { jobs: jobsOf([L('X', 'queued')]), groups: [G1] };
     const next = snap([L('X', 'queued'), M('m1', 'done'), M('m2', 'done')]);
     expect(finishedEvents(prev, next)).toEqual([]);
+  });
+});
+
+describe('a group cancel (A2: an over-report handed to C6)', () => {
+  // The renderer cannot tell a group cancel from a member cancel: main announces nothing for a group cancel
+  // (queue.ts:334), but the snapshots look the same as a member cancel, so the renderer reports a finish main does not.
+  // The plan's row "last unfinished member removed (cancel), another member done" stays; C6 handles the over-report.
+  it('(A2) members [done, paused] -> [done]: one group event (done 1, failed 0, skipped 0); then [done] -> []: none', () => {
+    const before = snap([M('m1', 'done'), M('m2', 'paused')]);
+    const afterCancel = snap([M('m1', 'done')]);
+    const gone: Snapshot = { jobs: [], groups: [] };
+
+    expect(finishedEvents(before, afterCancel)).toEqual(eventsFor(afterCancel, [group(G1, 1, 0, 0)]));
+    expect(finishedEvents(afterCancel, gone)).toEqual([]);
+  });
+
+  it('(A2) the second step gives none whether main still lists the playlist or has pruned it with its last member', () => {
+    const afterCancel = snap([M('m1', 'done')]);
+    expect(finishedEvents(afterCancel, { jobs: [], groups: [G1] })).toEqual([]);
+    expect(finishedEvents(afterCancel, { jobs: [], groups: [] })).toEqual([]);
   });
 });
 

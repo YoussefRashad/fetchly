@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { qualityLabel, reasonText, statusParts, statusText } from '../../src/renderer/src/format';
+import { allowedVerbs, qualityLabel, reasonText, statusParts, statusText } from '../../src/renderer/src/format';
 import { EN, setLanguage } from '../../src/renderer/src/strings';
 import { fsi } from '../../src/shared/i18n';
 import type { EntryReason } from '../../src/shared/types';
@@ -52,6 +52,13 @@ describe('statusParts, every state in both languages', () => {
     const job = makeJob({ state: 'paused', ...half, interrupted: true, resumable: false });
     expect(statusText(job)).toBe('paused 25% · waiting for a check · cannot resume');
     expect(statusText(makeJob({ state: 'paused', ...half, resumable: false }))).toBe('paused 25% · cannot resume');
+  });
+
+  it('(A5) OD-5, one fixture: a paused, not interrupted, non-resumable job reads "paused 25% · cannot resume" and still offers Resume', () => {
+    // The pairing the owner sees at the C2 commit: the text says it cannot resume, next to an enabled Resume button.
+    const job = makeJob({ state: 'paused', ...half, interrupted: false, resumable: false });
+    expect(statusText(job)).toBe('paused 25% · cannot resume');
+    expect(allowedVerbs(job)).toEqual(['resume', 'cancel']);
   });
 
   it('(+) resumable: false adds no part for queued, probing, merging, done, failed and skipped, in both languages', () => {

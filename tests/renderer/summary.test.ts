@@ -3,8 +3,9 @@
 // OD-2: a non-finite byte count is "not known"; a non-finite or negative speed adds 0 to a total.
 import { describe, expect, it } from 'vitest';
 import { summary, type Summary } from '../../src/renderer/src/model/summary';
+import { streamFraction, wholeJobFraction } from '../../src/shared/progress';
 import type { Job, JobState } from '../../src/shared/types';
-import { makeJob } from '../helpers';
+import { makeJob, makeLive } from '../helpers';
 
 const MB = 1024 ** 2;
 
@@ -91,9 +92,26 @@ const ROWS: Row[] = [
   ['29 (+) file downloading 50/Infinity bytes at 1 B/s only (OD-2)', [file({ state: 'downloading', bytesDone: 50, bytesTotal: Number.POSITIVE_INFINITY, speed: 1 })], { speed: 1, active: 1, remaining: null, eta: null }],
 ];
 
+const SUMMARY_KEYS = ['speed', 'active', 'remaining', 'eta'] as const;
+/** A row that states every field of the Summary. */
+const isWhole = (expected: Partial<Summary>): boolean => SUMMARY_KEYS.every((key) => key in expected);
+const WHOLE_ROWS = ROWS.filter(([, , expected]) => isWhole(expected));
+const PARTIAL_ROWS = ROWS.filter(([, , expected]) => !isWhole(expected));
+
 describe('the plan table (5.3)', () => {
-  it.each(ROWS)('%s', (_label, jobs, expected) => {
+  // (A5) 5.3's last line: toEqual on the whole object where every field is stated, on the named fields otherwise.
+  it.each(WHOLE_ROWS)('%s (A5: the whole object)', (_label, jobs, expected) => {
+    expect(summary(jobs)).toEqual(expected);
+  });
+
+  it.each(PARTIAL_ROWS)('%s', (_label, jobs, expected) => {
     expect(named(summary(jobs), expected)).toEqual(expected);
+  });
+
+  it('(A5) the table has both kinds of row, and every row is one of them', () => {
+    expect(WHOLE_ROWS.length).toBeGreaterThan(0);
+    expect(PARTIAL_ROWS.length).toBeGreaterThan(0);
+    expect(WHOLE_ROWS.length + PARTIAL_ROWS.length).toBe(ROWS.length);
   });
 
   it('rows 1, 2 and 12 give the whole object (every field is stated)', () => {
@@ -297,5 +315,142 @@ describe('approx (derived)', () => {
   it('with no downloading job that has a size, eta is null even when queued jobs have sizes', () => {
     const jobs = [file({ state: 'downloading', bytesDone: 5, bytesTotal: null, speed: 1 }), file({ state: 'queued', bytesDone: 0, bytesTotal: 100 })];
     expect(summary(jobs)).toEqual({ speed: 1, active: 1, remaining: approx(100), eta: null });
+  });
+});
+
+describe('OD-2b: magnitudes that would overflow a sum (A3)', () => {
+  // A byte count above Number.MAX_SAFE_INTEGER in magnitude (|bytesDone| or bytesTotal) is "not known", as a non-finite one is.
+  // A speed above it adds 0. eta is null when Math.ceil(B / speed) is above it too. Every output below is finite or null.
+  const MAX = Number.MAX_SAFE_INTEGER;
+  const PAST = 2 ** 53;
+  const HUGE = Number.MAX_VALUE;
+  const dl = (bytesDone: number, bytesTotal: number | null, speed = 1): Job => file({ state: 'downloading', bytesDone, bytesTotal, speed });
+
+  it('(A3) bytesTotal of exactly MAX_SAFE_INTEGER is a size and 2 ** 53 is not', () => {
+    expect(summary([dl(0, MAX)])).toEqual({ speed: 1, active: 1, remaining: exact(MAX), eta: eta(MAX, false) });
+    expect(summary([dl(0, PAST)])).toEqual({ speed: 1, active: 1, remaining: null, eta: null });
+  });
+
+  it('(A3) a job with a total past MAX_SAFE_INTEGER next to a sized one makes the answer approximate and adds no bytes', () => {
+    expect(summary([a(), dl(0, PAST, 1 * MB)])).toEqual({ speed: 6 * MB, active: 2, remaining: approx(150 * MB), eta: eta(25, true) });
+    expect(summary([a(), dl(0, HUGE, 1 * MB)])).toEqual({ speed: 6 * MB, active: 2, remaining: approx(150 * MB), eta: eta(25, true) });
+  });
+
+  it('(A3) a bytesDone of exactly MAX_SAFE_INTEGER in magnitude is used (a finished count; a negative count is not clamped)', () => {
+    expect(summary([dl(MAX, MAX)])).toEqual({ speed: 1, active: 1, remaining: exact(0), eta: eta(0, false) });
+    expect(summary([dl(MAX, 100)])).toEqual({ speed: 1, active: 1, remaining: exact(0), eta: eta(0, false) });
+    // 1 - (-MAX) is 2 ** 53, a whole number of bytes; one second per byte at 1 B/s is then past MAX_SAFE_INTEGER, so eta is null.
+    expect(summary([dl(-MAX, 1)])).toEqual({ speed: 1, active: 1, remaining: exact(PAST), eta: null });
+  });
+
+  it('(A3) a bytesDone past MAX_SAFE_INTEGER in magnitude (2 ** 53, -(2 ** 53)) is not a size', () => {
+    expect(summary([dl(PAST, 100)])).toEqual({ speed: 1, active: 1, remaining: null, eta: null });
+    expect(summary([dl(-PAST, 100)])).toEqual({ speed: 1, active: 1, remaining: null, eta: null });
+  });
+
+  it('(A3) two jobs with a bytesTotal of Number.MAX_VALUE and a speed of Number.MAX_VALUE give a finite result', () => {
+    expect(summary([dl(0, HUGE, HUGE), dl(0, HUGE, HUGE)])).toEqual({ speed: 0, active: 2, remaining: null, eta: null });
+  });
+
+  it('(A3) two jobs with a bytesDone of -Number.MAX_VALUE (or Number.MAX_VALUE) have no known size', () => {
+    expect(summary([dl(-HUGE, 100), dl(-HUGE, 100)])).toEqual({ speed: 2, active: 2, remaining: null, eta: null });
+    expect(summary([dl(HUGE, 100), dl(HUGE, 100)])).toEqual({ speed: 2, active: 2, remaining: null, eta: null });
+  });
+
+  it('(A3) a speed of exactly MAX_SAFE_INTEGER is used; 2 ** 53 and Number.MAX_VALUE add 0', () => {
+    expect(summary([dl(0, 100, MAX)])).toEqual({ speed: MAX, active: 1, remaining: exact(100), eta: eta(1, false) });
+    expect(summary([dl(0, 100, PAST)])).toEqual({ speed: 0, active: 1, remaining: exact(100), eta: null });
+    expect(summary([dl(0, 100, HUGE)])).toEqual({ speed: 0, active: 1, remaining: exact(100), eta: null });
+    expect(summary([dl(0, 100, HUGE), dl(0, 100, HUGE)])).toEqual({ speed: 0, active: 2, remaining: exact(200), eta: null });
+    expect(summary([dl(0, 100, -HUGE), dl(0, 100, -HUGE)])).toEqual({ speed: 0, active: 2, remaining: exact(200), eta: null });
+  });
+
+  it('(A3) a too-fast job adds no speed but its bytes still count: next to #2 the eta follows the counted speed', () => {
+    for (const speed of [PAST, HUGE]) {
+      expect(summary([a(), dl(0, 100 * MB, speed)])).toEqual({ speed: 5 * MB, active: 2, remaining: exact(250 * MB), eta: eta(50, false) });
+    }
+  });
+
+  it('(A3) eta is used when Math.ceil(B / speed) is exactly MAX_SAFE_INTEGER or below, and is null past it', () => {
+    expect(summary([dl(0, MAX, 1)]).eta).toEqual(eta(MAX, false)); // MAX / 1
+    expect(summary([dl(0, MAX, 2)]).eta).toEqual(eta(2 ** 52, false)); // MAX / 2 = 4503599627370495.5, rounded up
+    expect(summary([dl(0, MAX, 0.5)])).toEqual({ speed: 0.5, active: 1, remaining: exact(MAX), eta: null }); // 2 * MAX
+  });
+
+  it('(A3) a speed of 1e-300 is counted (finite and above 0) and gives eta null', () => {
+    expect(summary([dl(0, 100, 1e-300)])).toEqual({ speed: 1e-300, active: 1, remaining: exact(100), eta: null });
+    expect(summary([dl(0, 1, 1e-300), dl(0, 1, 1e-300)])).toEqual({ speed: 2e-300, active: 2, remaining: exact(2), eta: null });
+  });
+
+  it.each(['queued', 'probing', 'downloading'] as const)('(A3) a %s job: a size of MAX_SAFE_INTEGER counts, 2 ** 53 and Number.MAX_VALUE do not', (state) => {
+    const remaining = (bytesDone: number, bytesTotal: number): Summary['remaining'] => summary([file({ state, bytesDone, bytesTotal })]).remaining;
+    expect(remaining(0, MAX)).toEqual(exact(MAX));
+    expect(remaining(0, PAST)).toBeNull();
+    expect(remaining(0, HUGE)).toBeNull();
+    expect(remaining(PAST, 100)).toBeNull();
+    expect(remaining(-HUGE, 100)).toBeNull();
+  });
+
+  it('(A3) speed, remaining and eta are finite, or null where 5.3 says so, for every mix of boundary values (one job, two jobs, a downloading and a queued job)', () => {
+    const counts = [0, 1, 1e-300, MAX, PAST, HUGE, -MAX, -PAST, -HUGE, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY];
+    const totals = [null, ...counts];
+    const speeds = [0, 1, 0.5, 1e-300, MAX, PAST, HUGE, -1, -HUGE, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY];
+    const bad: string[] = [];
+    const check = (label: string, jobs: Job[]): void => {
+      const result = summary(jobs);
+      if (!Number.isFinite(result.speed) || result.speed < 0) bad.push(`${label}: speed ${result.speed}`);
+      if (result.remaining !== null && (!Number.isFinite(result.remaining.bytes) || result.remaining.bytes < 0)) bad.push(`${label}: remaining ${result.remaining.bytes}`);
+      if (result.eta !== null && (!Number.isFinite(result.eta.seconds) || result.eta.seconds < 0 || result.eta.seconds > MAX)) bad.push(`${label}: eta ${result.eta.seconds}`);
+    };
+    for (const done of counts) {
+      for (const total of totals) {
+        for (const speed of speeds) {
+          const label = `done ${done}, total ${total}, speed ${speed}`;
+          check(`one job, ${label}`, [dl(done, total, speed)]);
+          check(`two jobs, ${label}`, [dl(done, total, speed), dl(done, total, speed)]);
+          check(`with a queued job, ${label}`, [dl(done, total, speed), file({ state: 'queued', bytesDone: done, bytesTotal: total, speed })]);
+        }
+      }
+    }
+    expect(bad).toEqual([]);
+  });
+});
+
+describe('OD-2b aggregates against fractions (A3 fractions)', () => {
+  // The amendment's boundary note: summary and groupView treat a size past MAX_SAFE_INTEGER as "not known", but
+  // streamFraction and wholeJobFraction are ratios and stay unchanged. A row can show a fraction for a job whose size
+  // summary calls not known. A shared size guard added later must not change the row or the taskbar fraction.
+  const DONE = 2 ** 52;
+  const TOTAL = 2 ** 53;
+
+  it('(A3 fractions) a downloading file with bytesDone 2 ** 52 and bytesTotal 2 ** 53: both fractions are 0.5, summary().remaining is null', () => {
+    const job = file({ state: 'downloading', bytesDone: DONE, bytesTotal: TOTAL, speed: 1 });
+    expect(streamFraction(job)).toBe(0.5);
+    expect(wholeJobFraction(job, undefined)).toBe(0.5);
+    expect(summary([job]).remaining).toBeNull();
+  });
+
+  it('(A3 fractions) the same sizes on a file that is queued or probing with bytes done: the fractions stay 0.5, remaining stays null', () => {
+    for (const state of ['queued', 'probing'] as const) {
+      const job = file({ state, bytesDone: DONE, bytesTotal: TOTAL });
+      expect(streamFraction(job)).toBe(0.5);
+      expect(wholeJobFraction(job, undefined)).toBe(0.5);
+      expect(summary([job]).remaining).toBeNull();
+    }
+  });
+
+  it('(A3 fractions) the same sizes on a media job: streamFraction 0.5, wholeJobFraction follows the stream role, remaining stays null', () => {
+    const job = media({ state: 'downloading', bytesDone: DONE, bytesTotal: TOTAL, speed: 1 });
+    expect(streamFraction(job)).toBe(0.5);
+    expect(wholeJobFraction(job, makeLive({ stream: 'video' }))).toBeCloseTo(0.5 * 0.85, 10);
+    expect(wholeJobFraction(job, makeLive({ stream: 'muxed' }))).toBeCloseTo(0.5 * (0.85 + 0.13), 10);
+    expect(summary([job]).remaining).toBeNull();
+  });
+
+  it('(A3 fractions) a total past MAX_SAFE_INTEGER next to a sized job: the fractions of the huge job are unchanged, the summary adds none of its bytes', () => {
+    const huge = file({ state: 'downloading', bytesDone: DONE, bytesTotal: TOTAL, speed: 1 * MB });
+    expect(streamFraction(huge)).toBe(0.5);
+    expect(wholeJobFraction(huge, undefined)).toBe(0.5);
+    expect(summary([a(), huge]).remaining).toEqual(approx(150 * MB));
   });
 });
