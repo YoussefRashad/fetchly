@@ -5,6 +5,7 @@ import { ICON_NAMES, ICONS, MIRRORED_ICONS, type IconName, type IconShape } from
 
 // ---------------------------------------------------------------------------------------------------------------
 // Plan 5.4: the 22 names and their geometry, written out literally. A changed icon is a visible change in this file.
+// C3 plan 4.5 (DV-5) appends a 23rd name, errorCircle, so the list below holds 23.
 
 type Shape = { tag: 'path'; d: string } | { tag: 'circle'; cx: number; cy: number; r: number } | { tag: 'rect'; x: number; y: number; width: number; height: number; rx: number };
 
@@ -38,6 +39,8 @@ const GEOMETRY: Record<IconName, readonly Shape[]> = {
   palette: [circle(12, 12, 9), circle(8.25, 10.5, 1.05), circle(12, 7.5, 1.05), circle(15.75, 10.5, 1.05)],
   globe: [path('M3 12h18'), circle(12, 12, 9)],
   wrench: [path('M15 3.75a4.5 4.5 0 0 0-4.2 6L3.75 16.8l3.45 3.45 7.05-7.05a4.5 4.5 0 0 0 6-4.2l-2.7 1.8-2.55-2.55z')],
+  // C3 plan 4.5: circle 12,12 r 9 plus path M9 9l6 6M15 9l-6 6. Appended last.
+  errorCircle: [circle(12, 12, 9), path('M9 9l6 6M15 9l-6 6')],
 };
 
 const NAMES = Object.keys(GEOMETRY).sort() as IconName[];
@@ -53,10 +56,10 @@ function tokens(d: string): Array<string | number> {
 const normal = (shape: Shape | IconShape): unknown => (shape.tag === 'path' ? { tag: 'path', tokens: tokens(shape.d) } : { ...shape });
 
 describe('ICON_NAMES and ICONS: the data', () => {
-  it('lists the 22 names of the plan, each once', () => {
-    expect(NAMES).toHaveLength(22);
-    expect(ICON_NAMES).toHaveLength(22);
-    expect(new Set(ICON_NAMES).size).toBe(22);
+  it('lists the 23 names of the plan (C1\'s 22 and errorCircle of C3), each once', () => {
+    expect(NAMES).toHaveLength(23);
+    expect(ICON_NAMES).toHaveLength(23);
+    expect(new Set(ICON_NAMES).size).toBe(23);
     expect([...ICON_NAMES].sort()).toEqual(NAMES);
   });
 
@@ -277,19 +280,20 @@ describe('every glyph site now draws its Icon (beyond 7.4: the replacement table
   const names = (button: string): string[] =>
     (button.match(/<Icon\b[^/]*\/>/g) ?? []).flatMap((element) => [...element.matchAll(/['"]([A-Za-z]+)['"]/g)].map((m) => m[1] as string));
 
-  it('App.tsx: the close-message button is an icon button that draws close', () => {
-    const button = buttonWith('App.tsx', 'aria-label={S.close}');
+  // C3 moves both sites (plan 3 and 4.5): the banners, with the close-message button, leave App.tsx for components/Banners.tsx.
+  it('Banners.tsx: the close-message button is an icon button that draws close', () => {
+    const button = buttonWith('components/Banners.tsx', 'aria-label={S.close}');
     expect(button).toMatch(/<Icon\b/);
     expect(names(button)).toEqual(['close']);
     expect(button).toContain('icon-btn');
-    expect(stripComments(read('App.tsx'))).toMatch(/from\s+['"]\.\/components\/Icon['"]/);
+    expect(stripComments(read('components/Banners.tsx'))).toMatch(/from\s+['"]\.\/Icon['"]/);
   });
 
-  it('UrlBar.tsx: the settings button is an icon button that draws gear', () => {
-    const button = buttonWith('components/UrlBar.tsx', 'aria-label={S.settings}');
+  // C3 moves the Settings button from UrlBar.tsx to the rail (plan 3 and 4.2). It is a rail item, not an icon-btn.
+  it('Rail.tsx: the settings button draws gear', () => {
+    const button = buttonWith('components/Rail.tsx', 'aria-label={S.settings}');
     expect(button).toMatch(/<Icon\b/);
     expect(names(button)).toEqual(['gear']);
-    expect(button).toContain('icon-btn');
   });
 
   it('JobRow.tsx: ICONS maps each verb to its icon name', () => {

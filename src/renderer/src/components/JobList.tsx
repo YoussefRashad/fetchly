@@ -1,8 +1,10 @@
+import { useContext } from 'react';
 import type { Snapshot } from '../../../shared/types';
 import { matchesFilter, type Filter } from '../format';
 import { S } from '../strings';
 import { GroupRow } from './GroupRow';
 import { JobRow } from './JobRow';
+import { ShowAllContext } from './showAllContext';
 
 interface Props {
   snapshot: Snapshot;
@@ -11,10 +13,16 @@ interface Props {
 }
 
 export function JobList({ snapshot, filter, onError }: Props) {
+  const showAll = useContext(ShowAllContext);
   const { jobs, groups } = snapshot;
   if (jobs.length === 0) {
     return (
       <div className="empty">
+        {/* Two static ghost lanes; nothing moves. */}
+        <div className="ghost" aria-hidden="true">
+          <i />
+          <i />
+        </div>
         <h2>{S.emptyTitle}</h2>
         <p>{S.emptyHint}</p>
       </div>
@@ -38,7 +46,18 @@ export function JobList({ snapshot, filter, onError }: Props) {
     rows.push(<GroupRow key={group.id} group={group} members={members} visible={visible} onError={onError} />);
   }
 
-  if (rows.length === 0) return <div className="empty">{S.emptyFilter}</div>;
+  if (rows.length === 0) {
+    return (
+      <div className="empty empty-filter">
+        <p>{S.emptyFilter}</p>
+        {showAll !== null && (
+          <button type="button" onClick={showAll}>
+            {S.showAll}
+          </button>
+        )}
+      </div>
+    );
+  }
   const c = S.columns;
   return (
     <>

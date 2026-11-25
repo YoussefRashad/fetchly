@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { isLanguageSetting, isThemeSetting } from '../../../shared/i18n';
 import type { BinStatus, PairingsView, ServerStatus, Settings } from '../../../shared/types';
+import type { SettingsSection } from '../model/settingsSection';
 import { S } from '../strings';
 import { decodeQuality, encodeQuality, parseLangs, qualityOptions } from './quality';
 
@@ -8,6 +9,8 @@ interface Props {
   settings: Settings;
   onSaved(s: Settings): void;
   onClose(): void;
+  /** On mount only: the section whose heading is scrolled to the top and focused. null or absent: none. */
+  initialSection?: SettingsSection | null;
 }
 
 const EMPTY_VIEW: PairingsView = { pairings: [], codeOpen: false, unsaved: false };
@@ -97,7 +100,9 @@ function BrowserPanel({ draftPort }: { draftPort: number }) {
 
   return (
     <>
-      <h3>{S.browserTitle}</h3>
+      <h3 data-section="browser" tabIndex={-1}>
+        {S.browserTitle}
+      </h3>
       <p className="note">{line}</p>
       {code ? (
         <div className="row">
@@ -150,16 +155,27 @@ function BrowserPanel({ draftPort }: { draftPort: number }) {
   );
 }
 
-export function SettingsDialog({ settings, onSaved, onClose }: Props) {
+export function SettingsDialog({ settings, onSaved, onClose, initialSection }: Props) {
   const [draft, setDraft] = useState(settings);
   const [langs, setLangs] = useState(settings.subtitleLangs.join(', '));
   const [bins, setBins] = useState<BinStatus[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [updating, setUpdating] = useState(false);
   const [updateNote, setUpdateNote] = useState<string | null>(null);
+  const dialog = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     void window.fetchly.binaries().then(setBins);
+  }, []);
+
+  // On mount only: a later change of initialSection while the dialog is open does nothing. A section with no heading
+  // (downloads, until it has one) does nothing either. The scroll is instant, so nothing moves under reduced motion.
+  useEffect(() => {
+    if (initialSection === null || initialSection === undefined) return;
+    const heading = dialog.current?.querySelector<HTMLElement>(`[data-section="${initialSection}"]`);
+    if (!heading) return;
+    heading.scrollIntoView({ block: 'start' });
+    heading.focus({ preventScroll: true });
   }, []);
 
   const set = <K extends keyof Settings>(key: K, value: Settings[K]) => setDraft((d) => ({ ...d, [key]: value }));
@@ -188,10 +204,12 @@ export function SettingsDialog({ settings, onSaved, onClose }: Props) {
 
   return (
     <div className="backdrop" role="dialog" aria-modal="true" aria-label={S.settingsTitle}>
-      <div className="dialog">
+      <div className="dialog" ref={dialog}>
         <h2>{S.settingsTitle}</h2>
 
-        <h3>{S.appearance}</h3>
+        <h3 data-section="appearance" tabIndex={-1}>
+          {S.appearance}
+        </h3>
         <div className="row">
           <label>
             {S.language}
@@ -292,7 +310,9 @@ export function SettingsDialog({ settings, onSaved, onClose }: Props) {
 
         <BrowserPanel draftPort={draft.serverPort} />
 
-        <h3>{S.tools}</h3>
+        <h3 data-section="tools" tabIndex={-1}>
+          {S.tools}
+        </h3>
         <ul className="tools">
           {bins.map((b) => (
             <li key={b.name}>

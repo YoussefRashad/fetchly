@@ -160,10 +160,111 @@ input[type='checkbox'] {
   padding: 2px 6px;
 }
 
+/* Read by a screen reader, not seen. */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* Frame: the rail on the start side, the rest beside it. Grid columns follow the page direction. */
 .app {
+  display: grid;
+  grid-template-columns: 148px minmax(0, 1fr);
+  height: 100%;
+}
+
+.frame {
   display: flex;
   flex-direction: column;
-  height: 100%;
+  min-width: 0;
+  min-height: 0;
+}
+
+.rail {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 4px;
+  min-height: 0;
+  overflow-y: auto;
+  background: var(--chrome);
+  border-inline-end: 1px solid var(--line);
+}
+
+.rail-brand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 8px;
+  font-weight: 600;
+}
+
+.rail-filters {
+  display: grid;
+  gap: 2px;
+  align-content: start;
+  flex: 1;
+}
+
+/* Borderless: --field may not be a boundary on --chrome (C1 plan 5.3). */
+.rail-item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-height: 34px;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  text-align: start;
+}
+
+.rail-item:hover:not(:disabled) {
+  background: var(--hover);
+}
+
+.rail-item[aria-pressed='true'] {
+  background: var(--surface);
+  font-weight: 600;
+}
+
+/* The pressed marker on the rail's outer edge. Not a transparent border, which forced colours would show on every entry. */
+.rail-item[aria-pressed='true']::before {
+  content: '';
+  position: absolute;
+  inset-block: 6px;
+  inset-inline-start: 0;
+  width: 3px;
+  border-radius: 2px;
+  background: var(--accent);
+}
+
+/* The rail scrolls, so the ring is drawn inside the button. */
+.rail-item:focus-visible {
+  outline-offset: -2px;
+}
+
+.rail-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The count badge shows at every value, 0 included. */
+.rail-count {
+  color: var(--muted);
+  font-size: 12px;
 }
 
 .urlbar {
@@ -181,6 +282,50 @@ input[type='checkbox'] {
   flex: 1;
 }
 
+.urlbar kbd {
+  align-self: center;
+  padding: 0 6px;
+  font: inherit;
+  font-size: 12px;
+  color: var(--muted);
+  border: 1px solid var(--line);
+  border-radius: 5px;
+}
+
+/* The summary strip: four figures under the link field. */
+.strip {
+  padding: 8px 14px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--line);
+}
+
+.strip dl {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 24px;
+  margin: 0;
+}
+
+.strip-fig {
+  min-width: 0;
+}
+
+.strip dt {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+:lang(ar) .strip dt {
+  font-size: 13px;
+}
+
+.strip dd {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
 .error {
   color: var(--bad);
   margin: 8px 0 0;
@@ -191,54 +336,48 @@ small {
   color: var(--muted);
 }
 
-.filters {
-  display: flex;
-  gap: 4px;
-  align-items: center;
-  padding: 8px 14px;
-  border-bottom: 1px solid var(--line);
+/* Past 40% of the window height the banners scroll, so the list stays visible. */
+.banners {
+  display: grid;
+  gap: 6px;
+  padding: 8px 14px 0;
+  max-height: 40vh;
+  overflow-y: auto;
 }
 
-.filters button {
-  border-color: transparent;
-  background: transparent;
-}
-
-.filters button.active {
-  background: var(--surface);
-  border-color: var(--field);
-  font-weight: 600;
-}
-
-.filters .speed {
-  margin-inline-start: auto;
-  color: var(--muted);
-  font-variant-numeric: tabular-nums;
-}
-
+/* Tone is carried by the icon's shape, the edge colour and the text. The transient message keeps the --bad edge. */
 .banner {
   display: flex;
-  justify-content: space-between;
-  gap: 12px;
   align-items: center;
-  margin: 8px 14px 0;
+  gap: 10px;
+  margin: 0;
   padding: 8px 10px;
   background: var(--surface);
-  border: 1px solid var(--bad);
-  border-radius: 6px;
+  border: 1px solid var(--line);
+  border-inline-start: 3px solid var(--bad);
+  border-radius: 8px;
 }
 
-/* Persistent banners (engine, save, cut-off): no close button; they go when their cause does. */
-.banner.persistent {
-  border-inline-start-width: 4px;
+.banner.tone-warn {
+  border-inline-start-color: var(--warn);
 }
 
-.banner.persistent button {
+.banner-icon {
+  color: var(--bad);
+}
+
+.tone-warn .banner-icon {
+  color: var(--warn);
+}
+
+.banner > span {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.banner button {
   flex: none;
-}
-
-.banner-cutOff {
-  border-color: var(--warn);
 }
 
 main {
@@ -248,9 +387,42 @@ main {
 }
 
 .empty {
+  display: grid;
+  justify-items: center;
+  gap: 10px;
+  padding: 60px 20px;
   text-align: center;
   color: var(--muted);
-  padding: 60px 20px;
+}
+
+.empty h2 {
+  margin: 0;
+  color: var(--ink);
+  font-size: 20px;
+}
+
+.empty p {
+  margin: 0;
+  max-width: 42ch;
+}
+
+/* The empty list's two static ghost lanes. */
+.ghost {
+  display: grid;
+  gap: 6px;
+  width: min(360px, 100%);
+  margin-bottom: 10px;
+}
+
+.ghost i {
+  display: block;
+  height: 10px;
+  border-radius: 3px;
+  border: 1px dashed var(--field);
+}
+
+.ghost i:nth-child(2) {
+  width: 70%;
 }
 
 ul {
@@ -270,13 +442,15 @@ ul {
 /*
  * One set of columns for the headings, the rows and the playlist heads:
  * name, quality, size, status, speed, time left, added, actions.
- * The name and the status share the free width (2:1); the name keeps at least 120px.
+ * The name and the status share the free width (2:1). A lone row's name keeps at least 120px;
+ * a playlist member's 98px (its 22px indent makes up the rest) and a playlist head's 76px
+ * (its arrow makes up the rest), so all three fit the same width.
  */
 .jobs-head,
 .job-main,
 .group-head {
   display: grid;
-  grid-template-columns: minmax(120px, 2fr) 56px 136px minmax(80px, 1fr) 76px 80px 100px auto;
+  grid-template-columns: minmax(var(--name-min, 120px), 2fr) 56px 136px minmax(80px, 1fr) 76px 80px 100px auto;
   gap: 10px;
   align-items: center;
   padding: 8px 10px;
@@ -284,8 +458,13 @@ ul {
 
 /* A playlist head has its arrow first; the arrow takes its width from the name. */
 .group-head {
-  grid-template-columns: auto minmax(100px, 2fr) 56px 136px minmax(80px, 1fr) 76px 80px 100px auto;
+  grid-template-columns: auto minmax(76px, 2fr) 56px 136px minmax(80px, 1fr) 76px 80px 100px auto;
   font-weight: 600;
+}
+
+/* A layout variable, not a palette name: inherited by the member's .job-main. */
+.group ul .job {
+  --name-min: 98px;
 }
 
 /* The headings: quiet, and inside the same 1px border the rows have, so they line up. */
@@ -335,15 +514,18 @@ ul {
   text-align: end;
 }
 
-/* A narrow window drops the date added first, then the time left; the name keeps its room. */
-@media (max-width: 1000px) {
+/*
+ * A narrow window drops the date added first, then the time left, then the speed; the name keeps its room.
+ * Viewport widths, beside the rail (148px, or 56px below 900px). Interim until the rows are rebuilt (C4).
+ */
+@media (max-width: 1095px) {
   .jobs-head,
   .job-main {
-    grid-template-columns: minmax(120px, 2fr) 56px 136px minmax(80px, 1fr) 76px 80px auto;
+    grid-template-columns: minmax(var(--name-min, 120px), 2fr) 56px 136px minmax(80px, 1fr) 76px 80px auto;
   }
 
   .group-head {
-    grid-template-columns: auto minmax(100px, 2fr) 56px 136px minmax(80px, 1fr) 76px 80px auto;
+    grid-template-columns: auto minmax(76px, 2fr) 56px 136px minmax(80px, 1fr) 76px 80px auto;
   }
 
   .job-added {
@@ -351,18 +533,38 @@ ul {
   }
 }
 
-@media (max-width: 880px) {
+@media (max-width: 985px) {
   .jobs-head,
   .job-main {
-    grid-template-columns: minmax(120px, 2fr) 56px 136px minmax(80px, 1fr) 76px auto;
+    grid-template-columns: minmax(var(--name-min, 120px), 2fr) 56px 136px minmax(80px, 1fr) 76px auto;
   }
 
   .group-head {
-    grid-template-columns: auto minmax(100px, 2fr) 56px 136px minmax(80px, 1fr) 76px auto;
+    grid-template-columns: auto minmax(76px, 2fr) 56px 136px minmax(80px, 1fr) 76px auto;
   }
 
   .job-eta {
     display: none;
+  }
+}
+
+/* The summary strip still shows the total speed. */
+@media (max-width: 800px) {
+  .jobs-head,
+  .job-main {
+    grid-template-columns: minmax(var(--name-min, 120px), 2fr) 56px 136px minmax(80px, 1fr) auto;
+  }
+
+  .group-head {
+    grid-template-columns: auto minmax(76px, 2fr) 56px 136px minmax(80px, 1fr) auto;
+  }
+
+  .job-speed {
+    display: none;
+  }
+
+  main {
+    padding-inline: 8px;
   }
 }
 
@@ -601,6 +803,66 @@ ul {
 .install .pct {
   color: var(--muted);
   font-variant-numeric: tabular-nums;
+}
+
+/* D4: nothing animates while the document is hidden. App sets the attribute from visibilitychange. */
+html[data-hidden] *,
+html[data-hidden] *::before,
+html[data-hidden] *::after {
+  animation-play-state: paused !important;
+}
+
+/* The icon rail, below a 900px viewport. Media query only; the DOM does not change. */
+@media (width < 900px) {
+  .app {
+    grid-template-columns: 56px minmax(0, 1fr);
+  }
+
+  .rail-brand {
+    justify-content: center;
+    padding: 0;
+  }
+
+  .rail-name,
+  .rail-label {
+    display: none;
+  }
+
+  .rail-item {
+    flex-direction: column;
+    justify-content: center;
+    gap: 2px;
+    min-height: 48px;
+    padding: 6px 0;
+  }
+
+  .rail-count {
+    min-width: 16px;
+    padding: 0 4px;
+    border-radius: 8px;
+    background: var(--surface);
+    color: var(--ink);
+    border: 1px solid var(--line);
+    font-size: 11px;
+    line-height: 16px;
+    text-align: center;
+  }
+
+  .urlbar kbd {
+    display: none;
+  }
+}
+
+/* Not verified (architecture section 3). System colours are the only literals allowed here (DV-1). */
+@media (forced-colors: active) {
+  .rail-item[aria-pressed='true'] {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+
+  .rail-item[aria-pressed='true']:focus-visible {
+    outline-width: 4px;
+  }
 }
 
 /* The only reduced-motion block (D4): every element's static style is already its readable final state. */

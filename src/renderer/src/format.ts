@@ -1,4 +1,5 @@
 import type { Job, JobVerb } from '../../shared/types';
+import type { Summary } from './model/summary';
 import { S, type Strings } from './strings';
 
 const UNITS = ['B', 'KB', 'MB', 'GB'] as const;
@@ -201,10 +202,17 @@ export function matchesFilter(job: Job, f: Filter): boolean {
   }
 }
 
-/** The number of jobs each filter shows, by matchesFilter; a playlist member counts once. */
+/** The number of jobs each filter shows, by matchesFilter, counted in one traversal of the jobs; a playlist member counts once. */
 export function filterCounts(jobs: Job[]): Record<Filter, number> {
-  const count = (f: Filter): number => jobs.filter((job) => matchesFilter(job, f)).length;
-  return { all: count('all'), downloading: count('downloading'), paused: count('paused'), done: count('done'), failed: count('failed') };
+  const counts: Record<Filter, number> = { all: 0, downloading: 0, paused: 0, done: 0, failed: 0 };
+  for (const job of jobs) {
+    counts.all += 1;
+    if (matchesFilter(job, 'downloading')) counts.downloading += 1;
+    if (matchesFilter(job, 'paused')) counts.paused += 1;
+    if (matchesFilter(job, 'done')) counts.done += 1;
+    if (matchesFilter(job, 'failed')) counts.failed += 1;
+  }
+  return counts;
 }
 
 /** The actions offered for a job, in the order the buttons are shown. */
@@ -270,6 +278,41 @@ export function groupView(members: Job[]): GroupView {
     if (state !== 'done' && state !== 'skipped' && state !== 'failed') unfinished = true;
   }
   return { done, total, skipped, percent, speed, canPause, canResume, unfinished };
+}
+
+export interface StripFigure {
+  /** The figure without its marker; null when it is not known. */
+  value: string | null;
+  /** True when the figure is an estimate. Always false when value is null. */
+  approx: boolean;
+  /** What the strip shows: "~" before an estimate, "—" when not known. */
+  text: string;
+}
+
+export interface StripFigures {
+  speed: StripFigure;
+  active: StripFigure;
+  remaining: StripFigure;
+  eta: StripFigure;
+}
+
+function stripFigure(value: string | null, approx: boolean): StripFigure {
+  const estimate = value !== null && approx;
+  return { value, approx: estimate, text: (estimate ? '~' : '') + (value ?? '—') };
+}
+
+/**
+ * The four figures of the summary strip. The speed is never an estimate; at 0 it reads "0 B/s" while something is
+ * active (a stall shows) and is not known otherwise. The figures are the same in every language.
+ */
+export function stripFigures(s: Summary): StripFigures {
+  const speed = s.speed > 0 ? formatSpeed(s.speed) : s.active > 0 ? '0 B/s' : null;
+  return {
+    speed: stripFigure(speed, false),
+    active: stripFigure(String(s.active), false),
+    remaining: s.remaining === null ? stripFigure(null, false) : stripFigure(formatBytes(s.remaining.bytes), s.remaining.approx),
+    eta: s.eta === null ? stripFigure(null, false) : stripFigure(formatEta(s.eta.seconds), s.eta.approx),
+  };
 }
 
 /** The quality column; empty for a file, whose size has its own column. */

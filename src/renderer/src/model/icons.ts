@@ -26,6 +26,7 @@ export const ICON_NAMES = [
   'palette',
   'globe',
   'wrench',
+  'errorCircle',
 ] as const;
 
 export type IconName = (typeof ICON_NAMES)[number];
@@ -65,6 +66,7 @@ export const ICONS: Readonly<Record<IconName, readonly IconShape[]>> = {
   palette: [circle(12, 12, 9), circle(8.25, 10.5, 1.05), circle(12, 7.5, 1.05), circle(15.75, 10.5, 1.05)],
   globe: [path('M3 12h18'), circle(12, 12, 9)],
   wrench: [path('M15 3.75a4.5 4.5 0 0 0-4.2 6L3.75 16.8l3.45 3.45 7.05-7.05a4.5 4.5 0 0 0 6-4.2l-2.7 1.8-2.55-2.55z')],
+  errorCircle: [circle(12, 12, 9), path('M9 9l6 6M15 9l-6 6')],
 };
 
 /** Icons that point along the reading direction (D2): they flip under RTL, through the `icon-mirror` class. */

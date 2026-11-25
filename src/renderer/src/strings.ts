@@ -169,6 +169,30 @@ export const EN = {
   retry: 'Retry',
   theyAreGone: 'They are gone',
   confirmStraysGone: 'Are yt-dlp, ffmpeg and aria2c no longer listed in Task Manager? The cut-off downloads can then be resumed.',
+
+  /** The rail: its landmark name, the filters' group name, and each filter's count as its description. */
+  railLabel: 'Filters and settings',
+  filterGroup: 'Filter downloads',
+  railCount: (n: number) => `Downloads: ${n}`,
+  /** The summary strip: its name, the four labels and their hints. */
+  summaryTitle: 'Summary',
+  summary: {
+    speed: 'Speed',
+    active: 'Running',
+    remaining: 'Remaining',
+    eta: 'Running downloads finish in',
+  },
+  summaryHints: {
+    speed: 'Total speed of the downloads running now.',
+    active: 'Downloads that are starting, downloading or finishing. Queued ones are not counted.',
+    remaining: 'Left to download in running and queued downloads whose size is known. ~ means the figure is approximate.',
+    eta: 'Time until the downloads running now finish; queued ones are not included. ~ means the figure is approximate.',
+  },
+  /** Read by a screen reader in place of "~" and of "—". */
+  about: 'about',
+  notKnown: 'not known',
+  openSettings: 'Open settings',
+  showAll: 'Show all',
 };
 
 export type Strings = typeof EN;

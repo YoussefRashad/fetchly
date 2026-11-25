@@ -77,6 +77,84 @@ describe('filterCounts (5.4)', () => {
     const counts = filterCounts([one, one]);
     for (const f of FILTERS) expect(counts[f]).toBe(matchesFilter(one, f) ? 2 : 0);
   });
+
+  // C3 amendment 1, A2: one traversal. Section 11 of the C3 plan promises two passes over the jobs per render
+  // (filterCounts, summary); the landed filterCounts made five (one `jobs.filter` per filter).
+  describe('(C3 A2) one traversal of the jobs', () => {
+    /** `jobs` behind a Proxy that counts reads of numeric indexes, in total and per index. `length`, symbols and methods are not counted, so the count does not depend on how the loop is written. */
+    function indexReads(jobs: Job[]): { list: Job[]; total: () => number; perIndex: Map<number, number> } {
+      const perIndex = new Map<number, number>();
+      const list = new Proxy(jobs, {
+        get(target, prop, receiver) {
+          if (typeof prop === 'string' && /^(?:0|[1-9]\d*)$/.test(prop)) perIndex.set(Number(prop), (perIndex.get(Number(prop)) ?? 0) + 1);
+          return Reflect.get(target, prop, receiver);
+        },
+      });
+      return { list, total: () => [...perIndex.values()].reduce((sum, n) => sum + n, 0), perIndex };
+    }
+
+    /** `size` jobs that cycle through the eight states; every fifth one is a playlist member. */
+    const many = (size: number): Job[] => Array.from({ length: size }, (_v, i) => (i % 5 === 0 ? member(STATES[i % STATES.length] as JobState, i) : job(STATES[i % STATES.length] as JobState)));
+
+    /** Every job state, state number i repeated i + 1 times, so no two filters share a count by accident, and a playlist member in a state of its own. */
+    const everyState = (): Job[] => [...STATES.flatMap((state, i) => Array.from({ length: i + 1 }, () => job(state))), member('done', 1), member('failed', 2)];
+
+    const perFilter = (jobs: Job[]): Record<Filter, number> => ({
+      all: jobs.filter((j) => matchesFilter(j, 'all')).length,
+      downloading: jobs.filter((j) => matchesFilter(j, 'downloading')).length,
+      paused: jobs.filter((j) => matchesFilter(j, 'paused')).length,
+      done: jobs.filter((j) => matchesFilter(j, 'done')).length,
+      failed: jobs.filter((j) => matchesFilter(j, 'failed')).length,
+    });
+
+    it.each([1000, 8, 1])('(C3 A2) reads each of %i jobs exactly once: that many indexed reads, one per index', (size) => {
+      const reads = indexReads(many(size));
+      filterCounts(reads.list);
+      expect(reads.total()).toBe(size);
+      expect([...reads.perIndex.keys()].sort((a, b) => a - b)).toEqual(Array.from({ length: size }, (_v, i) => i));
+      for (const [index, n] of reads.perIndex) expect(n, `reads of index ${index}`).toBe(1);
+    });
+
+    it('(C3 A2) reads no element of no jobs: 0 indexed reads', () => {
+      const reads = indexReads([]);
+      filterCounts(reads.list);
+      expect(reads.total()).toBe(0);
+    });
+
+    it('(C3 A2) the counter counts: five passes over 1000 jobs, one `jobs.filter` per filter, would read 5000 times', () => {
+      // Guards the instrument, not filterCounts: a Proxy that counted nothing would pass the cases above on any code.
+      const reads = indexReads(many(1000));
+      for (const f of FILTERS) reads.list.filter((j) => matchesFilter(j, f));
+      expect(reads.total()).toBe(5 * 1000);
+    });
+
+    it('(C3 A2) equals the per-filter jobs.filter(matchesFilter) counts on a fixture with every job state and a playlist member', () => {
+      const jobs = everyState();
+      expect(new Set(jobs.map((j) => j.state))).toEqual(new Set(STATES));
+      expect(jobs.some((j) => j.groupId !== null)).toBe(true);
+      expect(filterCounts(jobs)).toEqual(perFilter(jobs));
+      // The five numbers differ, so a filter that counted another's jobs would show.
+      expect(new Set(Object.values(perFilter(jobs))).size).toBe(FILTERS.length);
+    });
+
+    it('(C3 A2) all is the number of jobs, also for a job whose state no other filter accepts', () => {
+      // matchesFilter('all') is true for every job. The eight states split between the other four filters with none left over,
+      // so only a state the type does not know shows a loop that counts `all` through the other four.
+      const unknownState: string = 'archived';
+      const jobs = [...everyState(), job(unknownState as JobState)];
+      const counts = filterCounts(jobs);
+      expect(counts).toEqual(perFilter(jobs));
+      expect(counts.all).toBe(jobs.length);
+      expect(counts.all).toBeGreaterThan(counts.downloading + counts.paused + counts.done + counts.failed);
+    });
+
+    it('(C3 A2) gives the same counts when it reads through the counting array', () => {
+      const jobs = everyState();
+      expect(filterCounts(indexReads(jobs).list)).toEqual(perFilter(jobs));
+      const bulk = many(1000);
+      expect(filterCounts(indexReads(bulk).list)).toEqual(perFilter(bulk));
+    });
+  });
 });
 
 describe('groupView (5.5)', () => {
