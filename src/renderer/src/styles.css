@@ -383,7 +383,12 @@ small {
 main {
   flex: 1;
   overflow-y: auto;
-  padding: 8px 14px 14px;
+  padding: 0 14px 14px;
+}
+
+/* The 8px above the list scrolls with the content, so a stuck playlist head is flush with the top of main. */
+main > :first-child {
+  margin-block-start: 8px;
 }
 
 .empty {
@@ -436,35 +441,99 @@ ul {
   border: 1px solid var(--line);
   border-radius: 8px;
   margin-bottom: 6px;
-  overflow: hidden;
 }
 
 /*
- * One set of columns for the headings, the rows and the playlist heads:
- * name, quality, size, status, speed, time left, added, actions.
- * The name and the status share the free width (2:1). A lone row's name keeps at least 120px;
- * a playlist member's 98px (its 22px indent makes up the rest) and a playlist head's 76px
- * (its arrow makes up the rest), so all three fit the same width.
+ * One grid for the headings, the rows and the playlist heads. Line one: kind, name, quality, size, speed, time left,
+ * added, actions. Line two: the status. Only the name is flexible. A lone row's and a head's name keep at least
+ * 120px; a member's 98px, because its 22px indent makes up the rest. --name-min is a layout variable, not a palette name.
  */
-.jobs-head,
-.job-main,
-.group-head {
+.jobs-head, .job-main, .group-head {
   display: grid;
-  grid-template-columns: minmax(var(--name-min, 120px), 2fr) 56px 136px minmax(80px, 1fr) 76px 80px 100px auto;
-  gap: 10px;
+  grid-template-columns: 24px minmax(var(--name-min, 120px), 1fr) 56px 136px 76px 80px 100px auto;
+  grid-template-areas:
+    'kind name quality size speed eta added actions'
+    '.    status status status status status status .';
+  column-gap: 10px;
+  row-gap: 2px;
   align-items: center;
   padding: 8px 10px;
 }
 
-/* A playlist head has its arrow first; the arrow takes its width from the name. */
-.group-head {
-  grid-template-columns: auto minmax(76px, 2fr) 56px 136px minmax(80px, 1fr) 76px 80px 100px auto;
-  font-weight: 600;
+.jobs-head {
+  row-gap: 0;
 }
 
-/* A layout variable, not a palette name: inherited by the member's .job-main. */
-.group ul .job {
-  --name-min: 98px;
+.job-kind,
+.twisty {
+  grid-area: kind;
+  justify-self: center;
+}
+
+.job-name {
+  grid-area: name;
+}
+
+.job-quality {
+  grid-area: quality;
+}
+
+.job-size {
+  grid-area: size;
+}
+
+.job-speed {
+  grid-area: speed;
+}
+
+.job-eta {
+  grid-area: eta;
+}
+
+.job-added {
+  grid-area: added;
+}
+
+.job-actions {
+  grid-area: actions;
+}
+
+/* Colour, ellipsis and nowrap come from the .job-quality, .job-status rule below. */
+.job-status {
+  grid-area: status;
+  min-width: 0;
+  font-size: 13px;
+  line-height: 20px;
+}
+
+:lang(ar) .job-status {
+  font-size: 14px;
+  line-height: 24px;
+}
+
+.job-kind {
+  color: var(--muted);
+}
+
+.state-done .job-kind {
+  color: var(--ok);
+}
+
+.twisty {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+/* Every action button is 28px tall in both languages, so line one is 28px in every row. Without the line-height an
+   Arabic text button (15px at 1.65) is about 30.75px and a done row grows. */
+.job-actions button {
+  line-height: 20px;
+  min-height: 28px;
 }
 
 /* The headings: quiet, and inside the same 1px border the rows have, so they line up. */
@@ -515,17 +584,15 @@ ul {
 }
 
 /*
- * A narrow window drops the date added first, then the time left, then the speed; the name keeps its room.
- * Viewport widths, beside the rail (148px, or 56px below 900px). Interim until the rows are rebuilt (C4).
+ * Architecture section 10: a narrow window drops the date added first, then the time left; the name keeps its room.
+ * Viewport widths, beside the rail (148px, or 56px below 900px). Each threshold is the row's need plus the frame plus 9px.
  */
-@media (max-width: 1095px) {
-  .jobs-head,
-  .job-main {
-    grid-template-columns: minmax(var(--name-min, 120px), 2fr) 56px 136px minmax(80px, 1fr) 76px 80px auto;
-  }
-
-  .group-head {
-    grid-template-columns: auto minmax(76px, 2fr) 56px 136px minmax(80px, 1fr) 76px 80px auto;
+@media (max-width: 1039px) {
+  .jobs-head, .job-main, .group-head {
+    grid-template-columns: 24px minmax(var(--name-min, 120px), 1fr) 56px 136px 76px 80px auto;
+    grid-template-areas:
+      'kind name quality size speed eta actions'
+      '.    status status status status status .';
   }
 
   .job-added {
@@ -533,14 +600,12 @@ ul {
   }
 }
 
-@media (max-width: 985px) {
-  .jobs-head,
-  .job-main {
-    grid-template-columns: minmax(var(--name-min, 120px), 2fr) 56px 136px minmax(80px, 1fr) 76px auto;
-  }
-
-  .group-head {
-    grid-template-columns: auto minmax(76px, 2fr) 56px 136px minmax(80px, 1fr) 76px auto;
+@media (max-width: 929px) {
+  .jobs-head, .job-main, .group-head {
+    grid-template-columns: 24px minmax(var(--name-min, 120px), 1fr) 56px 136px 76px auto;
+    grid-template-areas:
+      'kind name quality size speed actions'
+      '.    status status status status .';
   }
 
   .job-eta {
@@ -548,35 +613,29 @@ ul {
   }
 }
 
-/* The summary strip still shows the total speed. */
-@media (max-width: 800px) {
-  .jobs-head,
-  .job-main {
-    grid-template-columns: minmax(var(--name-min, 120px), 2fr) 56px 136px minmax(80px, 1fr) auto;
+/* The owner's rule from a 706px to a 735px viewport (Q-C4-1 = V-M, DV-9): the speed moves to the end of line two, under
+   the actions, and its heading goes while its cell stays. Its line height is the status line's, so rows keep their height. */
+@media (max-width: 735px) {
+  .jobs-head, .job-main, .group-head {
+    grid-template-columns: 24px minmax(var(--name-min, 120px), 1fr) 56px 136px auto;
+    grid-template-areas:
+      'kind name quality size actions'
+      '.    status status status speed';
   }
 
-  .group-head {
-    grid-template-columns: auto minmax(76px, 2fr) 56px 136px minmax(80px, 1fr) auto;
-  }
-
-  .job-speed {
+  .jobs-head .job-speed {
     display: none;
   }
 
-  main {
-    padding-inline: 8px;
+  .job-speed {
+    line-height: 20px;
   }
 }
 
-.twisty {
-  border: none;
-  background: transparent;
-  padding: 0 4px;
-}
-
-.group ul .job {
-  border-top: 1px solid var(--line);
-  padding-inline-start: 22px;
+@media (max-width: 800px) {
+  main {
+    padding-inline: 8px;
+  }
 }
 
 .job-name {
@@ -645,28 +704,372 @@ ul {
   padding: 2px 6px;
 }
 
-.bar {
-  height: 3px;
+/* The list is its own stacking context (PC-2). The head's z-index 2 and the bracket's 1 are compared only inside the
+   list, so a fixed layer outside it (a dialog's backdrop) paints over rows and heads. --row-h and --head-h are layout
+   values: a row's content height and a playlist head's height, per language. */
+.jobs {
+  isolation: isolate;
+  --row-h: 108px;
+  --head-h: 76px;
+}
+
+:lang(ar) .jobs {
+  --row-h: 116px;
+  --head-h: 80px;
+}
+
+/* Rows. PC-1: only rows are contained, never the playlist li or its head. --row-h is the row's content height (without
+   its borders); PC-2: keep it at the real height, or the scrollbar length drifts. */
+.job {
+  position: relative;
+  overflow: hidden;
+  content-visibility: auto;
+  contain-intrinsic-size: auto var(--row-h);
+}
+
+/* Rows are clipped at their own box, so every focus ring is drawn inside it. */
+.job :focus-visible,
+.group-head :focus-visible {
+  outline-offset: -2px;
+}
+
+/* Lanes. The block has one height for every form, "none" included, and starts under the name. */
+.lanes {
+  display: grid;
+  align-content: center;
+  gap: 2px;
+  height: 34px;
+  margin-bottom: 8px;
+  padding-inline: 44px 10px;
+}
+
+:lang(ar) .lanes {
+  height: 38px;
+}
+
+.lane {
+  display: grid;
+  grid-template-columns: minmax(0, 104px) minmax(0, 1fr) 44px;
+  column-gap: 8px;
+  align-items: center;
+  height: 16px;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--muted);
+}
+
+:lang(ar) .lane {
+  height: 18px;
+  font-size: 13px;
+  line-height: 18px;
+}
+
+.lane-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lane-value {
+  text-align: end;
+}
+
+.lane-v {
+  --lane-c: var(--lane-v);
+}
+
+.lane-a {
+  --lane-c: var(--lane-a);
+}
+
+.lane-track {
+  position: relative;
+  height: 6px;
+  border-radius: 3px;
   background: var(--track);
+  overflow: hidden;
 }
 
-.bar .fill {
-  height: 100%;
-  background: var(--accent);
-  transition: width 0.25s linear;
+/* D2: fills grow from the start side. */
+.lane-fill {
+  position: absolute;
+  inset: 0;
+  border-radius: 3px;
+  background: var(--lane-c, var(--lane-v));
+  transform: scaleX(var(--f, 0));
+  transform-origin: 0 50%;
+  transition: transform 0.25s linear;
 }
 
-.bar .fill.unknown {
-  opacity: 0.35;
+[dir='rtl'] .lane-fill {
+  transform-origin: 100% 50%;
 }
 
-.state-paused .bar .fill,
-.state-queued .bar .fill {
+.tone-waiting .lane-fill {
   background: var(--muted);
 }
 
-.state-failed .bar .fill {
+/* D5: a hatch at full opacity, scaled with its fill. */
+.tone-paused .lane-fill {
+  background: repeating-linear-gradient(-45deg, var(--muted) 0 3px, transparent 3px 6px);
+}
+
+.tone-failed .lane-fill {
   background: var(--bad);
+}
+
+/* D5: an empty lane is a --field outline on a clear ground. */
+.fill-empty .lane-track {
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--field);
+}
+
+/* An unknown size: static dashes in the lane colour, square at the end side. */
+.fill-unknown .lane-track {
+  background: transparent;
+  border-start-end-radius: 0;
+  border-end-end-radius: 0;
+}
+
+.fill-unknown .lane-fill {
+  border-radius: 0;
+  background: repeating-linear-gradient(90deg, var(--lane-c) 0 6px, transparent 6px 12px);
+}
+
+/* Merge: two strands meet; the marker runs from start to end. Its resting place is mid-track. The marker's body is the
+   row's ground colour with an ink edge, so it reads on both lane colours. */
+.lane-merge .lane-track {
+  overflow: visible;
+}
+
+.lane-merge .lane-fill {
+  transform: none;
+  transition: none;
+}
+
+.lane-merge-v {
+  inset-inline: 0 50%;
+  background: var(--lane-v);
+  border-start-end-radius: 0;
+  border-end-end-radius: 0;
+}
+
+.lane-merge-a {
+  inset-inline: 50% 0;
+  background: var(--lane-a);
+  border-start-start-radius: 0;
+  border-end-start-radius: 0;
+}
+
+.lane-zip {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  transform: translateX(calc(50% - 5px));
+  animation: lane-zip 2.4s cubic-bezier(0.45, 0, 0.3, 1) infinite;
+}
+
+.lane-zip::before {
+  content: '';
+  position: absolute;
+  inset-block-start: -2px;
+  inset-inline-start: 0;
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+  background: var(--surface);
+  box-shadow: inset 0 0 0 2px var(--ink);
+  transform: rotate(45deg);
+}
+
+[dir='rtl'] .lane-zip {
+  transform: translateX(calc(-50% + 5px));
+  animation-name: lane-zip-rtl;
+}
+
+@keyframes lane-zip {
+  0% {
+    transform: translateX(0);
+    opacity: 1;
+  }
+
+  85% {
+    transform: translateX(calc(100% - 10px));
+    opacity: 1;
+  }
+
+  100% {
+    transform: translateX(calc(100% - 10px));
+    opacity: 0;
+  }
+}
+
+@keyframes lane-zip-rtl {
+  0% {
+    transform: translateX(0);
+    opacity: 1;
+  }
+
+  85% {
+    transform: translateX(calc(-100% + 10px));
+    opacity: 1;
+  }
+
+  100% {
+    transform: translateX(calc(-100% + 10px));
+    opacity: 0;
+  }
+}
+
+/* Segment map: cells in file order from the start side; one sheen for the whole map. */
+.segs {
+  position: relative;
+  display: flex;
+  gap: 2px;
+  height: 10px;
+  overflow: hidden;
+}
+
+.seg {
+  position: relative;
+  flex: 1 1 0;
+  min-width: 0;
+  border-radius: 2px;
+  background: var(--track);
+  overflow: hidden;
+}
+
+.seg > i {
+  position: absolute;
+  inset: 0;
+  background: var(--lane-v);
+  transform: scaleX(var(--f, 0));
+  transform-origin: 0 50%;
+  transition: transform 0.25s linear;
+}
+
+[dir='rtl'] .seg > i {
+  transform-origin: 100% 50%;
+}
+
+.tone-waiting .seg > i {
+  background: var(--muted);
+}
+
+.tone-paused .seg > i {
+  background: repeating-linear-gradient(-45deg, var(--muted) 0 3px, transparent 3px 6px);
+}
+
+.tone-failed .seg > i {
+  background: var(--bad);
+}
+
+.segs-sheen {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  transform: translateX(-100%);
+  background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--surface) 45%, transparent), transparent);
+  animation: lane-sheen 1.6s linear infinite;
+}
+
+[dir='rtl'] .segs-sheen {
+  transform: translateX(100%);
+  animation-name: lane-sheen-rtl;
+}
+
+@keyframes lane-sheen {
+  to {
+    transform: translateX(100%);
+  }
+}
+
+@keyframes lane-sheen-rtl {
+  to {
+    transform: translateX(-100%);
+  }
+}
+
+/* "Just done": a one-shot fade of an overlay (D4). Its resting style is invisible. */
+.job-flash {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0;
+  background: color-mix(in srgb, var(--tint) 60%, transparent);
+  box-shadow: inset 0 0 0 2px var(--ok);
+  animation: job-flash 1.8s ease-out;
+}
+
+@keyframes job-flash {
+  from {
+    opacity: 1;
+  }
+
+  to {
+    opacity: 0;
+  }
+}
+
+/* Playlist: sticky head, bracket on the start side. The li is not clipped, or the head could not stick. */
+.group-head {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--tint);
+  border-radius: 7px 7px 0 0;
+  font-weight: 600;
+}
+
+.group:not([data-open]) .group-head {
+  border-radius: 7px;
+}
+
+/* Today's playlist bar, drawn as one lane inside the head, so it stays in view while the head is stuck. */
+.group-lane {
+  grid-column: 1 / -1;
+  grid-row: 3;
+  position: relative;
+  height: 4px;
+  margin-top: 4px;
+  border-radius: 2px;
+  background: var(--track);
+  overflow: hidden;
+}
+
+.group-members {
+  position: relative;
+}
+
+.group-members::before {
+  content: '';
+  position: absolute;
+  z-index: 1;
+  pointer-events: none;
+  inset-block: 6px;
+  inset-inline-start: 8px;
+  width: 8px;
+  border: 2px solid var(--accent);
+  border-inline-end: 0;
+  border-start-start-radius: 3px;
+  border-end-start-radius: 3px;
+}
+
+.group-members .job {
+  --name-min: 98px;
+  padding-inline-start: 22px;
+  border-top: 1px solid var(--line);
+}
+
+.group-members .job:last-child {
+  border-end-start-radius: 7px;
+  border-end-end-radius: 7px;
+}
+
+/* PC-2: the browser does not scroll a focused button that the stuck head covers. With this margin, keyboard and
+   programmatic focus bring it 8px clear of the head. */
+.group-members button {
+  scroll-margin-block-start: calc(var(--head-h) + 8px);
 }
 
 .backdrop {

@@ -245,15 +245,14 @@ describe('styles.css (6.8)', () => {
     expect(read(SRC + 'styles.css').match(/prefers-reduced-motion/g) ?? []).toHaveLength(1);
   });
 
+  // C4 plan section 9 (the styles.css row): the interim row grid is replaced, so the expectations of
+  // minmax(var(--name-min, 120px), 2fr), minmax(76px, 2fr), (max-width: 1095px) and (max-width: 985px) are removed here;
+  // C4's own checks of the new grid are in rowSources.test.ts.
   it.each([
     '(width < 900px)',
     'grid-template-columns: 148px minmax(0, 1fr)',
     'grid-template-columns: 56px minmax(0, 1fr)',
-    'minmax(var(--name-min, 120px), 2fr)',
     '--name-min: 98px',
-    'minmax(76px, 2fr)',
-    '(max-width: 1095px)',
-    '(max-width: 985px)',
     '(max-width: 800px)',
     'html[data-hidden]',
   ])('contains %s', (needle) => {
@@ -418,82 +417,23 @@ describe('styles.css (C3 A1): the icon rail stacks the badge under the icon', ()
   });
 });
 
-describe('styles.css (beyond 6.8: 4.9): the interim row grid', () => {
-  const MIN = 'minmax(var(--name-min, 120px), 2fr)';
-  const HEAD_MIN = 'minmax(76px, 2fr)';
-  const BASE = { plain: `${MIN} 56px 136px minmax(80px, 1fr) 76px 80px 100px auto`, head: `auto ${HEAD_MIN} 56px 136px minmax(80px, 1fr) 76px 80px 100px auto` };
-  const QUERIES = [
-    {
-      query: '(max-width: 1095px)',
-      plain: `${MIN} 56px 136px minmax(80px, 1fr) 76px 80px auto`,
-      head: `auto ${HEAD_MIN} 56px 136px minmax(80px, 1fr) 76px 80px auto`,
-      hides: '.job-added { display: none; }',
-    },
-    {
-      query: '(max-width: 985px)',
-      plain: `${MIN} 56px 136px minmax(80px, 1fr) 76px auto`,
-      head: `auto ${HEAD_MIN} 56px 136px minmax(80px, 1fr) 76px auto`,
-      hides: '.job-eta { display: none; }',
-    },
-    {
-      query: '(max-width: 800px)',
-      plain: `${MIN} 56px 136px minmax(80px, 1fr) auto`,
-      head: `auto ${HEAD_MIN} 56px 136px minmax(80px, 1fr) auto`,
-      hides: '.job-speed { display: none; }',
-    },
-  ] as const;
-
-  it('has the full set of columns outside every media query, for the headings, the rows and the playlist heads', () => {
-    const outside = outsideMedia(css());
-    expect(outside).toContain(`grid-template-columns: ${BASE.plain}`);
-    expect(outside).toContain(`grid-template-columns: ${BASE.head}`);
-  });
-
-  it('applies the base columns to .jobs-head, .job-main and .group-head, and the arrow-first columns to .group-head', () => {
-    const found = rules(outsideMedia(css()));
-    expect(found.some((rule) => rule.selector === '.jobs-head, .job-main, .group-head' && rule.body.includes(`grid-template-columns: ${BASE.plain}`))).toBe(true);
-    expect(found.some((rule) => rule.selector === '.group-head' && rule.body.includes(`grid-template-columns: ${BASE.head}`))).toBe(true);
-  });
-
-  it('lists exactly the three max-width queries, widest first, so a narrower one overrides a wider one', () => {
-    expect([...css().matchAll(/@media\s*\(\s*max-width:\s*(\d+)px\s*\)/g)].map((m) => m[1])).toEqual(['1095', '985', '800']);
-  });
-
-  it.each(QUERIES)('$query holds its own two templates and hides its own column', ({ query, plain, head, hides }) => {
-    const found = mediaBlocks(css()).filter((block) => block.query === query);
-    expect(found).toHaveLength(1);
-    const body = found[0]?.body ?? '';
-    const inside = rules(body);
-    expect(inside.some((rule) => rule.selector === '.jobs-head, .job-main' && rule.body.includes(`grid-template-columns: ${plain}`))).toBe(true);
-    expect(inside.some((rule) => rule.selector === '.group-head' && rule.body.includes(`grid-template-columns: ${head}`))).toBe(true);
-    expect(body).toContain(hides);
-  });
-
-  it.each(QUERIES)('$query hides no other column', ({ query, hides }) => {
-    const body = mediaBlocks(css()).find((block) => block.query === query)?.body ?? '';
-    const hidden = [...body.matchAll(/(\.job-[a-z]+)\s*\{\s*display:\s*none;?\s*\}/g)].map((m) => m[1]);
-    expect(hidden).toEqual([hides.split(' ')[0]]);
-  });
-
-  it('drops the date added, then the time left, then the speed, and narrows main only with the speed', () => {
+// C4 plan section 9 (the styles.css row) replaces C3's interim row grid (C3 plan 4.9). What is removed: the base and the
+// three query templates (2fr, the 76px head minimum, the queries at 1095 and 985, the speed drop at 800), the "exactly three
+// queries" list, the two "hides its own column" cases and the 76px head case. What stays: --name-min: 98px on a playlist
+// member (its selector is now .group-members .job: C4 plan 4.6 removes .group ul .job), and main's 8px padding at 800px.
+// C4's own checks of the new grid, the queries and the width budget are in rowSources.test.ts.
+describe('styles.css (beyond 6.8: 4.9): what C4 keeps of the interim row grid', () => {
+  it('narrows main at (max-width: 800px), the one rule of C3\'s 800px query that C4 keeps', () => {
     const blocks = mediaBlocks(css());
     const at = (query: string): string => blocks.find((block) => block.query === query)?.body ?? '';
     expect(at('(max-width: 800px)')).toContain('main { padding-inline: 8px; }');
-    expect(at('(max-width: 1095px)')).not.toContain('padding-inline');
-    expect(at('(max-width: 985px)')).not.toContain('padding-inline');
   });
 
-  it('sets --name-min: 98px on a playlist member (.group ul .job) and nowhere else', () => {
+  it('sets --name-min: 98px on a playlist member (.group-members .job) and nowhere else', () => {
     // A declaration of the variable, not a var() that reads it.
     const holders = rules(css()).filter((rule) => /(^|;)\s*--name-min\s*:/.test(rule.body));
-    expect(holders.map((rule) => rule.selector)).toEqual(['.group ul .job']);
+    expect(holders.map((rule) => rule.selector)).toEqual(['.group-members .job']);
     expect(holders[0]?.body).toMatch(/--name-min: 98px(;|$)/);
-  });
-
-  it('gives a playlist head a 76px name minimum at every width and never the 100px of today', () => {
-    const heads = rules(css()).filter((rule) => rule.selector === '.group-head' && rule.body.includes('grid-template-columns'));
-    expect(heads.length).toBe(4);
-    for (const rule of heads) expect(rule.body).toContain(`auto ${HEAD_MIN}`);
   });
 });
 
@@ -655,10 +595,11 @@ describe('components/JobList.tsx (beyond 6.8: 4.6)', () => {
     const text = source();
     expect(text.indexOf('S.emptyTitle')).toBeGreaterThan(-1);
     expect(text.indexOf('S.emptyFilter')).toBeGreaterThan(text.indexOf('S.emptyTitle'));
-    // Today's two conditions stay: jobs.length === 0 first (11: "0 jobs and a filter other than All"), rows.length === 0 after the loop.
+    // Today's two conditions stay: jobs.length === 0 first (11: "0 jobs and a filter other than All"), then the no-match test.
+    // C4 plan 4.1: the no-match test becomes items.length === 0 (the loop is replaced by listItems), so rows.length is now items.length.
     expect(text.indexOf('jobs.length === 0'), 'jobs.length === 0').toBeGreaterThan(-1);
-    expect(text.indexOf('rows.length === 0'), 'rows.length === 0').toBeGreaterThan(text.indexOf('jobs.length === 0'));
-    expect(text.indexOf('S.emptyTitle')).toBeLessThan(text.indexOf('rows.length === 0'));
+    expect(text.indexOf('items.length === 0'), 'items.length === 0').toBeGreaterThan(text.indexOf('jobs.length === 0'));
+    expect(text.indexOf('S.emptyTitle')).toBeLessThan(text.indexOf('items.length === 0'));
   });
 
   it('draws the Show all button only when the context gives a function', () => {

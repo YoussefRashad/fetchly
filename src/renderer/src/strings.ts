@@ -42,11 +42,33 @@ export const EN = {
     name: 'File name',
     quality: 'Quality',
     size: 'Size',
-    status: 'Status',
     speed: 'Speed',
     timeLeft: 'Time left',
     added: 'Added',
   },
+  /** A row's lanes: each lane's label, and the words of its accessible text. */
+  lanes: {
+    video: 'Video',
+    audio: 'Audio',
+    file: 'File',
+    part: 'Current part',
+    merge: 'Merging',
+    finish: 'Finishing',
+    connections: (n: number) => `Connections: ${n}`,
+    parts: (done: number, total: number) => `Parts complete: ${done} of ${total}`,
+    waiting: 'waiting',
+    complete: 'complete',
+    notStarted: 'not started',
+    sizeUnknown: 'size not known',
+  },
+  /** A playlist head: the skipped count in its status, and the name and text of its progress lane. */
+  group: {
+    skipped: (n: number) => `${n} skipped`,
+    progress: 'Finished items',
+    progressText: (done: number, total: number) => `${done} of ${total}`,
+  },
+  /** Joins the parts of a lane's accessible text. */
+  listSeparator: ', ',
   status: {
     queued: 'queued',
     starting: 'starting…',

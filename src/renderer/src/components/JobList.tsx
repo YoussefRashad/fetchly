@@ -1,6 +1,7 @@
 import { useContext } from 'react';
 import type { Snapshot } from '../../../shared/types';
-import { matchesFilter, type Filter } from '../format';
+import type { Filter } from '../format';
+import { dayStamp, listItems } from '../rows';
 import { S } from '../strings';
 import { GroupRow } from './GroupRow';
 import { JobRow } from './JobRow';
@@ -14,7 +15,7 @@ interface Props {
 
 export function JobList({ snapshot, filter, onError }: Props) {
   const showAll = useContext(ShowAllContext);
-  const { jobs, groups } = snapshot;
+  const { jobs } = snapshot;
   if (jobs.length === 0) {
     return (
       <div className="empty">
@@ -30,23 +31,8 @@ export function JobList({ snapshot, filter, onError }: Props) {
   }
 
   // A playlist appears once, where its first item sits in the list.
-  const seenGroups = new Set<string>();
-  const rows = [];
-  for (const job of jobs) {
-    if (job.groupId === null) {
-      if (matchesFilter(job, filter)) rows.push(<JobRow key={job.id} job={job} onError={onError} />);
-      continue;
-    }
-    if (seenGroups.has(job.groupId)) continue;
-    seenGroups.add(job.groupId);
-    const group = groups.find((g) => g.id === job.groupId);
-    const members = jobs.filter((j) => j.groupId === job.groupId);
-    const visible = members.filter((j) => matchesFilter(j, filter));
-    if (!group || visible.length === 0) continue;
-    rows.push(<GroupRow key={group.id} group={group} members={members} visible={visible} onError={onError} />);
-  }
-
-  if (rows.length === 0) {
+  const items = listItems(snapshot, filter);
+  if (items.length === 0) {
     return (
       <div className="empty empty-filter">
         <p>{S.emptyFilter}</p>
@@ -58,21 +44,31 @@ export function JobList({ snapshot, filter, onError }: Props) {
       </div>
     );
   }
+  // A new day re-renders every row once, so the date-added text is current.
+  const today = dayStamp(Date.now());
   const c = S.columns;
   return (
     <>
-      {/* The headings use the rows' own grid, so each one sits over its column in both directions. */}
+      {/* The headings use the rows' own grid, so each one sits over its column in both directions. The status is on
+          each row's second line and has no heading. */}
       <div className="jobs-head" aria-hidden="true">
         <span className="job-name">{c.name}</span>
         <span className="job-quality">{c.quality}</span>
         <span className="job-size">{c.size}</span>
-        <span className="job-status">{c.status}</span>
         <span className="job-speed">{c.speed}</span>
         <span className="job-eta">{c.timeLeft}</span>
         <span className="job-added">{c.added}</span>
         <span className="job-actions" />
       </div>
-      <ul className="jobs">{rows}</ul>
+      <ul className="jobs">
+        {items.map((item) =>
+          item.kind === 'job' ? (
+            <JobRow key={item.job.id} job={item.job} live={snapshot.live?.[item.job.id]} today={today} onError={onError} />
+          ) : (
+            <GroupRow key={item.group.id} group={item.group} members={item.members} visible={item.visible} live={snapshot.live} today={today} onError={onError} />
+          ),
+        )}
+      </ul>
     </>
   );
 }
