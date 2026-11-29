@@ -219,7 +219,7 @@ Then open `chrome://extensions` (or `edge://extensions`), turn on
 folder. Open the Fetchly icon's popup, type the pairing string from
 **Settings → Browser → Pair a browser**, and press **Pair**.
 
-- The extension asks for two permissions, and nothing else:
+- The extension asks for website access and two browser permissions.
   - **Website access** to `http://*/*` and `https://*/*` (and to
     `http://127.0.0.1/*`, where Fetchly listens). It lets a small script run in
     the pages you open, to draw the "Download with Fetchly" button over a
@@ -229,8 +229,11 @@ folder. Open the Fetchly icon's popup, type the pairing string from
     address and title. Only the `http://127.0.0.1/*` part is needed to reach
     Fetchly. The script never calls Fetchly itself and never holds the token.
   - **Context menu** (`contextMenus`): adds "Download with Fetchly" to the
-    right-click menu. The extension does not ask for cookies, tabs, storage or
-    scripting, and it sends no cookies.
+    right-click menu.
+  - **Read network requests** (`webRequest`) lets the background worker recognise
+    video streams from their addresses and headers, even before pairing. It
+    observes requests without changing them. The button sends stream addresses
+    to Fetchly only when you click it. The extension sends no cookies.
 - **The video button.** On a page with a video at least 200 × 120 px and in
   view, a "Download with Fetchly" button sits 8 px inside the video's top
   corner (the right corner, or the left one in a right-to-left page). It
@@ -239,6 +242,14 @@ folder. Open the Fetchly icon's popup, type the pairing string from
   in the page. Only a real click works: a page that clicks the button from its
   own script does nothing. After a click the button stays disabled until the
   status message appears, or for 5 s.
+  On sites yt-dlp cannot read directly, Fetchly can try HLS, DASH or a video file
+  the player requested. Protected video is refused. Stream addresses that point
+  directly at this PC or the local network are skipped, but a server can still
+  redirect the download tools there. The extension cannot see streams fetched
+  through the page's own service worker. If the site changes videos without
+  loading a new page, the previous video can be offered under the new title.
+  Check the tab's address and the title in the dialog before pressing Add.
+  The dialog does not display the stream address.
 - **The menu item.** Right-click a link, a video or an audio element on an
   http(s) page and choose "Download with Fetchly". The link's address is used;
   a video or audio with no link uses its source. A `blob:` or `data:` source
@@ -250,7 +261,7 @@ folder. Open the Fetchly icon's popup, type the pairing string from
   as for a pasted link, with the same quality and folder choices. Nothing is
   downloaded until you press Add. A message in the page follows the steps:
   "Fetchly is reading the link…", then "Opened in Fetchly", or the reason it
-  could not (protected, needs a sign-in, could not be read, or "Still working"
+  could not (no downloadable video found, protected, needs a sign-in, could not be read, or "Still working"
   after 2 minutes). For a link that could not be read, the message may add a
   short reason. It is always one of Fetchly's own fixed texts (for example
   "could not read the video information" or "server answered 404"), never the
@@ -266,14 +277,15 @@ folder. Open the Fetchly icon's popup, type the pairing string from
   extension also ignores a second link sent from the same tab within 3 s. If Fetchly
   is closed or restarted while a link is being read, the message says so; send
   the link again.
-- **The page address and the browser's User-Agent are kept with the download.**
+- **Headers kept with the download.**
   A link sent from the menu keeps the address of the page (or frame) that held
-  it, without its query or fragment, as the Referer, and every sent link keeps
-  the browser's User-Agent. The Referer is kept only when it can be sent (plain
+  it, without its query or fragment, as the Referer, and the browser's User-Agent is kept when it is sendable. The Referer is kept only when it can be sent (plain
   ASCII, no `"`); otherwise the link is sent without one. Both are stored in
   `jobs.json` and sent as headers when Fetchly reads the link and when the
-  download runs, so that a link that checks them still works. A link sent from
-  the video button carries no Referer.
+  download runs. The button sends no Referer for the page itself. A stream
+  uses its own reduced Referer. If the browser withheld it, Fetchly omits it.
+  If the worker missed the request headers, it uses the reduced tab address
+  when available.
 - **After the extension reloads.** A page that was already open when you
   reloaded or updated the extension, or turned it off and on, keeps a dead copy
   of the script. Its button stays visible until you click it; that click
@@ -281,9 +293,16 @@ folder. Open the Fetchly icon's popup, type the pairing string from
   again. A page opened before the extension was first installed has no script
   either: no button, and no message after a menu click (the link is still
   sent). The menu item works in both cases without a reload.
-- The extension does not use the browser's extension storage: the pairing (the port and
-  the token) is kept in the extension's own IndexedDB, which web pages and
-  other extensions cannot open.
+- **What the extension stores.** The pairing is kept in the extension's own
+  IndexedDB. A separate database keeps the addresses of video streams and the
+  tab's address, per tab, in the extension's own storage. Closing the tab
+  removes its record. While the browser is in use and handling requests, a
+  stream address is removed within about 35 minutes of the tab's last request
+  for it. A stream the page keeps requesting, such as a live stream, stays
+  stored for as long as it does. When the last stored stream address ages out,
+  the tab's address is removed with it. If navigation removes the last stream,
+  the next cleanup removes the empty record. After the browser is closed,
+  stored addresses stay on disk until it next runs.
 - **Moving the `extension` folder, or changing the port in Fetchly, means
   pairing again.** A moved folder is a new extension with an empty store; the
   popup then says "Not paired". After a port change it says Fetchly is not

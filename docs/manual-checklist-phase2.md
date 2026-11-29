@@ -132,6 +132,29 @@ top corner (right, or left in Arabic). The English texts are in `extension/src/l
 | 47 | App side, one browser. Open **Settings** and leave it open. Send a link from the extension. | The hand-off's add dialog opens above Settings (A3-Q11, provisional), and the toast ends with "Opened in Fetchly". |
 | 48 | Both. On a local page holding `<a href="https://www.youtube.com/watch?v=abc">`, right-click the link and choose **Download with Fetchly**. The link is a YouTube watch address with a cut-short video id, for which yt-dlp is expected to report an error that none of Fetchly's reasons covers (it is likely to name the id `abc` and the link). Then paste the same link into Fetchly's own bar. | The toast ends with "Fetchly could not read this link" and, under it, one fixed Fetchly text (expected: "could not read the video information"). It never shows yt-dlp's own error line, and no video id or part of the link's address. Fetchly's bar shows yt-dlp's own line, which may name `abc` or the link, not the fixed text. If the toast shows a different fixed Fetchly text (such as "removed"), that also passes; the bar then shows the same reason (in Arabic, its Arabic text). If both show "could not read the video information", that also passes. |
 
+## A4
+
+Run these checks with Fetchly running and the unpacked extension paired, as in A3.
+Record the browser and the observed result. The R numbers are explained in `TODO.md`.
+For M2's no-video case, use a visible video element with no downloadable source so the button is available.
+
+| Row | Check | Expected |
+|---|---|---|
+| M1 | Button on a non-yt-dlp HLS site; on a DASH site; on a page with a plain `<video src>`. | The dialog opens with that video each time. |
+| M2 | A page with no video. A private video on a yt-dlp site. | `no_video` toast. The "private" text. |
+| M3 | A single-page site: play video 1, move to video 2, click before and after it starts. | Before: `no_video`, or video 1 if its player is still loading (R1; note which). After: video 2; note if video 1 is offered instead. |
+| M4 | A DRM site. | `protected` toast. |
+| M5 | A site that prerenders its next page (speculation rules): open it, click before and after its player starts. | Before: `no_video`. After: that page's video. Never the previous page's top-frame video; note any other result (R2). |
+| M6 | Back and forward on a page with a top-frame player, and on one with an iframe player (Chrome and Edge). | Top-frame player: `no_video` until the player loads again in Chrome, the video in Edge once it plays. iframe player: note whether the video is offered or `no_video` until a reload (R5). Never the page that was left. |
+| M7 | A player that fetches from a dedicated Worker; one that fetches through its service worker. | Worker: the video is offered (if not, note it: 9.2). Service worker: `no_video`. |
+| M8 | A video in an iframe: click in the frame and in the top page. | The frame's video both times. |
+| M9 | An iframe player, switch episode, click. | The new episode. |
+| M10 | Leave a paused video for 2 minutes, then click; and for 40 minutes, then click. | 2 minutes: the video. 40 minutes: `no_video` for a film whose manifest was fetched once, until a reload; a live stream is still offered. |
+| M11 | Native HLS (`<video src=….m3u8>`), with `.ts` and with fMP4 segments, played for 10 minutes. | One manifest entry is sent; the browser stays smooth. |
+| M12 | A feed page with several videos; a page with a preroll ad. | No fixed result: by rule the first video requested in that document, or the ad's manifest. Note which is offered (R9, A4-Q21). |
+| M13 | Restart the browser with "continue where you left off", reopen the tab, click before playing; discard a tab and return to it. | `no_video` or the page's own reason; never a video of the previous session (if one is offered, note it: R8). A discarded tab behaves as a freshly loaded page. |
+| M14 | Disable and enable the extension, reload the page, click. | As a freshly loaded page. |
+
 ## D: housekeeping
 
 Errors now carry a code, so the Arabic window shows them in Arabic. Rows 1, 2 and 4
