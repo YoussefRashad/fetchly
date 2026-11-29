@@ -1,18 +1,23 @@
 /**
  * The hand-off slot (A3, plan 4.2): one browser hand-off at a time, from its probe to the add dialog, and the table of
- * results the extension polls. No Electron import: the clock, the timers, the ids, the probe and the window are injected.
+ * results the extension polls. No Electron import: the clock, the timers, the ids, the resolver and the window are
+ * injected.
  */
-import { BIDI, MESSAGE_MAX, type Handoff, type HandoffResult, type Outcome } from '../shared/protocol';
+import { BIDI, MESSAGE_MAX, NO_VIDEO_MESSAGE, type Handoff, type HandoffResult, type Outcome } from '../shared/protocol';
 import { CONTROL } from '../shared/text';
 import type { HandoffOffer, ProbeResult } from '../shared/types';
-import { isAppReason, ProbeError, UNREADABLE, type ProbeHeaders } from './probe';
+import { NoVideo, type Resolution } from './fallback';
+import { isAppReason, ProbeError, UNREADABLE } from './probe';
 
-/** A hand-off whose body passed the route's checks; its referer is already reduced (reduceReferer). */
+/** A hand-off whose body passed the route's checks; its Referers (its own and each candidate's) are already reduced. */
 export type ValidHandoff = Handoff;
 
 export interface HandoffDeps {
-  /** Reads the link with the hand-off's two headers; aborting the signal ends the run. */
-  probe(url: string, headers: ProbeHeaders, signal: AbortSignal): Promise<ProbeResult>;
+  /**
+   * A4 (DR3, Y25): reads the hand-off (the page, then for `button` its candidates) and gives the url, Referer and probe to
+   * offer; NoVideo when nothing usable was found. Aborting the signal ends the run.
+   */
+  resolve(h: ValidHandoff, signal: AbortSignal): Promise<Resolution>;
   /** The engines made a queue (a hand-off needs one). */
   hasQueue(): boolean;
   showWindow(): void;
@@ -26,7 +31,10 @@ export interface HandoffDeps {
   clearTimer(h: unknown): void;
 }
 
-/** What `peek` gives `add`: the values stored at the accept and the probe, never the window's. */
+/**
+ * What `peek` gives `add`, never the window's values: the resolved url, probe and Referer (Y25) and the hand-off's
+ * User-Agent.
+ */
 export interface StoredHandoff {
   url: string;
   probe: ProbeResult;
@@ -47,7 +55,9 @@ interface Live {
   state: 'probing' | 'ready' | 'shown';
   requestId: string;
   handoffId: string;
+  /** The hand-off's url until `ready`, then the resolved one (Y25). */
   url: string;
+  /** The hand-off's Referer until `ready`, then the resolved one (Y25). */
   referer: string | null;
   userAgent: string | null;
   abort: AbortController;
@@ -138,11 +148,14 @@ export function createHandoff(deps: HandoffDeps) {
     }
   }
 
-  function onUsable(slot: Live, probe: ProbeResult): void {
+  function onUsable(slot: Live, resolved: Resolution): void {
     // A probe that ends after its slot (quit) changes nothing.
     if (live !== slot || slot.state !== 'probing') return;
     slot.state = 'ready';
-    slot.offer = { handoffId: slot.handoffId, url: slot.url, probe };
+    // Y25: the resolved url and Referer are what the window sees and what `add` reads.
+    slot.url = resolved.url;
+    slot.referer = resolved.referer;
+    slot.offer = { handoffId: slot.handoffId, url: resolved.url, probe: resolved.probe };
     slot.deadline = deps.now() + ACK_MS;
     // A timer that runs late changes nothing more: by then a call has ended this slot, or `live` is another one.
     slot.timer = { handle: deps.setTimer(() => lapseIfDue(slot), ACK_MS) };
@@ -152,6 +165,7 @@ export function createHandoff(deps: HandoffDeps) {
 
   function onFailed(slot: Live, e: unknown): void {
     if (live !== slot || slot.state !== 'probing') return;
+    if (e instanceof NoVideo) return end(slot, 'no_video', NO_VIDEO_MESSAGE);
     if (!(e instanceof ProbeError)) return end(slot, 'probe_failed', UNREADABLE);
     if (e.reason === 'protected') return end(slot, 'protected');
     if (e.reason === 'login required') return end(slot, 'login_required', SIGN_IN_NEEDED);
@@ -197,14 +211,14 @@ export function createHandoff(deps: HandoffDeps) {
         deadline: null,
       };
       live = slot;
-      let running: Promise<ProbeResult>;
+      let running: Promise<Resolution>;
       try {
-        running = deps.probe(h.url, { referer: h.referer, userAgent: h.userAgent }, slot.abort.signal);
+        running = deps.resolve(h, slot.abort.signal);
       } catch (e) {
         running = Promise.reject(e);
       }
       running.then(
-        (probe) => onUsable(slot, probe),
+        (resolved) => onUsable(slot, resolved),
         (e: unknown) => onFailed(slot, e),
       );
       return { ok: true, requestId };

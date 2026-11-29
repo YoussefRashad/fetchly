@@ -15,6 +15,23 @@
   result), `setBusy(false)` and `onProbeEnd(token)` are skipped, so for the latest paste `pastedProbe` stays true and the
   bar refuses another submission. Predates A3. Fix: a `finally` around the await, with a rejected-promise test.
 
+- A4 review #8 (R1). The add dialog shows the title or file name, so a previous video with the new page's title
+  is indistinguishable. Show the resolved address the dialog already receives (`src/renderer/src/components/AddDialog.tsx:94`).
+  A4 ruled out renderer changes. This needs its own small plan and English and Arabic strings if a label is added.
+- A4 storage lifetime (Y29). When navigation removes a tab's last stream, the same write clears the stored tab
+  address and keeps the empty record only for its dead-document ids; a successful sweep deletes it. The 35-minute figure assumes qualifying activity and successful cleanup. A quiet or closed browser can retain it longer.
+- A4 review #4 (accepted for A4). If an older signed manifest address (`?v=1`) is requested again after the newer
+  same-path address (`?v=2`) was stored in the current epoch, Y10 refreshes the exact match before Y31 checks for
+  rotation (`extension/src/lib/candidateModel.ts:283`). Both are offered, and the refresh gives `?v=1` a new `firstSeen`, so it
+  is ordered after `?v=2` and can fall outside the three candidates tried: if `?v=2` has expired, the working `?v=1`
+  may never be tried.
+- A4 review #6 (accepted for A4). Y20's 5 s overlap assumes the process tree stops within the A3 kill grace
+  (`src/main/probe.ts:295`). If the tree kill fails, the probe settles when the grace ends and the old process
+  can keep running alongside the next one for longer than 5 s. This behavior predates A4.
+- A4 Y6. The recent-set check runs on the response. An eligible outgoing request can already occupy a bounded
+  Referer-map entry even if the response is later excluded or recognised as a repeat
+  (`extension/src/lib/candidates.ts`, `onSendHeaders` and `onHeadersReceived`). Confirm the performance expectation in M11.
+
 ## Missing Information
 <!-- Could not be inferred from code. -->
 
@@ -29,6 +46,10 @@
 ## Security Concerns
 <!-- Found during setup. Never include secret values. -->
 
+- `.ai/tools/review-diff.mjs` (project-setup tooling, PR #12): a hard-linked file can pass the protected-path check,
+  because the check looks at the path, not the file it points to (flagged by the automated security review on
+  2026-11-29). Fix upstream in project-setup: refuse any file with more than one hard link before reading it. Diffs for
+  review are made with `.ai/tools/git-safe.mjs diff` (commit ranges), which this does not affect.
 - `src/main/binaries.ts`, `get()`: tool downloads have no fetch timeout and no retry, so a stalled connection can
   leave the setup screen waiting indefinitely. (Availability, not integrity: checksums still gate every install.)
 - Not defended by design (stated in `README.md`): same-user programs can read `pairing.json` and the extension's
@@ -36,6 +57,23 @@
 - A3b NB2, deferred: `Queue.snapshot()` and the `fetchly:changed` push send whole jobs to the renderer, including the
   stored (query-free) Referer and the browser's User-Agent. The hand-off offer itself carries neither. Fix: project the
   renderer's job fields at both IPC boundaries, keeping the full snapshot for persistence.
+
+- A4-Q10 (plan 4.1). The candidate host rule skips directly excluded addresses before probing. It does no DNS
+  resolution or decoding of unlisted transition prefixes. yt-dlp was observed following redirects and fetching
+  manifest variants on internal hosts. The file probe sees the final URL after the target receives the request.
+  Download tools can make further requests with the hand-off headers. aria2 redirects and Chrome's own network
+  prompt were not measured. The tools run outside the browser. Pairing, a trusted click, one slot, the 3 s
+  per-tab throttle and three considered candidates limit exposure. The page can observe an outcome and timing
+  per click. The renderer receives the chosen URL. Decided on 2026-11-29 by the orchestrator, with the owner's
+  delegated authority: the plan's default residual is accepted for A4, with no code change (see Provisional
+  decisions). Follow-up: (b) re-validate every redirect hop on the file probe's fetch path (manual redirects with a
+  per-hop host check, at most 10 hops); (c) evaluate a filtering loopback proxy for yt-dlp and aria2, which would
+  also close redirects, manifest variants and DNS (a sensitive component with its own plan).
+- A4 classification (plan 4.3). yt-dlp echoes a decoded file stem or unsupported URL into text read by
+  `classifyError`. If every considered candidate looks protected, even an innocent name can produce a false
+  `protected` refusal. A candidate login reason is an ordinary failure. A tool that stops early can change the
+  final refusal to the fixed stopped text. Neither result creates a job. A server can also change what it serves
+  between the probe and the download, including serving HTML for an accepted file.
 
 ## Inconsistencies
 <!-- Pattern / naming / config deviations. -->
@@ -59,6 +97,27 @@
 - A3 in real browsers: rows 1 to 48 of `docs/manual-checklist-phase2.md` ("A3: hand-off") have not been run. The
   context-menu item's fields and survival (PA3-2) could not be automated, and no headless probe shows what Chrome and
   Edge draw for a toast inside a standalone SVG document (row 38).
+
+- A4 browser checks M1–M14 are in `docs/manual-checklist-phase2.md`. The following limits apply to the
+  fallback when the page probe itself cannot open the video (plan 3.3, `extension/src/lib/candidateModel.ts`).
+  - **R1.** On a single-page site, an old player still making requests after the address change can be offered
+    under the new page title (M3).
+  - **R2.** After a Chrome back/forward-cache restore or prerender activation without a main-frame request,
+    a late request from a departed subframe may be offered after the current top frame's candidates (M5, M6).
+  - **R3.** A departing subframe with no stored candidate can make its first qualifying request after navigation
+    and appear among the new page's subframe candidates.
+  - **R4.** Navigating an iframe can leave a nested iframe's entries until the tab navigates.
+  - **R5.** If a restored iframe retains a document ID already marked dead, its player may need a page reload
+    before its stream is offered. Document ID reuse on restore was not measured (M6).
+  - **R6.** A frame navigation request answered with 204 or an attachment can remove entries and mark live
+    subframes dead even though no navigation completed. A reload may be needed.
+  - **R7.** Rewriting the query starts a new epoch. Frame-0 candidates at least 3 s old and all subframe
+    candidates drop out of selection until requested again. With no stored page key, even the first hash change
+    after a tab's first candidate can do this.
+  - **R8.** If startup cleanup and the first navigation and address events are missed, a reused tab ID can expose
+    previous-session subframe entries under 30 minutes old to a top-frame click (M13).
+  - **R9.** Within a document, oldest-first selection can offer the first feed video or a preroll ad before the
+    clicked video (M12).
 
 ## Cleanup
 <!-- Dead code, stale config, missing tests. -->
@@ -94,12 +153,11 @@
     `toolReason` use under `src/` needs an amendment (`tests/guards/appReasonBrand.test.ts`, rule 1). The marker A4 asks
     A5 and A6 to keep when `safeReason` rewrites a reason is a field or a further constructor parameter of `ProbeError`
     itself, with the branded first parameter kept, not a subclass (rule 3).
-  - A4 (its frozen plan is not changed by amendment 5): Y19 throws `ProbeError(UNREACHABLE)`, Y20's page-step rejection
-    `ProbeError(TIMED_OUT)`, Y23 row 3 `ProbeError(PROTECTED)`, and rows 2, 5 and 5a `NOT_INSTALLED`, `TIMED_OUT` and
-    `STOPPED_EARLY` by name; a literal there no longer compiles. `toolFailure(e)` compares `e.reason` with the exported
-    constants. Y23 row 4 (the page reason: `private`, `removed` or `unavailable in region`) rethrows the page step's
-    error or narrows the reason with `isAppReason`, never `toolReason`. A4's specs build a `ProbeError` from a constant,
-    `appText` (`tests/helpers.ts`) or `toolReason`.
+  - A5/A6: when `safeReason` rewrites a cookie-pass error, preserve the three-way `toolFailure` classification
+    in a typed field on `ProbeError` and read it in `toolFailure`. Keep passes 2 and 3 inside the page step.
+    The whole button resolver, including tool-gate waits, shares one 100 s deadline. A6 must leave time for
+    candidates or accept a page timeout with none tried. A slow page already leaves less time for fallback.
+    An 18 s poll call can miss a late result at the 120 s poll stop even after the dialog opened.
   - Branded reason types and `tests/guards/appReasonBrand.test.ts` (amendment 5, AM5-6), accepted limits: neither `tsc`
     nor the guard catches an `any` value as a `ProbeError` or `killOnce` argument; an assertion that reaches the brand
     without naming it (`as typeof UNREADABLE`, a type alias of `AppReason`, `as never`); a write to `reason` through
@@ -128,4 +186,53 @@
 - **A5 fixed texts (amendment 5, section 4; PROVISIONAL).** A5 adds its fixed texts as values of `TEXTS` (each under its own key) in
   `src/main/appReason.ts` and exports them from there; `src/main/logins/safeReason.ts` imports them. Decided by the
   orchestrator on 2026-11-29, not confirmed by the owner.
+- **A4-Q1 through A4-Q23 (PROVISIONAL).** The owner's proxy took all 23 proposed defaults in the frozen
+  A4 plan. A4-Q10 (accepting the internal-host requests residual of section 4.1) was decided on 2026-11-29 by
+  the orchestrator with the owner's delegated authority, not pending the owner. Neither stage held the planned owner-review
+  stop. The A4 diff was not reviewed line by line by the owner. Codex review is the review of record.
+- **Amendment 5 §4 and A4.** This is implementation drift in notation, with no change to the frozen plan.
+  `ProbeError` takes only `AppReason | ToolReason`. Y19 uses `ProbeError(UNREACHABLE)`, Y20's page deadline
+  uses `ProbeError(TIMED_OUT)`, Y23 row 3 uses `ProbeError(PROTECTED)` and row 4 rethrows the page error.
+  Rows 2, 5 and 5a use `NOT_INSTALLED`, `TIMED_OUT` and `STOPPED_EARLY`. `toolFailure` compares the exported
+  constants. Specs construct errors from a constant, `appText` or `toolReason`.
+- **T10/Y16.** The implementation and spec use `reduceReferer(tabUrl)` for a missed Referer. A path quote
+  becomes `%22` and a query is discarded. A quote left in the host gives null. A quote anywhere in the tab
+  URL is therefore insufficient by itself to predict null.
+- **T5/Y25.** The renderer offer contains exactly `{ handoffId, url, probe }`. Only main's `peek` supplies
+  the resolved URL, probe and Referer plus the hand-off's User-Agent to Add.
+- **A4 implementation choices (PROVISIONAL).** Quit aborts the running button step and rejects immediately
+  with `STOPPED_EARLY`. The slot ignores that rejection. The file probe calls `acceptFinalUrl` before checking
+  status or HTML. Only requests passing Y1's send-time checks and Y5's path check enter the Referer map.
+  Both frame navigation types ignore prerender requests. Path suffix comparisons are case-sensitive and
+  MIME comparisons use lower case. Each committed record change updates `writtenAt` except a sweep.
+  Y13 lists transaction error as a completion event. The store listens for complete or abort, with the deadline
+  as its backstop (`extension/src/lib/candidateStore.ts:188`).
+  A write whose deadline expires with abort refused reports `invalidate: true` because the commit is uncertain.
+- **A4 review loop 1 (2026-11-29, decided by the orchestrator; drift from the frozen plan's wording).** A recent-set
+  hit is not used for a tab while a store write for that tab is pending, so changes keep listener order (Y10, Y13).
+  A `media` result reached through a candidate carries no thumbnail: the dialog would otherwise load a page-chosen
+  image URL, possibly on an internal host, outside the tools' accepted residual. A Y10 (b) refresh also takes the
+  incoming `kind` (Y10 lists the refreshed fields without it), and Y32 applies to a refresh. Y15 (c)'s slack moves only
+  entries seen at or before the address event. A record left with no entries keeps `pageKey: null` (Y15 (c) would
+  otherwise store a key with no stream; section 6 says the address goes with the last entry). A stored `pageKey` must
+  equal its own reduction, and a record under a key that is not a tab id is a wrong shape (Y13 step 5). The
+  candidate store reopens the database after a forced close. `sender.documentId` is read on the button path only
+  (DR12). A valid recent-set hit is checked before the response headers are read (Y6). In `probe.ts` a
+  `Content-Range` total or `Content-Length` that is not a safe integer gives `size: null`; this also reaches the
+  pasted-link file probe (the plan kept it unchanged): an infinite size was refused at Add, and a finite size above
+  `Number.MAX_SAFE_INTEGER` is now shown as unknown, because distinct header values can round to the same number.
+- **A4 review loop 2 (2026-11-29, decided by the orchestrator).** A recent-set hit is not used while any store write is
+  pending, for any tab (an add can evict another tab's record, Y11). When the candidate store loses or replaces its
+  database connection, the recent set's entries stop counting at once and the collector clears them (stream addresses
+  held in worker memory) before its next eligible lookup, unless another clear or a worker stop comes first. Requests
+  excluded by a Y1 check, a Y5 path suffix or a Y9 length or character check are rejected before a recent-set key is
+  built or a response header is read (Y6); a Y5 MIME exclusion needs the `Content-Type` header, so it builds one lookup
+  key and reads the headers first, and still makes no store update. Review pass 4 (a fresh Codex closure review of
+  `5f04940`): 0 BLOCKING. Declined: review pass 2 finding C (an empty record that still carries a page address, written by the code
+  before the loop-1 fix): no released build ever wrote such a record, since A4 was unreleased before that fix.
+  Review pass 3 closed with the Y5 segment path moved before the key (orchestrator fix, spec added to `review-2 D`).
+  Open, non-blocking: `tests/extension/candidates.test.ts` has no case for the in-flight generation guard in
+  `extension/src/lib/candidates.ts` (a write that completes after the connection was replaced must not add a recent-set
+  hit); add the ordering from review pass 3, finding 3 (hold an add, force a version change, deliver a response, release
+  the old add, empty the store, repeat, click).
 - A3-Q1 to Q29 are in section 11 of `docs/plans/2026-11-24-phase2-a3-handoff.md` (frozen).

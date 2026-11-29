@@ -102,12 +102,12 @@
  *     not_paired, unpaired, refused 401 bad_token, refused 403 bad_origin -> pairFirst
  *     storage_blocked -> storageBlocked; app_not_running -> appNotRunning; wrong_program -> wrongProgram; stale_proof -> tryAgain
  *     refused 429 busy -> busy; refused 429 rate_limited -> rateLimited; refused 503 not_ready -> notReady
- *     refused 404 unknown_request -> requestLost; refused 5xx (any other) or refused 200 -> appError; too_large_local -> badLink
+ *     refused 404 unknown_request -> requestLost; refused 5xx (any other) or refused 200 -> appError; too_large_local with an empty selection -> badLink
  *     wrong_shape -> mismatch; anything else (400, 403 bad_host, 404 not_found, 405, 413, 415, status 0, a 429 with a null or
  *     other token, any other status or kind) -> mismatch
  *   An ok result whose value fails the shape check above is mismatch.
  *   Secrecy: no reply and no tabs.sendMessage payload holds the token, the pairingId, the port or an Authorization header.
- *   Neither A3 nor the shared worker state reads `paired`, `held` or `gen`; A3 touches no store.
+ *   Neither handler reads `paired`, `held` or `gen`. A4b injects selectCandidates(tabId, click) for the button.
  *
  * R2 (A3c fix loop 1) against this worker: the poll loop of contentModel is wired to this listener (the loop's send is a dispatch to
  * the real registerHandoff over a fake chrome), the first poll's call is HELD OPEN, a second track starts: the new request must be polled
@@ -173,8 +173,8 @@
  * What these specs do not cover (manual rows of plan section 9): the real menu item's behaviour (rows 12 to 15, 20), a menu click
  * that wakes a stopped worker (row 20), the worker stopping between polls (row 17).
  */
-import { describe, expect, it } from 'vitest';
-import { OUTCOMES, REQUEST_ID_RE, TITLE_MAX, URL_MAX } from '../../src/shared/protocol';
+import { describe, expect, it, vi } from 'vitest';
+import { type Candidate, OUTCOMES, REQUEST_ID_RE, TITLE_MAX, URL_MAX } from '../../src/shared/protocol';
 import { a3Routes } from '../../src/main/server/handoffRoutes';
 import { clickReply, createPollLoop, type ToastView } from '../../extension/src/lib/contentModel';
 import { registerHandoff } from '../../extension/src/lib/handoff';
@@ -199,7 +199,12 @@ interface Call {
 }
 
 /** The handlers over a fake chrome and a stub client. */
-function rig(o: { uiLanguage?: string; chrome?: FakeChrome; clock?: FakeClock } = {}) {
+function rig(o: {
+  uiLanguage?: string;
+  chrome?: FakeChrome;
+  clock?: FakeClock;
+  selectCandidates?: (tabId: number, click: { frameId: number; documentId?: unknown; tabUrl: string }) => Promise<Candidate[]>;
+} = {}) {
   const clock = o.clock ?? new FakeClock();
   const chrome = o.chrome ?? createFakeChrome(o.uiLanguage ? { uiLanguage: o.uiLanguage } : {});
   const calls: Call[] = [];
@@ -216,7 +221,10 @@ function rig(o: { uiLanguage?: string; chrome?: FakeChrome; clock?: FakeClock } 
   /** The size probe of the current module start (NB-e); undefined until the probe exists. */
   let probe: { sizes(): { handoffs: number; polls: number } } | undefined;
   const start = (): void => {
-    probe = registerHandoff({ runtime: chrome.runtime, contextMenus: chrome.contextMenus, tabs: chrome.tabs, i18n: chrome.i18n, client, nav: { userAgent: UA }, now: clock.now } as never) as unknown as typeof probe;
+    probe = registerHandoff({
+      runtime: chrome.runtime, contextMenus: chrome.contextMenus, tabs: chrome.tabs, i18n: chrome.i18n,
+      client, nav: { userAgent: UA }, now: clock.now, selectCandidates: o.selectCandidates ?? (async () => []),
+    });
   };
   start();
   return {
@@ -505,7 +513,7 @@ describe('sender rules (N9): each failing property gives no reply and no call', 
 
 // ---------------------------------------------------------------------------------------------
 describe('the button (X10 message, X12)', () => {
-  it('builds the hand-off from the tab\'s url and title and navigator.userAgent, and calls /v1/handoff once', async () => {
+  it('a sender without documentId still posts once with the tab URL, title, user agent and an empty selection', async () => {
     const r = rig();
     await r.send(HANDOFF, tabSender(r.chrome, { url: PAGE_URL, title: 'My title' }));
     expect(r.calls).toEqual([{ path: '/v1/handoff', body: { source: 'button', url: PAGE_URL, pageTitle: 'My title', referer: null, userAgent: UA, candidates: [], cookies: null } }]);
@@ -2433,6 +2441,20 @@ describe('the real client against A3b\'s answers (boundary A3b/A3c, plan 4.6) an
     }
   });
 
+  it('review-1 #18: a server 413 too_large for a non-empty list sends exactly one hand-off', async () => {
+    const w = makeWorld();
+    w.install(makeRecord());
+    const candidate: Candidate = { url: 'https://cdn.example/a.mpd', kind: 'dash', size: null, contentType: null, referer: null };
+    registerHandoff({
+      runtime: w.chrome.runtime, contextMenus: w.chrome.contextMenus, tabs: w.chrome.tabs, i18n: w.chrome.i18n,
+      client: w.client, nav: NAV_CHROME, now: w.clock.now, selectCandidates: async () => [candidate],
+    });
+    expect(await handoffResult(w, err(413, 'too_large'))).toEqual(toast('mismatch'));
+    const requests = w.server().requests('/v1/handoff');
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.bodyJson).toMatchObject({ candidates: [candidate] });
+  });
+
   it('the A3b values for a poll: pending; done with each of the 8 outcomes and its message; 404 unknown_request', async () => {
     const w = real();
     expect(await pollResult(w, json(200, { state: 'pending' }))).toEqual({ state: 'pending' });
@@ -2680,4 +2702,82 @@ describe('both listeners registered together: each of the five worker-side messa
     expect(await second.reply).toStrictEqual(WAIT);
     expect(w.net.log, `${order}: a wait reached the app`).toHaveLength(requests);
   });
+});
+
+describe('A4b button selection and local body-size retry', () => {
+  const selected: Candidate[] = ['second', 'first'].map((name) => ({
+    url: 'https://cdn.example/' + name,
+    kind: 'hls',
+    referer: null,
+    size: null,
+    contentType: null,
+  }));
+  it.each([0, 5])('selects for sender frame %i, document and tab URL, and sends that order unchanged', async (frameId) => {
+    const selectCandidates = vi.fn(async () => selected);
+    const r = rig({ selectCandidates });
+    await r.send(HANDOFF, {
+      ...tabSender(r.chrome, { tabId: 12, frameId, url: PAGE_URL, frameUrl: 'https://frame.example/' }),
+      documentId: 'doc',
+    });
+    expect(selectCandidates).toHaveBeenCalledExactlyOnceWith(12, { frameId, documentId: 'doc', tabUrl: PAGE_URL });
+    expect(r.calls).toMatchObject([{ path: '/v1/handoff', body: { url: PAGE_URL, candidates: selected, cookies: null } }]);
+    expect(r.toasts()).toEqual([{ type: 'fetchly:track', requestId: RID }]);
+  });
+  it('the menu never reads the candidate store, and sends an empty list', async () => {
+    const selectCandidates = vi.fn(async () => selected);
+    const r = rig({ selectCandidates });
+    await r.click({ linkUrl: PAGE_URL });
+    expect(selectCandidates).not.toHaveBeenCalled();
+    expect(r.calls).toMatchObject([{ body: { source: 'menu', candidates: [] } }]);
+  });
+  it('review-1 #16: only a button hand-off reads documentId', async () => {
+    const selectCandidates = vi.fn(async () => selected);
+    const r = rig({ selectCandidates });
+    const readId = vi.fn(() => 'clicked-document');
+    const sender = Object.defineProperty(tabSender(r.chrome), 'documentId', { get: readId });
+    await r.send(poll(), sender);
+    expect(r.calls).toMatchObject([{ path: '/v1/handoff/result' }]);
+    expect.soft(readId).not.toHaveBeenCalled();
+    readId.mockClear();
+    const info = Object.defineProperty({ menuItemId: MENU_ID, linkUrl: PAGE_URL }, 'documentId', { get: readId });
+    const tab = Object.defineProperty({ id: 12, title: 'Menu' }, 'documentId', { get: readId });
+    r.chrome.contextMenus.onClicked.dispatch(info, tab);
+    await flush();
+    expect(r.calls[1]).toMatchObject({ path: '/v1/handoff', body: { source: 'menu', candidates: [] } });
+    expect(readId).not.toHaveBeenCalled();
+    expect(selectCandidates).not.toHaveBeenCalled();
+    await r.send(HANDOFF, sender);
+    expect(readId).toHaveBeenCalled();
+    expect(selectCandidates).toHaveBeenCalledWith(7, expect.objectContaining({ documentId: 'clicked-document' }));
+  });
+
+  it('a rejected store read still posts the hand-off and tracks its result', async () => {
+    const selectCandidates = vi.fn(async () => {
+      throw new Error('read failed');
+    });
+    const r = rig({ selectCandidates });
+    await r.send(HANDOFF, { ...tabSender(r.chrome), documentId: 'doc' });
+    expect(selectCandidates).toHaveBeenCalledTimes(1);
+    expect(r.calls).toMatchObject([{ body: { candidates: [] } }]);
+    expect(r.toasts()).toEqual([{ type: 'fetchly:track', requestId: RID }]);
+  });
+  it.each(['accepted', 'too_large_local', 'refused', 'empty'] as const)(
+    'review-1 #18: bounds the local-only retry and reports its final result (%s)',
+    async (outcome) => {
+      const r = rig({ selectCandidates: async () => (outcome === 'empty' ? [] : selected) });
+      const large = { ok: false, kind: 'too_large_local' };
+      r.state.answer = () =>
+        outcome === 'refused' ? refused(413, 'too_large') : r.calls.length === 1 || outcome === 'too_large_local' ? large : OK_ACCEPTED;
+      await r.send(HANDOFF, { ...tabSender(r.chrome), documentId: 'doc' });
+      const retry = outcome === 'accepted' || outcome === 'too_large_local';
+      expect(r.calls).toHaveLength(retry ? 2 : 1);
+      expect(r.calls[0]?.body).toMatchObject({ candidates: outcome === 'empty' ? [] : selected });
+      if (retry) expect(r.calls[1]).toEqual({ path: '/v1/handoff', body: { ...(r.calls[0]!.body as object), candidates: [] } });
+      expect(r.toasts()).toEqual([
+        outcome === 'accepted'
+          ? { type: 'fetchly:track', requestId: RID }
+          : { type: 'fetchly:toast', toast: outcome === 'refused' ? 'mismatch' : 'badLink' },
+      ]);
+    },
+  );
 });

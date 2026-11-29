@@ -5,8 +5,9 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
+import { PROTECTED, toolReason } from '../src/main/appReason';
 import type { Exe } from '../src/main/engines/media';
-import { InvalidUrl, ProbeError, probeUrl, UNREADABLE, validateUrl } from '../src/main/probe';
+import { InvalidUrl, NOT_INSTALLED, ProbeError, probeUrl, STOPPED_EARLY, TIMED_OUT, toolFailure, UNREACHABLE, UNREADABLE, validateUrl } from '../src/main/probe';
 import { classifyError } from '../src/main/ytdlp/parse';
 import type { ProbeResult } from '../src/shared/types';
 import { waitFor } from './wait';
@@ -1777,4 +1778,50 @@ describe('the probe keeps the error line and a bounded tail of stderr (N1)', () 
       expect(/^ERROR: x日/mu.test(text)).toBe(true);
     });
   });
+});
+
+describe('Y19 final URL on both paths to the file probe', () => {
+  it.each(['probe-unsupported', 'probe-direct'])('%s checks the response URL or its request fallback', async (scenario) => {
+    const target = 'https://finish.example/report.pdf';
+    for (const finalUrl of [target, '']) {
+      const fetchFile = async () => Object.defineProperty(new Response(null, { status: 200 }), 'url', { value: finalUrl });
+      const refused = vi.fn(() => false);
+      expect(await reasonOf(probe(scenario, fetchFile, undefined, { acceptFinalUrl: refused }))).toBe(UNREACHABLE);
+      expect(refused.mock.calls).toStrictEqual([[finalUrl || URL]]);
+      const allowed = vi.fn(() => true);
+      const withoutCheck = await probe(scenario, fetchFile);
+      expect(withoutCheck).toMatchObject({ kind: 'file', fileName: 'report.pdf' });
+      expect(await probe(scenario, fetchFile, undefined, { acceptFinalUrl: allowed })).toStrictEqual(withoutCheck);
+      expect(allowed.mock.calls).toStrictEqual([[finalUrl || URL]]);
+    }
+  });
+});
+
+describe('toolFailure', () => {
+  it.each([
+    [NOT_INSTALLED, 'yt-dlp is not installed', 'not_installed'],
+    [TIMED_OUT, 'timed out reading the link', 'timed_out'],
+    [STOPPED_EARLY, 'yt-dlp stopped before it could read the link. Try again.', 'stopped_early'],
+  ] as const)('%s keeps its text and classification', (reason, text, kind) => {
+    expect(reason).toBe(text);
+    expect(toolFailure(new ProbeError(reason))).toBe(kind);
+    expect(toolFailure(new Error(text))).toBeNull();
+    expect(toolFailure({ reason })).toBeNull();
+    expect(toolFailure(text)).toBeNull();
+  });
+  it.each([new ProbeError(PROTECTED), new ProbeError(UNREADABLE), new ProbeError(toolReason('other')), undefined, null, false])('ignores %s', (v) => {
+    expect(toolFailure(v)).toBeNull();
+  });
+});
+
+it.each([200, 206])('review-1 #7: a %i file response keeps only safe integer sizes', async (status) => {
+  for (const [total, expected] of [
+    ['9007199254740991', Number.MAX_SAFE_INTEGER],
+    ['9007199254740992', null],
+    ['9'.repeat(309), null],
+  ] as const) {
+    const headers: Record<string, string> = status === 206 ? { 'content-range': 'bytes 0-0/' + total } : { 'content-length': total };
+    const result = await probe('probe-unsupported', stubFetch(status, headers));
+    expect.soft(result, total).toMatchObject({ kind: 'file', size: expected, resumable: status === 206 });
+  }
 });

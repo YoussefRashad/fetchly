@@ -93,7 +93,7 @@ describe('strings: EN and AR (section 5)', () => {
     }
   });
 
-  it('amendment 2: `operationRunning` is a key of both tables; with A3c `Strings` has exactly 45 keys and no other new key', () => {
+  it('amendment 2: `operationRunning` is a key of both tables; A4b keeps exactly the 45 A3c keys in both languages', () => {
     expect(Object.keys(EN)).toContain('operationRunning');
     expect(Object.keys(AR)).toContain('operationRunning');
     expect(Object.keys(EN)).toHaveLength(45);

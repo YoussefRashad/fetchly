@@ -13,7 +13,7 @@ cookies yet.
 
 | Call | Arguments | Timeout |
 |---|---|---|
-| Link probe (`probeArgs`) | `-J --flat-playlist --no-warnings [--add-headers Referer:<r>] [--add-headers User-Agent:<ua>] -- <url>`, run with `execFile`, 64 MB output buffer | 30 s; on "unsupported site" or a generic direct link, falls back to an HTTP Range probe (20 s) |
+| Link probe (`probeArgs`) | `-J --flat-playlist --no-warnings [--add-headers Referer:<r>] [--add-headers User-Agent:<ua>] -- <url>`, run with `spawn`, 64 MiB stdout cap | 30 s; on "unsupported site" or a generic direct link, falls back to an HTTP Range probe (20 s) |
 | Height probe (`heightProbeArgs`) | `-J --no-playlist --no-warnings [--add-headers Referer:<r>] [--add-headers User-Agent:<ua>] -- <url>`, before a Best download with no known height | 30 s |
 | Download (`downloadArgs`) | `--no-playlist --newline --progress --no-warnings --continue --no-overwrites --retries 3`, `--ffmpeg-location`, `-P <dir> -o <base>.%(ext)s`, a `FETCHLY_PROGRESS` progress template, `--print after_move:FETCHLY_FILE ...`, format and merge flags, optional subtitles and `--limit-rate`, then the optional `--add-headers Referer:<r>` and `--add-headers User-Agent:<ua>` elements, then `-- <url>` | none (stopped by the user or the queue) |
 
@@ -25,6 +25,30 @@ up to 64 KB.
 
 ffmpeg is never called for media directly: yt-dlp uses it through `--ffmpeg-location` to merge, extract audio or
 remux. Video above 1080p is never re-encoded. The app runs `ffmpeg -version` only to check the install.
+
+## Browser button fallback
+
+The menu and the pasted-link bar use the ordinary link probe. For the button, `src/main/fallback.ts`
+probes the page first. A usable page, protection, login required, a tool failure or an unexpected page
+exception ends the search. Otherwise the resolver drops excluded hosts, keeps the first copy of each
+canonical URL and ranks HLS and DASH equally ahead of files. Larger files come first, unknown sizes
+last. Ties keep the extension's order.
+
+- The page and the first three ranked candidates share 100 s, including waits for the tool gate. Each
+  candidate gets up to 20 s and starts only with at least 5 s left. On timeout the resolver aborts the
+  probe and ignores late results. It can start the next probe during the previous tool's 5 s kill grace.
+- Each candidate goes through yt-dlp first with its own reduced Referer (possibly null) and the
+  hand-off's User-Agent. Any `media` result is usable, even with no heights. A `file` result is usable
+  only for a file candidate. A playlist result or a manifest that probes as a plain file is skipped.
+  Candidate media takes the tab title when available. A file keeps the name from the file probe.
+- In the frozen A4 measurements (PA4-5/6, yt-dlp 2026.10.26), yt-dlp followed a redirect to loopback
+  and requested a variant on another loopback port while reading a master playlist. The Range probe
+  saw the final URL after redirects. Its final-host check can refuse a file job only after the request
+  reaches that host. Downloads can follow redirects again. aria2's download redirects were not measured.
+- yt-dlp included the decoded file stem in error lines, and the whole URL for an unsupported page.
+  The classifier reads those lines. A failing name can therefore look protected or login-gated.
+  Candidate login is an ordinary miss. If every considered candidate looks protected, the button
+  reports protection. The extension receives only the outcome and its fixed message.
 
 ## Output parsing
 
