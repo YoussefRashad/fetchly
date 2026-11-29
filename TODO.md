@@ -18,12 +18,13 @@
 - A4 review #8 (R1). The add dialog shows the title or file name, so a previous video with the new page's title
   is indistinguishable. Show the resolved address the dialog already receives (`src/renderer/src/components/AddDialog.tsx:94`).
   A4 ruled out renderer changes. This needs its own small plan and English and Arabic strings if a label is added.
-- A4 storage lifetime (Y29). Navigation can remove the last stream while retaining its tab address
-  (`extension/src/lib/candidateModel.ts:353`, `candidateStore.ts:277`). A successful sweep deletes the empty record.
-  The 35-minute figure assumes qualifying activity and successful cleanup. A quiet or closed browser can retain it longer.
+- A4 storage lifetime (Y29). When navigation removes a tab's last stream, the same write clears the stored tab
+  address and keeps the empty record only for its dead-document ids; a successful sweep deletes it. The 35-minute figure assumes qualifying activity and successful cleanup. A quiet or closed browser can retain it longer.
 - A4 review #4 (accepted for A4). If an older signed manifest address (`?v=1`) is requested again after the newer
   same-path address (`?v=2`) was stored in the current epoch, Y10 refreshes the exact match before Y31 checks for
-  rotation (`extension/src/lib/candidateModel.ts:283`). Both are offered, newer first. An expired address may be tried after the live one.
+  rotation (`extension/src/lib/candidateModel.ts:283`). Both are offered, and the refresh gives `?v=1` a new `firstSeen`, so it
+  is ordered after `?v=2` and can fall outside the three candidates tried: if `?v=2` has expired, the working `?v=1`
+  may never be tried.
 - A4 review #6 (accepted for A4). Y20's 5 s overlap assumes the process tree stops within the A3 kill grace
   (`src/main/probe.ts:295`). If the tree kill fails, the probe settles when the grace ends and the old process
   can keep running alongside the next one for longer than 5 s. This behavior predates A4.
@@ -214,5 +215,11 @@
   candidate store reopens the database after a forced close. `sender.documentId` is read on the button path only
   (DR12). A valid recent-set hit is checked before the response headers are read (Y6). In `probe.ts` a
   `Content-Range` total or `Content-Length` that is not a safe integer gives `size: null`; this also reaches the
-  pasted-link file probe (the plan kept it unchanged), where such a size was refused at Add anyway.
+  pasted-link file probe (the plan kept it unchanged): an infinite size was refused at Add, and a finite size above
+  `Number.MAX_SAFE_INTEGER` is now shown as unknown instead of an inexact number.
+- **A4 review loop 2 (2026-11-29, decided by the orchestrator).** A recent-set hit is not used while any store write is
+  pending, for any tab (an add can evict another tab's record, Y11), and the recent set is emptied when the candidate
+  store loses or replaces its database connection. Excluded requests are rejected before a recent-set key is built
+  (Y6). Declined: review pass 2 finding C (an empty record that still carries a page address, written by the code
+  before the loop-1 fix): no released build ever wrote such a record, since A4 was unreleased before that fix.
 - A3-Q1 to Q29 are in section 11 of `docs/plans/2026-11-24-phase2-a3-handoff.md` (frozen).

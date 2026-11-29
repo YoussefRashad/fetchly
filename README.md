@@ -287,9 +287,11 @@ folder. Open the Fetchly icon's popup, type the pairing string from
   uses its own reduced Referer. For repeat requests to the same stream address
   on the same page, the first request headers the extension sees decide whether
   Fetchly sends that Referer or omits it because the browser withheld it.
-  That decision holds until the entry is refreshed (another page or frame
-  requests it, the page changes address, or it is requested again after
-  30 minutes) or a rotating stream address replaces it. If the extension
+  That decision holds for as long as the stored entry does: it changes only
+  when the entry is refreshed (another page or frame requests the address,
+  or it is requested again after 30 minutes or from before the page moved to
+  another address) or a rotating stream address replaces it. An address
+  change alone does not change it. If the extension
   missed the request headers, it uses the reduced tab address when available.
 - **After the extension reloads.** A page that was already open when you
   reloaded or updated the extension, or turned it off and on, keeps a dead copy

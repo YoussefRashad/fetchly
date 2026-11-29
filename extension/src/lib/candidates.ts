@@ -8,11 +8,21 @@
  * 500 keys) and the time of the last sweep (Y29). The lists themselves are in candidateStore.
  *
  * Y6: the sweep-due check is the first statement of every listener but the two runtime ones. After it, a request Y1 or
- * Y5 excludes, and a repeat with a valid recent-set hit while no store write for its tab is pending, cause no store
- * access and no map entry. The hit is looked up before the response headers are read.
+ * Y5 excludes, and a repeat with a valid recent-set hit while no store write is pending (for any tab), cause no store
+ * access and no map entry. Y1's and Y9's cheap checks run before the recent-set key is built (review-2 D); the hit is
+ * looked up before the response headers are read.
  */
 import { reduceReferer } from '../../../src/shared/protocol';
-import { classify, isActiveLifecycle, isConsideredRequest, isDocumentId, isExcludedPath, isFresh, type ResponseDetails } from './candidateModel';
+import {
+  CAND_URL_MAX,
+  classify,
+  isActiveLifecycle,
+  isConsideredRequest,
+  isDocumentId,
+  isExcludedPath,
+  isFresh,
+  type ResponseDetails,
+} from './candidateModel';
 import type { CandidateStore, StoreEffect } from './candidateStore';
 
 /** What the listeners read of a webRequest event. */
@@ -48,7 +58,7 @@ export interface CandidateDeps {
     onRemoved: { addListener(callback: (tabId: number) => void): void };
   };
   runtime: { onStartup: { addListener(callback: () => void): void }; onInstalled: { addListener(callback: () => void): void } };
-  store: Pick<CandidateStore, 'apply' | 'remove' | 'clear' | 'sweep'>;
+  store: Pick<CandidateStore, 'apply' | 'remove' | 'clear' | 'sweep' | 'connectionGeneration'>;
   /** Wall-clock milliseconds (the age rules count in wall time). */
   now(): number;
 }
@@ -65,6 +75,19 @@ const SWEEP_MS = 300_000;
 const isTabId = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 0;
 const isFrameId = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 0;
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null;
+/** Y9's character rule (printable ASCII, no space), as candidateModel applies it. */
+const PRINTABLE_NO_SPACE = /^[\x21-\x7E]+$/u;
+
+/**
+ * Y1 and Y9's cheap checks, before any key is built or header read (review-2 D): a considered type, GET, a tab, an active
+ * document with a valid id, status 200 or 206, and a URL within the length cap and the character rule. `classify` still
+ * runs every rule; this only rejects early.
+ */
+function cheaplyEligible(d: RequestEventDetails): boolean {
+  if (!isConsideredRequest(d) || (d.statusCode !== 200 && d.statusCode !== 206)) return false;
+  const url: unknown = d.url;
+  return typeof url === 'string' && url.length <= CAND_URL_MAX && PRINTABLE_NO_SPACE.test(url);
+}
 
 /** Y7: the browser's Referer, reduced; null when it sent none or it cannot be reduced. */
 function refererOf(headers: RequestEventDetails['requestHeaders']): string | null {
@@ -84,21 +107,24 @@ export function registerCandidates(deps: CandidateDeps): void {
   /** Y29: when the last sweep started; null until the first. */
   let lastSweep: number | null = null;
   /**
-   * Store writes handed over and not yet completed: per tab (apply, remove) and for every tab (sweep, clear). While one
-   * is pending for a tab, a recent-set hit for that tab is not used: the observation goes to the store, so it is applied
-   * after the pending write, in listener order (review-1 #1).
+   * Store writes handed over and not yet completed, for any tab. While one is pending, no recent-set hit is used: the
+   * observation goes to the store, so it is applied after the pending write, in listener order (review-1 #1). Any tab:
+   * an add for another tab can evict this tab's record (Y11, review-2 A).
    */
-  const pendingTabs = new Map<number, number>();
-  let pendingAll = 0;
+  let pending = 0;
+  /** The store's connection generation the recent set was filled under (review-2 B). */
+  let generation = store.connectionGeneration;
 
   const keyOf = (tabId: number, documentId: string, url: string): string => JSON.stringify([tabId, documentId, url]);
-  const writePending = (tabId: number): boolean => pendingAll > 0 || pendingTabs.has(tabId);
 
-  /** Y10: what a completed transaction tells the recent set. */
-  function settled(key: string | null): (effect: StoreEffect) => void {
+  /**
+   * Y10: what a completed transaction tells the recent set. A write handed over under an older connection generation
+   * than the current one is not cached: the data behind that connection may be gone (review-2 B).
+   */
+  function settled(key: string | null, handedOver: number): (effect: StoreEffect) => void {
     return (effect) => {
       if (effect.invalidate) recent.clear();
-      if (key !== null && effect.recent !== null) {
+      if (key !== null && effect.recent !== null && store.connectionGeneration === handedOver) {
         recent.delete(key);
         recent.set(key, effect.recent);
         for (const old of recent.keys()) {
@@ -109,20 +135,13 @@ export function registerCandidates(deps: CandidateDeps): void {
     };
   }
 
-  /** Hands one store write over: it counts as pending for `tabId` (null: every tab) until it completes, then settles. */
-  function write(tabId: number | null, op: Promise<StoreEffect>, key: string | null): void {
-    if (tabId === null) pendingAll += 1;
-    else pendingTabs.set(tabId, (pendingTabs.get(tabId) ?? 0) + 1);
+  /** Hands one store write over: it counts as pending until it completes, then settles. */
+  function write(op: Promise<StoreEffect>, key: string | null): void {
+    pending += 1;
     const done = (): void => {
-      if (tabId === null) {
-        pendingAll -= 1;
-        return;
-      }
-      const left = (pendingTabs.get(tabId) ?? 1) - 1;
-      if (left > 0) pendingTabs.set(tabId, left);
-      else pendingTabs.delete(tabId);
+      pending -= 1;
     };
-    const onEffect = settled(key);
+    const onEffect = settled(key, store.connectionGeneration);
     void op.then(
       (effect) => {
         done();
@@ -137,7 +156,7 @@ export function registerCandidates(deps: CandidateDeps): void {
     if (lastSweep !== null && now - lastSweep < SWEEP_MS && now >= lastSweep) return;
     lastSweep = now;
     recent.clear();
-    write(null, store.sweep(now), null);
+    write(store.sweep(now), null);
   }
 
   /** Y15 (a), (b): a navigation request at onSendHeaders, any method. */
@@ -145,7 +164,7 @@ export function registerCandidates(deps: CandidateDeps): void {
     if (!isTabId(d.tabId) || !isFrameId(d.frameId) || !isActiveLifecycle(d.documentLifecycle)) return;
     recent.clear();
     const event = d.documentLifecycle === undefined ? { type, frameId: d.frameId } : { type, frameId: d.frameId, documentLifecycle: d.documentLifecycle };
-    write(d.tabId, store.apply(d.tabId, event, now), null);
+    write(store.apply(d.tabId, event, now), null);
   }
 
   function onSendHeaders(d: RequestEventDetails): undefined {
@@ -170,21 +189,28 @@ export function registerCandidates(deps: CandidateDeps): void {
     const now = deps.now();
     sweepIfDue(now);
     if (!isObject(d)) return;
+    // Y1, Y9: the cheap rejections come before any key is built or header read (review-2 D).
+    if (!cheaplyEligible(d)) return;
+    const { tabId, documentId, url } = d;
+    if (!isTabId(tabId) || !isDocumentId(documentId)) return;
+    // Review-2 B: the connection was lost or replaced since the recent set was filled; its entries may be gone.
+    if (store.connectionGeneration !== generation) {
+      generation = store.connectionGeneration;
+      recent.clear();
+    }
     // Y6, Y10: the recent set is looked up by (tab, document, URL) before the response headers are read or the response
     // is classified (review-1 #17). The key is the one a stored observation of this event gets: classify keeps the URL
     // and the document id as given.
-    const { tabId, documentId, url } = d;
-    if (!isTabId(tabId) || !isDocumentId(documentId) || typeof url !== 'string') return;
     const key = keyOf(tabId, documentId, url);
     const hit = recent.get(key);
     if (hit !== undefined) {
-      if (isFresh(hit, now) && !writePending(tabId)) return;
+      if (isFresh(hit, now) && pending === 0) return;
       if (!isFresh(hit, now)) recent.delete(key);
     }
     const seen = typeof d.requestId === 'string' ? (referers.get(d.requestId) ?? null) : null;
     const entry = classify(d, seen);
     if (entry === null) return;
-    write(tabId, store.apply(tabId, { type: 'add', entry }, now), keyOf(tabId, entry.documentId, entry.url));
+    write(store.apply(tabId, { type: 'add', entry }, now), key);
   }
 
   /** Y7: the request is over; its Referer is forgotten. */
@@ -204,19 +230,19 @@ export function registerCandidates(deps: CandidateDeps): void {
     sweepIfDue(now);
     if (!isTabId(tabId) || !isObject(changeInfo) || typeof changeInfo.url !== 'string') return;
     recent.clear();
-    write(tabId, store.apply(tabId, { type: 'address', url: changeInfo.url }, now), null);
+    write(store.apply(tabId, { type: 'address', url: changeInfo.url }, now), null);
   });
   // Y14: the tab closed.
   tabs.onRemoved.addListener((tabId) => {
     sweepIfDue(deps.now());
     if (!isTabId(tabId)) return;
     recent.clear();
-    write(tabId, store.remove(tabId), null);
+    write(store.remove(tabId), null);
   });
   // Y14: a browser start or an install, update or enable clears every list.
   const clearAll = (): void => {
     recent.clear();
-    write(null, store.clear(), null);
+    write(store.clear(), null);
   };
   runtime.onStartup.addListener(clearAll);
   runtime.onInstalled.addListener(clearAll);

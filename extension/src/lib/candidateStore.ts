@@ -91,6 +91,11 @@ export interface CandidateStore {
   sweep(now: number): Promise<StoreEffect>;
   /** Y16 at a click: one readonly transaction with one get; nothing is deleted. */
   read(tabId: number, click: Click, now: number): Promise<Candidate[]>;
+  /**
+   * Advances each time the current connection is lost or replaced (a close event, a version change, or an
+   * InvalidStateError from a closed connection), so the data behind it may be gone (review-2 B). Read-only.
+   */
+  readonly connectionGeneration: number;
 }
 
 const DB_NAME = 'fetchly-candidates';
@@ -113,6 +118,15 @@ type Work<T> = (store: CandObjectStoreLike, abort: () => void) => () => T;
 export function createCandidateStore(deps: CandidateStoreDeps): CandidateStore {
   /** The one shared open; reset when it fails or the connection is closed, so a later operation opens again. */
   let opening: Promise<CandDatabaseLike> | null = null;
+  /** See CandidateStore.connectionGeneration. */
+  let generation = 0;
+
+  /** The connection behind `which` is lost: when it is the current one, the next operation opens again (review-1 #15). */
+  function lost(which: Promise<CandDatabaseLike>): void {
+    if (opening !== which) return;
+    opening = null;
+    generation += 1;
+  }
 
   function database(): Promise<CandDatabaseLike> {
     if (opening !== null) return opening;
@@ -138,13 +152,11 @@ export function createCandidateStore(deps: CandidateStoreDeps): CandidateStore {
       request.onsuccess = () => {
         const db = request.result;
         db.onversionchange = () => {
-          if (opening === current) opening = null;
+          lost(current);
           db.close();
         };
         // The browser closed the connection (review-1 #15): the next operation opens again.
-        db.onclose = () => {
-          if (opening === current) opening = null;
-        };
+        db.onclose = () => lost(current);
         resolve(db);
       };
     });
@@ -192,7 +204,7 @@ export function createCandidateStore(deps: CandidateStoreDeps): CandidateStore {
             created = db.transaction(STORE_NAME, mode);
           } catch (e) {
             // A closed connection (no close event seen): this operation fails, the next one opens again.
-            if (isObject(e) && e.name === 'InvalidStateError' && opening === connection) opening = null;
+            if (isObject(e) && e.name === 'InvalidStateError') lost(connection);
             finish(failed);
             return;
           }
@@ -258,6 +270,10 @@ export function createCandidateStore(deps: CandidateStoreDeps): CandidateStore {
   }
 
   return {
+    get connectionGeneration() {
+      return generation;
+    },
+
     apply: (tabId, event, now) =>
       run<StoreEffect>(
         'readwrite',

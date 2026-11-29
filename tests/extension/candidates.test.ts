@@ -3,6 +3,8 @@
  * First three dependencies expose only the addListener methods in §3.1–3.2. store is the
  * apply/remove/clear/sweep subset of CandidateStore; now(): number is wall time in ms.
  * A new registration models a fresh worker over the same database. No cache-inspection API.
+ * Review-2 B adds a readonly store.connectionGeneration counter. Losing the current connection
+ * advances it; the collector clears its recent set before looking up a hit in a new generation.
  */
 import { describe, expect, it, vi } from 'vitest';
 import { registerCandidates } from '../../extension/src/lib/candidates';
@@ -552,4 +554,78 @@ it('review-1 #17: a committed recent hit skips classification and response heade
   } finally {
     classify.mockRestore();
   }
+});
+
+it('review-2 A: tab 1 keeps its repeated manifest when tab 51 has an eviction pending', async () => {
+  async function clickAfterRepeat(holdInsertion: boolean) {
+    const w = world();
+    for (let tabId = 1; tabId <= 50; tabId++) {
+      await observe(w, { tabId });
+      w.clock.advance(1); // Tab 1 is the unique oldest record.
+    }
+    expect(w.disk().size).toBe(50);
+    w.apply.mockClear();
+    await observe(w, { tabId: 1 });
+    expect(w.apply).not.toHaveBeenCalled();
+
+    if (holdInsertion) w.idb.sw.holdAt = 'write';
+    await observe(w, { tabId: 51 });
+    if (holdInsertion) expect(w.idb.held).toHaveLength(1);
+    else expect(w.record(1)).toBeUndefined();
+    await observe(w, { tabId: 1 });
+    w.idb.sw.holdAt = 'none';
+    w.idb.releaseHeld();
+    await flush();
+    return w.store.read(1, click, w.clock.wall);
+  }
+
+  const committedFirst = await clickAfterRepeat(false);
+  expect(committedFirst).toMatchObject([{ url: event().url }]);
+  expect(await clickAfterRepeat(true)).toEqual(committedFirst);
+});
+
+it.each(['forced close', 'InvalidStateError'] as const)('review-2 B: a cached stream is restored after %s', async (fault) => {
+  const w = world();
+  await observe(w);
+  const selected = await w.store.read(7, click, w.clock.wall);
+  expect(selected).toMatchObject([{ url: event().url }]);
+  w.apply.mockClear();
+  await observe(w);
+  expect(w.apply).not.toHaveBeenCalled();
+
+  const db = w.idb.connections[0]!;
+  if (fault === 'forced close') w.idb.forceClose(db);
+  else db.close();
+  w.idb.backing.dbs.delete('fetchly-candidates');
+  await flush();
+  // A silent close becomes visible only when a transaction is attempted.
+  if (fault === 'InvalidStateError') await w.store.read(7, click, w.clock.wall);
+
+  await observe(w);
+  expect(await w.store.read(7, click, w.clock.wall)).toEqual(selected);
+  expect(w.apply).toHaveBeenCalledTimes(1);
+});
+
+it.each([
+  ['64 KiB POST/304', { method: 'POST', statusCode: 304, url: base.padEnd(64 * 1024, 'x') }],
+  ['POST', { method: 'POST' }],
+  ['304', { statusCode: 304 }],
+  ['4097-unit URL', { url: base.padEnd(4097, 'x') }],
+  ['URL containing a space', { url: base + 'live stream.m3u8' }],
+] as const)('review-2 D: %s skips URL serialization and response headers', async (_reason, over) => {
+  const w = world();
+  await flush();
+  const readHeaders = vi.fn(() => []);
+  const response = Object.defineProperty(event(over), 'responseHeaders', { get: readHeaders });
+  const serialize = vi.spyOn(JSON, 'stringify');
+  let serializedUrl: boolean;
+  try {
+    w.events.webRequest.onHeadersReceived.dispatch(response);
+    serializedUrl = serialize.mock.results.some(result => result.type === 'return' && result.value?.includes(response.url));
+  } finally {
+    serialize.mockRestore();
+  }
+  expect(readHeaders).not.toHaveBeenCalled();
+  expect(w.apply).not.toHaveBeenCalled();
+  expect(serializedUrl).toBe(false);
 });
