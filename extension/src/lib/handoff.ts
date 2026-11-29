@@ -1,0 +1,305 @@
+/**
+ * The worker's hand-off handlers (plan 5.2: the message table, X11, X12, X20; section 7; the A3b/A3c boundary of 4.6).
+ *
+ * - fetchly:handoff {} from any frame's content script: the hand-off is built from sender.tab.url and sender.tab.title
+ *   (the message carries no URL), sent with client.call, and the answer goes to frame 0 of the tab as a track or a toast.
+ * - The menu item fetchly-send: the same, built from the click's link, source and frame fields.
+ * - fetchly:poll { requestId } from frame 0: one client.call per poll, answered with pending, done or stop; a poll that
+ *   only the X20 throttle refuses gets { state: 'wait' } at once, and no call (AM1).
+ *
+ * An accepted fetchly:handoff is answered once, after frame 0 has answered its track or toast: { shown: true } when
+ * frame 0 said exactly that, else nothing (also for a hand-off the X12 throttle dropped). The clicking frame's button
+ * comes back at once on { shown: true } (X10, R3).
+ * A refused message gets no reply and causes no work. The one exception is a fetchly:poll refused only by X20, which
+ * gets { state: 'wait' } and causes no work (AM1-2: the sender rules, the key set and the request id are checked
+ * first; a message they refuse never gets a wait). No reply and no tab message holds anything but a request id,
+ * an outcome, a message from the app and a toast key: the client keeps every credential to itself.
+ * The X12 and X20 throttles live in this closure and reset when the worker restarts (A3-Q21).
+ * This module reads the client result by its shape and imports nothing from ./client (E8d).
+ */
+import { OUTCOMES, REQUEST_ID_RE } from '../../../src/shared/protocol';
+import { clickReply, type ToastKey } from './contentModel';
+import { buildHandoff, type HandoffSource, type MenuInfo } from './handoffInput';
+import { pick } from './strings';
+
+type MenuContext = 'link' | 'video' | 'audio';
+type Listener = (message: unknown, sender: unknown, sendResponse: (reply?: unknown) => void) => boolean;
+
+export interface HandoffDeps {
+  runtime: { id: string; onMessage: { addListener(l: Listener): void } };
+  contextMenus: {
+    removeAll(): Promise<void>;
+    create(props: { id: string; title: string; contexts: [MenuContext, ...MenuContext[]]; documentUrlPatterns: string[] }): unknown;
+    onClicked: { addListener(l: (info: unknown, tab?: unknown) => void): void };
+  };
+  tabs: { sendMessage(tabId: number, message: unknown, options: { frameId: number }): Promise<unknown> };
+  i18n: { getUILanguage(): string };
+  /** Structural: the client's `call`, whose result is read by its shape. */
+  client: { call(path: string, body: object): Promise<unknown> };
+  nav: { userAgent: string };
+  /** Monotonic milliseconds (the throttles). */
+  now(): number;
+}
+
+const MENU_ID = 'fetchly-send';
+const HANDOFF_PATH = '/v1/handoff';
+const RESULT_PATH = '/v1/handoff/result';
+/** X12: one hand-off per tab per this many milliseconds. */
+const HANDOFF_GAP_MS = 3000;
+/** X20: one poll call per tab per this many milliseconds. */
+const POLL_GAP_MS = 1000;
+
+type TabMessage = { type: 'fetchly:track'; requestId: string } | { type: 'fetchly:toast'; toast: ToastKey };
+type PollReply = { state: 'pending' } | { state: 'done'; outcome: string; message: string } | { state: 'stop'; toast: ToastKey } | { state: 'wait' };
+type Incoming = { kind: 'handoff' } | { kind: 'poll'; requestId: string };
+interface FromTab {
+  tabId: number;
+  frameId: number;
+  url: string;
+  title: unknown;
+}
+
+const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+const hasExactKeys = (v: Record<string, unknown>, keys: readonly string[]): boolean =>
+  Object.keys(v).length === keys.length && keys.every((k) => Object.hasOwn(v, k));
+const toast = (key: ToastKey): TabMessage => ({ type: 'fetchly:toast', toast: key });
+
+/** The message table: exact own keys. */
+function parseIncoming(m: unknown): Incoming | null {
+  if (!isRecord(m)) return null;
+  if (hasExactKeys(m, ['type']) && m['type'] === 'fetchly:handoff') return { kind: 'handoff' };
+  if (hasExactKeys(m, ['type', 'requestId']) && m['type'] === 'fetchly:poll') {
+    const requestId = m['requestId'];
+    if (typeof requestId === 'string' && REQUEST_ID_RE.test(requestId)) return { kind: 'poll', requestId };
+  }
+  return null;
+}
+
+function isWebUrl(v: unknown): v is string {
+  if (typeof v !== 'string') return false;
+  try {
+    const { protocol } = new URL(v);
+    return protocol === 'http:' || protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+/** N9: this extension's content script in an http(s) tab, with integer tab and frame ids. */
+function senderTab(sender: unknown, runtimeId: string): FromTab | null {
+  if (!isRecord(sender) || sender['id'] !== runtimeId) return null;
+  const tab = sender['tab'];
+  const frameId = sender['frameId'];
+  if (!isRecord(tab) || !Number.isInteger(tab['id']) || !Number.isInteger(frameId) || !isWebUrl(tab['url'])) return null;
+  return { tabId: tab['id'] as number, frameId: frameId as number, url: tab['url'], title: tab['title'] };
+}
+
+/** The menu click's fields, strings only. */
+function menuInfoOf(info: Record<string, unknown>): MenuInfo {
+  const str = (k: string): string | undefined => (typeof info[k] === 'string' ? info[k] : undefined);
+  return { linkUrl: str('linkUrl'), srcUrl: str('srcUrl'), frameUrl: str('frameUrl'), pageUrl: str('pageUrl') };
+}
+
+/** Section 7: the toast of a result that is not ok. Anything not listed is mismatch (N9). */
+function toastOf(r: Record<string, unknown>): ToastKey {
+  switch (r['kind']) {
+    case 'not_paired':
+    case 'unpaired':
+      return 'pairFirst';
+    case 'storage_blocked':
+      return 'storageBlocked';
+    case 'app_not_running':
+      return 'appNotRunning';
+    case 'wrong_program':
+      return 'wrongProgram';
+    case 'stale_proof':
+      return 'tryAgain';
+    case 'too_large_local':
+      return 'badLink';
+    case 'wrong_shape':
+      return 'mismatch';
+    case 'refused':
+      return refusedToast(r['status'], r['token']);
+    default:
+      return 'mismatch';
+  }
+}
+
+/** Section 7, a refused answer: told apart by status and token together, never by the status alone. */
+function refusedToast(status: unknown, token: unknown): ToastKey {
+  if (typeof status !== 'number' || !Number.isInteger(status)) return 'mismatch';
+  if ((status === 401 && token === 'bad_token') || (status === 403 && token === 'bad_origin')) return 'pairFirst';
+  if (status === 429 && token === 'busy') return 'busy';
+  if (status === 429 && token === 'rate_limited') return 'rateLimited';
+  if (status === 503 && token === 'not_ready') return 'notReady';
+  if (status === 404 && token === 'unknown_request') return 'requestLost';
+  // Another 5xx, or a 200 that is not JSON.
+  if ((status >= 500 && status <= 599) || status === 200) return 'appError';
+  return 'mismatch';
+}
+
+/** 4.6: a 200 with exactly { requestId } starts tracking; any other answer is a toast. */
+function handoffMessage(result: unknown): TabMessage {
+  if (!isRecord(result)) return toast('mismatch');
+  if (result['ok'] !== true) return toast(toastOf(result));
+  const value = result['value'];
+  if (isRecord(value) && hasExactKeys(value, ['requestId'])) {
+    const requestId = value['requestId'];
+    if (typeof requestId === 'string' && REQUEST_ID_RE.test(requestId)) return { type: 'fetchly:track', requestId };
+  }
+  return toast('mismatch');
+}
+
+/** 4.6: pending, or done with one of the eight outcomes and a string message; any other answer is stop with a toast. */
+function pollReply(result: unknown): PollReply {
+  if (!isRecord(result)) return { state: 'stop', toast: 'mismatch' };
+  if (result['ok'] !== true) return { state: 'stop', toast: toastOf(result) };
+  const value = result['value'];
+  if (isRecord(value) && hasExactKeys(value, ['state']) && value['state'] === 'pending') return { state: 'pending' };
+  if (isRecord(value) && hasExactKeys(value, ['state', 'outcome', 'message']) && value['state'] === 'done') {
+    const { outcome, message } = value;
+    if (typeof outcome === 'string' && (OUTCOMES as readonly string[]).includes(outcome) && typeof message === 'string') return { state: 'done', outcome, message };
+  }
+  return { state: 'stop', toast: 'mismatch' };
+}
+
+/** NB-e: the sizes of the two throttle maps now (a probe for the specs; the service worker ignores it). */
+export interface HandoffProbe {
+  sizes(): { handoffs: number; polls: number };
+}
+
+export function registerHandoff(deps: HandoffDeps): HandoffProbe {
+  const { runtime, contextMenus, tabs, i18n, client, nav } = deps;
+  /** X12: the time of the last accepted hand-off, per tab. */
+  const lastHandoff = new Map<number, number>();
+  /** X20: per tab, the start of the last accepted poll and whether its call is still running. */
+  const polls = new Map<number, { last: number; inFlight: boolean }>();
+
+  /**
+   * To frame 0 of the tab; resolves with frame 0's answer. A rejection (no content script there, or a dead one) is
+   * swallowed (G12) and resolves with undefined.
+   */
+  function tell(tabId: number, message: TabMessage): Promise<unknown> {
+    try {
+      return Promise.resolve(tabs.sendMessage(tabId, message, { frameId: 0 })).catch(() => undefined);
+    } catch {
+      // Nothing to show the result in; the hand-off itself went on.
+      return Promise.resolve(undefined);
+    }
+  }
+
+  /**
+   * X12, then the call, then one message to frame 0. Resolves with frame 0's answer to that message (R3), or with
+   * undefined for a hand-off the throttle dropped (silently: nothing is told). Never rejects.
+   */
+  function handOff(tabId: number, source: HandoffSource): Promise<unknown> {
+    const now = deps.now();
+    const last = lastHandoff.get(tabId);
+    if (last !== undefined && now - last < HANDOFF_GAP_MS) return Promise.resolve(undefined);
+    const built = buildHandoff(source, nav.userAgent);
+    if (!built.ok) return tell(tabId, toast('badLink'));
+    for (const [id, at] of lastHandoff) if (now - at >= HANDOFF_GAP_MS) lastHandoff.delete(id);
+    lastHandoff.set(tabId, now);
+    return client.call(HANDOFF_PATH, built.handoff).then(
+      (result) => tell(tabId, handoffMessage(result)),
+      // The real client never rejects; if it did, the catch-all.
+      () => tell(tabId, toast('mismatch')),
+    );
+  }
+
+  /**
+   * X20: refused while a call of this tab runs, or within POLL_GAP_MS of the last accepted one. NB-e: an accepted poll
+   * first drops every settled entry that is POLL_GAP_MS old or older (such an entry could refuse nothing).
+   */
+  function acceptPoll(tabId: number): { last: number; inFlight: boolean } | null {
+    const now = deps.now();
+    const entry = polls.get(tabId);
+    if (entry !== undefined && (entry.inFlight || now - entry.last < POLL_GAP_MS)) return null;
+    for (const [id, e] of polls) if (!e.inFlight && now - e.last >= POLL_GAP_MS) polls.delete(id);
+    const next = { last: now, inFlight: true };
+    polls.set(tabId, next);
+    return next;
+  }
+
+  // 1. The message listener. A2's registerHandlers adds its own; each refuses the other's senders.
+  runtime.onMessage.addListener((message, sender, sendResponse) => {
+    const incoming = parseIncoming(message);
+    if (incoming === null) return false;
+    const from = senderTab(sender, runtime.id);
+    if (from === null) return false;
+    if (incoming.kind === 'handoff') {
+      // R3: answered exactly once, after frame 0 has answered: { shown: true } only when frame 0 said exactly that.
+      // Nothing of frame 0's answer is forwarded.
+      void handOff(from.tabId, { source: 'button', tabUrl: from.url, tabTitle: from.title }).then((answer) => {
+        try {
+          if (clickReply(answer) === 'shown') sendResponse({ shown: true });
+          else sendResponse();
+        } catch {
+          // The sending frame is gone; nothing else to do.
+        }
+      });
+      // The reply is asynchronous: keep the channel open.
+      return true;
+    }
+    if (from.frameId !== 0) return false;
+    const entry = acceptPoll(from.tabId);
+    if (entry === null) {
+      // AM1-2: refused only by X20. Answered now with { state: 'wait' }: no call, and the tab's X20 entry stays as it is.
+      const wait: PollReply = { state: 'wait' };
+      try {
+        sendResponse(wait);
+      } catch {
+        // The tab is gone; nothing else to do.
+      }
+      return false;
+    }
+    const answer = (reply: PollReply): void => {
+      entry.inFlight = false;
+      try {
+        sendResponse(reply);
+      } catch {
+        // The tab is gone; nothing else to do.
+      }
+    };
+    client.call(RESULT_PATH, { requestId: incoming.requestId }).then(
+      (result) => answer(pollReply(result)),
+      () => answer({ state: 'stop', toast: 'mismatch' }),
+    );
+    // The reply is asynchronous: keep the channel open.
+    return true;
+  });
+
+  // 2. The menu click listener, before removeAll and before any await (X11, G2): a click that wakes a stopped worker is delivered.
+  contextMenus.onClicked.addListener((info, tab) => {
+    if (!isRecord(info) || info['menuItemId'] !== MENU_ID) return;
+    if (!isRecord(tab) || !Number.isInteger(tab['id'])) return;
+    // The menu click has no reply channel.
+    void handOff(tab['id'] as number, { source: 'menu', info: menuInfoOf(info), tabTitle: tab['title'] });
+  });
+
+  // 3. The menu item, made at every worker start: removeAll, then create once it has settled.
+  const create = (): void => {
+    try {
+      contextMenus.create({
+        id: MENU_ID,
+        title: pick(i18n.getUILanguage()).sendWithFetchly,
+        contexts: ['link', 'video', 'audio'],
+        documentUrlPatterns: ['http://*/*', 'https://*/*'],
+      });
+    } catch {
+      // The listeners stay; the next worker start makes the item again.
+    }
+  };
+  let removed: Promise<void>;
+  try {
+    removed = Promise.resolve(contextMenus.removeAll());
+  } catch (error) {
+    removed = Promise.reject(error);
+  }
+  // A failed removeAll may have left the old item: creating it again would only fail on the duplicate id.
+  removed.then(create, () => undefined);
+
+  return {
+    sizes: () => ({ handoffs: lastHandoff.size, polls: polls.size }),
+  };
+}

@@ -1,7 +1,8 @@
 /**
- * Task 2: extension/src/lib/strings.ts (plan section 5, "Strings"; R2-2).
+ * Task 2: extension/src/lib/strings.ts (plan section 5, "Strings"; R2-2). A3c (T12) flips the count from 27 to 45: the 18 keys of
+ * docs/plans/2026-11-24-phase2-a3-handoff.md section 10 are appended, with their exact English and Arabic texts.
  *
- * Enumeration: the 27 keys of the section 5 table and amendment 2, in table order. `AR` has exactly `EN`'s keys, every value
+ * Enumeration: the 45 keys: the 27 of the section 5 table and amendment 2, then the 18 of A3 section 10, in table order. `AR` has exactly `EN`'s keys, every value
  * is non-empty, and each value equals its table row. `badInput` carries its example code inside fsi() (R2-2).
  * `pick(locale)` goes through `resolveLang('system', locale)`.
  *
@@ -13,7 +14,7 @@ import { describe, expect, it } from 'vitest';
 import { fsi, resolveLang } from '../../src/shared/i18n';
 import { AR, EN, pick } from '../../extension/src/lib/strings';
 
-/** key: [English, Arabic], copied from plan section 5; `mismatch` and `operationRunning` are the rows of amendment 2. */
+/** key: [English, Arabic], copied from plan section 5 (A2) and section 10 (A3); `mismatch` and `operationRunning` are the rows of amendment 2. */
 const TABLE: Record<string, [string, string]> = {
   checking: ['Checking…', 'جارٍ التحقق…'],
   notPaired: ['Not paired', 'غير مربوط'],
@@ -45,19 +46,58 @@ const TABLE: Record<string, [string, string]> = {
   pairAgain: ['Pair again', 'ربط من جديد'],
   checkAgain: ['Check again', 'تحقق مرة أخرى'],
   unpair: ['Unpair', 'إلغاء الربط'],
+  // A3c (plan 2026-11-24-phase2-a3-handoff.md section 10): 18 new keys, all Arabic PROVISIONAL.
+  sendWithFetchly: ['Download with Fetchly', 'تنزيل بـ Fetchly'],
+  sending: ['Sending to Fetchly…', 'جارٍ الإرسال إلى Fetchly…'],
+  working: ['Fetchly is reading the link…', 'Fetchly يقرأ الرابط…'],
+  opened: ['Opened in Fetchly', 'فُتح في Fetchly'],
+  appBusy: ['Fetchly has another window open. Close it and try again.', 'في Fetchly نافذة أخرى مفتوحة. أغلقها وحاول مرة أخرى.'],
+  appUnresponsive: ['Fetchly did not answer. Open its window and try again.', 'Fetchly لم يستجب. افتح نافذته وحاول مرة أخرى.'],
+  protectedLink: ['This video is protected and cannot be downloaded', 'هذا الفيديو محمي ولا يمكن تنزيله'],
+  loginRequired: ['This link needs a sign-in', 'هذا الرابط يحتاج إلى تسجيل الدخول'],
+  loginExpired: ['The saved sign-in for this site has expired', 'انتهت صلاحية تسجيل الدخول المحفوظ لهذا الموقع'],
+  noVideo: ['No downloadable video found on this page', 'لم يُعثر على فيديو قابل للتنزيل في هذه الصفحة'],
+  probeFailed: ['Fetchly could not read this link', 'تعذّر على Fetchly قراءة هذا الرابط'],
+  stillWorking: ['Still working. See the Fetchly window.', 'ما زال العمل جاريًا. راجع نافذة Fetchly.'],
+  notReady: ["Fetchly's download tools are not ready yet", 'أدوات التنزيل في Fetchly غير جاهزة بعد'],
+  badLink: ['This link cannot be sent to Fetchly', 'لا يمكن إرسال هذا الرابط إلى Fetchly'],
+  pairFirst: ['Pair this browser with Fetchly first. Open the Fetchly icon.', 'اربط هذا المتصفح بـ Fetchly أولًا. افتح أيقونة Fetchly.'],
+  requestLost: ['Fetchly no longer has this request. Send it again.', 'لم يعد هذا الطلب موجودًا في Fetchly. أرسله مرة أخرى.'],
+  tryAgain: ['That took too long. Try again.', 'استغرق ذلك وقتًا طويلًا. حاول مرة أخرى.'],
+  closeToast: ['Close', 'إغلاق'],
 };
 const KEYS = Object.keys(TABLE);
 
 describe('strings: EN and AR (section 5)', () => {
-  it('the table in this spec has the 27 keys of the plan and amendment 2', () => {
-    expect(KEYS).toHaveLength(27);
+  it('the table in this spec has the 45 keys: 27 of A2 and amendment 2, 18 of A3', () => {
+    expect(KEYS).toHaveLength(45);
   });
 
-  it('amendment 2: `operationRunning` is a key of both tables, and `Strings` has no other new key', () => {
+  it('A3c: the 18 new keys are in both tables, by name, and are the only growth over A2\'s 27', () => {
+    const NEW_KEYS = [
+      'sendWithFetchly', 'sending', 'working', 'opened', 'appBusy', 'appUnresponsive', 'protectedLink', 'loginRequired', 'loginExpired',
+      'noVideo', 'probeFailed', 'stillWorking', 'notReady', 'badLink', 'pairFirst', 'requestLost', 'tryAgain', 'closeToast',
+    ];
+    expect(NEW_KEYS).toHaveLength(18);
+    for (const k of NEW_KEYS) {
+      expect(Object.keys(EN), k).toContain(k);
+      expect(Object.keys(AR), k).toContain(k);
+    }
+    expect(Object.keys(EN).filter((k) => !NEW_KEYS.includes(k))).toHaveLength(27);
+  });
+
+  it('the seven keys A3 reuses keep their A2 text: busy, rateLimited, appNotRunning, wrongProgram, appError, mismatch, storageBlocked', () => {
+    for (const k of ['busy', 'rateLimited', 'appNotRunning', 'wrongProgram', 'appError', 'mismatch', 'storageBlocked']) {
+      expect((EN as Record<string, string>)[k], k).toBe(TABLE[k]?.[0]);
+      expect((AR as Record<string, string>)[k], k).toBe(TABLE[k]?.[1]);
+    }
+  });
+
+  it('amendment 2: `operationRunning` is a key of both tables; with A3c `Strings` has exactly 45 keys and no other new key', () => {
     expect(Object.keys(EN)).toContain('operationRunning');
     expect(Object.keys(AR)).toContain('operationRunning');
-    expect(Object.keys(EN)).toHaveLength(27);
-    expect(Object.keys(AR)).toHaveLength(27);
+    expect(Object.keys(EN)).toHaveLength(45);
+    expect(Object.keys(AR)).toHaveLength(45);
   });
 
   it('EN has exactly the keys of the section 5 table', () => {

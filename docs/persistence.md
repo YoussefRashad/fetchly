@@ -32,6 +32,10 @@ A failed `pairing.json` write keeps the change in memory and retries on the next
   makes the whole file invalid; it is renamed to `jobs.json.corrupt-<ms>`, the app starts with an empty list and
   says so. Out-of-range meters fall back to 0 or null instead. Empty groups are dropped.
 - A job saved in an active state (`probing`, `downloading`, `merging`) loads as `paused` with `interrupted: true`.
+- A3 (M1) added three `Job` fields: `referer`, `userAgent` and `oneShotLogin`. An absent key loads as `null`, `null` and
+  `false`. A Referer or User-Agent that is not valid loads as `null`. A non-boolean `oneShotLogin` makes the file
+  invalid, so it is set aside. `version` stays 1, and an older build loads the file and drops the three keys on its next
+  save, because jobs are rebuilt from known keys only (`validate.ts`).
 - `settings.json`: a missing or unreadable file gives all defaults; each invalid field gives its default.
 - `pairing.json`: an invalid or unreadable file is set aside as `pairing.json.corrupt-<ms>` with a notice;
   entries for another port are ignored without rewriting the file.

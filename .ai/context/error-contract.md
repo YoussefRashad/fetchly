@@ -6,7 +6,7 @@ Fetchly has three error surfaces. Each has one shape; do not invent a fourth.
 
 - Body: `{"error": <token>}` as JSON (`ErrorBody`, `src/shared/protocol.ts`). Tokens are a closed union
   (`ErrorToken`); add a token there before producing it.
-- Tokens produced today, by check (`src/main/server/server.ts`, `routes.ts`):
+- Tokens produced today, by check (`src/main/server/server.ts`, `routes.ts`, `handoffRoutes.ts`):
 
 | Token | Status | When |
 |---|---|---|
@@ -23,11 +23,107 @@ Fetchly has three error surfaces. Each has one shape; do not invent a fourth.
 | `bad_code` | 401 | Wrong pairing code |
 | `pairing_closed` | 403 | No live code (none opened, expired, or closed after 5 wrong tries), or 4 pairings already |
 | `unknown_pairing` | 404 | `/v1/hello` for an unknown pairing id |
+| `unknown_request` | 404 | `/v1/handoff/result` for an id that is unknown, expired (330 s after `done`) or made by another pairing |
+| `busy` | 429 | `/v1/handoff` while another hand-off holds the slot (a link is being read, or its dialog is open) |
+| `not_ready` | 503 | `/v1/handoff` before the engines have made a queue |
 
-- Declared but not produced on `main` yet: `busy`, `not_ready`, `unknown_request`, `storage_unavailable`,
-  `bad_site` (planned Phase 2 routes).
+- Declared but not produced yet: `storage_unavailable`, `bad_site` (planned Phase 2 routes).
 - A handler that throws gets no answer: the socket is destroyed with zero bytes. Node's own parser errors give a
   bare 400, 408, 413 or 431 with no body.
+
+### Hand-off routes (A3)
+
+`src/main/server/handoffRoutes.ts`; both are token routes, registered after the A1 routes. A route's own body check
+runs after the server's checks and before the slot (`src/main/handoff.ts`) is asked. No error body names a field or
+echoes a value.
+
+`POST /v1/handoff` (limit `LARGE_BODY_LIMIT`, 512 KiB). Body: exactly `source`, `url`, `pageTitle`, `referer`,
+`userAgent`, `candidates`, `cookies`.
+
+| Answer | When |
+|---|---|
+| `200 { requestId }` | Accepted; the link is being read. `requestId` is 22 base64url characters |
+| `400 bad_request` | A key missing or extra; `source` not `button` or `menu`; `url` empty, over 8192 UTF-16 units, not http(s), with userinfo or a control character; `referer` non-null for `button`, or not reducible (a query or fragment is dropped, not refused); `userAgent` not 1 to 512 printable ASCII characters; `pageTitle` empty, over 512 units or with a control character; `candidates` not `[]`; `cookies` not `null` (A4 and A5 relax the last two). `null` is accepted for `pageTitle`, `referer` and `userAgent` |
+| `429 busy` | The slot is taken; the app window is shown |
+| `503 not_ready` | No queue yet |
+
+`POST /v1/handoff/result` (limit 64 KiB). Body: exactly `{ requestId }` (else `400 bad_request`).
+
+| Answer | When |
+|---|---|
+| `200 { state: 'pending' }` | The slot still exists and has no outcome |
+| `200 { state: 'done', outcome, message }` | Final |
+| `404 unknown_request` | Unknown id, an id more than 330 s after its `done`, an id made by another pairing, or after an app restart (results live in memory) |
+
+Outcomes the app produces (`OUTCOMES`, `src/shared/protocol.ts`): `opened` (the dialog was shown, not that a job was
+added), `app_busy` (the window declined: the app's own add dialog, or the install screen, was showing), `app_unresponsive` (no acknowledgement
+within 10 s, the window went away before showing the dialog, or the app quit), `protected`, `login_required`
+(`message` is `sign in needed`) and `probe_failed`. `no_video` and `login_expired` are in the list but not produced yet
+(A4, A6). `message` is `''` except for `login_required` and `probe_failed`.
+
+The `probe_failed` `message` takes this path (X19): `safeMessage` (`src/main/handoff.ts`) gives the probe's reason
+(`ProbeError.reason`) only when `isAppReason` (`src/main/appReason.ts`, re-exported by `src/main/probe.ts`) says it is
+word for word one of Fetchly's own fixed
+texts; anything else gives `could not read the video information` (`UNREADABLE`). The test is `===`, with no trim, case
+fold or normalisation, so the page receives only one of Fetchly's own texts: a tool line passes only when it is word for
+word one of them, and then it is that text; any other yt-dlp error line, a host, a video id, a path or a query gives
+`UNREADABLE`. The result entry holds the message, the route returns it as `200 { state: 'done', ... }`, and the
+server writes that JSON. Every fixed text is a value of one `as const` table, `TEXTS` in `src/main/appReason.ts`, under
+its own key (`PRIVATE` is a key, `private` its value), and is exported from there under that key's name; `probe.ts` and
+`ytdlp/parse.ts` re-export the names below with the same values. The fixed texts, and where each is used:
+
+| Text | Source |
+|---|---|
+| The reasons of the `RULES` rows: `protected`, `login required`, `unavailable in region`, `private`, `removed`, `disk full`, `cannot write to folder`, `unsupported site` | `PROTECTED`, `LOGIN_REQUIRED`, `REGION_BLOCKED`, `PRIVATE`, `REMOVED`, `DISK_FULL`, `CANNOT_WRITE`, `UNSUPPORTED_SITE` (`appReason.ts`), one per row of `RULES` (`src/main/ytdlp/parse.ts`); `RULE_REASONS` is built from `RULES`. `parse.ts` re-exports the first two |
+| `download failed` | `GENERIC_FAILURE` (`appReason.ts`, re-exported by `parse.ts`): `classifyError` when no `ERROR:` line has a message |
+| `yt-dlp stopped before it could read the link. Try again.`, `could not read the video information`, `timed out reading the link`, `yt-dlp is not installed` | `STOPPED_EARLY`, `UNREADABLE`, `TIMED_OUT`, `NOT_INSTALLED` (`appReason.ts`, re-exported by `src/main/probe.ts`) |
+| `could not reach the server`, `this link is a web page, not a file` | `UNREACHABLE`, `WEB_PAGE` (`appReason.ts`, re-exported by `probe.ts`): the plain-file request |
+| `server answered N`, N from 100 to 999 | `serverAnswered(status)` (`appReason.ts`, re-exported by `probe.ts`); `isAppReason` accepts exactly `/^server answered [1-9][0-9]{2}$/`. N is the one value chosen outside Fetchly (the status the site sent) |
+
+A tool line that is exactly one of these texts passes, since what reaches the page is then Fetchly's own text.
+`unsupported site` is on the list although `probeUrl` never throws it (a link yt-dlp calls unsupported is tried as a
+plain file). A thrown value that is not a `ProbeError` also gives `UNREADABLE`. `protected` and `login required` never
+pass through `safeMessage`: they become their own outcomes. The checks that came first (a string, at most 300 UTF-16
+units, no control or bidi character, no `://`, none of `/ \ ? # & = %`) stay in front of the list as defence in depth.
+
+The app's own add dialog is not filtered: `linkProblem` (`describe`, `src/main/ipc.ts`) still carries the raw
+`ProbeError.reason`, tool text included, to the renderer.
+
+How a new reason stays visible (amendment 5). `isAppReason` accepts the values of `TEXTS` (a set built once from that
+literal when `appReason.ts` loads; nothing adds to it) and the `server answered N` pattern. The exported texts are typed
+`AppReason`, a branded `string`. `ProbeError`'s constructor (`probe.ts`) takes only an `AppReason` or a `ToolReason`,
+and its `reason` is a `readonly` `string`. `toolReason(text)` marks a text that may be a tool's own line; it is an
+identity at run time, and its one use under `src/` is `classifyError`'s site in `probeUrl`. So `npm run typecheck`
+rejects a `ProbeError` (or, inside the probe's `run`, a `killOnce`) built from a literal, a template or any plain
+`string`. The reason column of `RULES` (`src/main/ytdlp/parse.ts`) is typed `AppReason`, so a plain string or a tool
+text there does not compile either. `tsc` does not reject every wrong reason there: a `serverAnswered(...)` result is
+also an `AppReason` and compiles, and for a number outside 100 to 999 it is not an accepted text. The run-time checks in
+`tests/appReason.test.ts` (every `RULE_REASONS` entry satisfies `isAppReason`) catch that (`TODO.md`, A3 non-blocking
+follow-ups). `tests/types/appReason.types.ts` pins the forms that can be written from outside. The guard spec `tests/guards/appReasonBrand.test.ts` checks what `tsc` cannot,
+in every `.ts` and `.tsx` file under `src/`: `toolReason` is imported and called once, only in `probe.ts`; no `as` or
+angle-bracket assertion and no type predicate names `AppReason` or `ToolReason` outside `appReason.ts`; no class
+extends `ProbeError`; the accepted set is built only from `TEXTS`. So an honest mistake fails a gate instead of
+silently falling to `UNREADABLE`. Neither `tsc` nor the guard catches the accepted limits listed in `TODO.md`
+(amendment 5, AM5-6). Neither is a security boundary; `isAppReason` in `safeMessage` is.
+
+The extension turns these answers into toasts (`extension/src/lib/handoff.ts`, by status and token together, never by
+the status alone):
+
+| Answer | Toast key |
+|---|---|
+| `401 bad_token`, `403 bad_origin`; client results `not_paired`, `unpaired` | `pairFirst` |
+| `429 busy` / `429 rate_limited` | `busy` / `rateLimited` |
+| `503 not_ready` / `404 unknown_request` | `notReady` / `requestLost` |
+| Another `5xx`, or a `200` that is not JSON | `appError` |
+| Client results `storage_blocked`, `app_not_running`, `wrong_program`, `stale_proof`, `too_large_local` | `storageBlocked`, `appNotRunning`, `wrongProgram`, `tryAgain`, `badLink` |
+| `wrong_shape`, and anything not listed (`400`, `403 bad_host`, `404 not_found`, `405`, `413`, `415`, status 0) | `mismatch` |
+| `done` outcomes `opened`, `app_busy`, `app_unresponsive`, `no_video`, `protected`, `login_required`, `login_expired`, `probe_failed` | `opened`, `appBusy`, `appUnresponsive`, `noVideo`, `protectedLink`, `loginRequired`, `loginExpired`, `probeFailed` |
+
+A `probe_failed` toast shows `message` under its title only when it is 1 to 300 units with no control or bidi
+character; an outcome outside `OUTCOMES` is `mismatch`.
+
+Inside the extension the worker also answers the content script's poll with `pending`, `done`, `stop` or `wait`;
+that is not a wire reply. See `critical-modules.md`, section 1.
 
 ## 2. IPC (renderer-facing)
 

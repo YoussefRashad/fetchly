@@ -87,6 +87,11 @@ export const EN = {
     'download was removed': 'download was removed',
     'the download service stopped': 'the download service stopped',
     'the download service is not running': 'the download service is not running',
+    'the sign-in sent with this link was not kept; send it again from the browser':
+      'the sign-in sent with this link was not kept; send it again from the browser',
+    'could not start the download': 'could not start the download',
+    'This link from the browser is no longer open. Send it again from the browser.':
+      'This link from the browser is no longer open. Send it again from the browser.',
     'could not reach the server': 'could not reach the server',
     'this link is a web page, not a file': 'this link is a web page, not a file',
     'yt-dlp stopped before it could read the link. Try again.': 'yt-dlp stopped before it could read the link. Try again.',

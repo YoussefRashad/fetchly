@@ -4,6 +4,8 @@
  * it has no Node imports.
  */
 
+import { CONTROL } from './text';
+
 export const PROTOCOL = 1;
 
 /** The port the server listens on when settings.json holds none, or an invalid one (never clamped). */
@@ -40,6 +42,41 @@ export const MAX_PAIRINGS = 4;
 
 /** proofKey = HMAC-SHA256(key = the token's ASCII bytes, message = this text). */
 export const PROOF_KEY_LABEL = 'fetchly-server-proof-v1';
+
+/** The longest Referer, in UTF-16 code units, before and after reduceReferer. */
+export const REFERER_MAX = 2048;
+/** The longest User-Agent, in characters (all ASCII, so also UTF-16 units and bytes). */
+export const UA_MAX = 512;
+
+const PRINTABLE_NO_SPACE = /^[\x21-\x7E]+$/u;
+const PRINTABLE = /^[\x20-\x7E]+$/u;
+
+/**
+ * The Referer A3 sends and stores: origin + pathname of an http(s) URL, so no query, no hash and no userinfo.
+ * null for a non-string, more than REFERER_MAX UTF-16 units, a control character, an unparsable text, a scheme
+ * other than http(s), or userinfo; and when the result is longer than REFERER_MAX, is not printable ASCII without
+ * spaces, or holds a `"` (aria2 rewrites it, PA3-6b). Never throws. A stored value is valid when it equals its own
+ * reduction.
+ */
+export function reduceReferer(raw: unknown): string | null {
+  if (typeof raw !== 'string' || raw.length > REFERER_MAX || CONTROL.test(raw)) return null;
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
+  if (url.username !== '' || url.password !== '') return null;
+  const reduced = url.origin + url.pathname;
+  if (reduced.length > REFERER_MAX || !PRINTABLE_NO_SPACE.test(reduced) || reduced.includes('"')) return null;
+  return reduced;
+}
+
+/** A User-Agent A3 accepts: 1 to UA_MAX characters, each printable ASCII (U+0020 to U+007E). Never throws. */
+export function isUserAgent(v: unknown): v is string {
+  return typeof v === 'string' && v.length >= 1 && v.length <= UA_MAX && PRINTABLE.test(v);
+}
 
 /** Bidirectional formatting characters: U+200E, U+200F, U+202A..U+202E, U+2066..U+2069. */
 export const BIDI = /[‎‏‪-‮⁦-⁩]/u;
@@ -124,3 +161,66 @@ export interface StatusResponse {
 /** POST /v1/unpair. */
 export type UnpairRequest = Record<string, never>;
 export type UnpairResponse = Record<string, never>;
+
+/** The longest hand-off url, in UTF-16 code units. */
+export const URL_MAX = 8192;
+/** The longest page title, in UTF-16 code units. */
+export const TITLE_MAX = 512;
+/** The most candidates in one hand-off (A4; A3 accepts only []). */
+export const CANDIDATES_MAX = 20;
+/** The most cookies in one hand-off (A5; A3 accepts only null). */
+export const COOKIES_MAX = 300;
+/** The longest `message` of a hand-off result, in UTF-16 code units. */
+export const MESSAGE_MAX = 300;
+/** A hand-off request id: 16 random bytes, base64url without padding. */
+export const REQUEST_ID_RE = /^[A-Za-z0-9_-]{22}$/u;
+
+/** Every outcome of a hand-off (architecture section 3). */
+export const OUTCOMES = ['opened', 'app_busy', 'app_unresponsive', 'no_video', 'protected', 'login_required', 'login_expired', 'probe_failed'] as const;
+export type Outcome = (typeof OUTCOMES)[number];
+
+/** A media URL the browser saw (A4). */
+export interface Candidate {
+  url: string;
+  kind: 'file' | 'hls' | 'dash';
+  /** The Referer the browser sent for this URL. */
+  referer: string | null;
+  contentType: string | null;
+  /** Content-Length; null = unknown. */
+  size: number | null;
+}
+
+/** One site cookie (A5, menu only). */
+export interface WireCookie {
+  name: string;
+  value: string;
+  domain: string;
+  hostOnly: boolean;
+  path: string;
+  secure: boolean;
+  httpOnly: boolean;
+  /** Unix seconds; null = a session cookie. */
+  expires: number | null;
+}
+
+/** POST /v1/handoff (token). */
+export interface Handoff {
+  source: 'button' | 'menu';
+  /** button: the tab's URL; menu: the link or media URL. */
+  url: string;
+  pageTitle: string | null;
+  /** menu: the URL of the frame holding the link; null for button. */
+  referer: string | null;
+  /** The browser's User-Agent. */
+  userAgent: string | null;
+  /** A4; [] before A4 and for menu. */
+  candidates: Candidate[];
+  /** A5, menu only; null = not sent. */
+  cookies: WireCookie[] | null;
+}
+export interface HandoffAccepted {
+  requestId: string;
+}
+
+/** POST /v1/handoff/result (token): body `{ requestId }`. */
+export type HandoffResult = { state: 'pending' } | { state: 'done'; outcome: Outcome; message: string };

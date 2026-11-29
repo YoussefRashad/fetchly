@@ -34,6 +34,9 @@ apply. `probing`, `downloading` and `merging` are active: they hold a queue slot
   verb (`pause`, `resume`, `cancel`, `Queue.group`) runs the same verb on every item of the group.
 - Automatic retry: a retryable failure with fewer than 3 attempts goes back to `queued` with reason
   "retrying (n/3)", after 5 s, 20 s, then 60 s. A final error fails the job with its reason.
+- Before an engine starts, the queue asks for the job's run extras (`extrasFor`). If that throws, the job goes
+  `queued → probing → failed` with the reason of an `ExtrasError`; any other throw gives the fixed "could not start the download". No engine call is made,
+  `attempts` is unchanged, and the freed slot goes to the next queued job.
 - Pause frees the slot only after the engine confirms the stop; otherwise the user is told the pause was not
   confirmed and the job keeps its slot.
 - A finished file gets Mark-of-the-Web before the job shows as `done`.

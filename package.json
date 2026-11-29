@@ -13,7 +13,7 @@
     "dev": "electron-vite dev",
     "build": "electron-vite build",
     "start": "electron-vite preview",
-    "build:ext": "vite build --config extension/vite.config.mjs",
+    "build:ext": "vite build --config extension/vite.config.mjs && vite build --config extension/vite.content.config.mjs",
     "dist:portable": "npm run build && node scripts/app-icon.mjs out/app-icon/icon.png && electron-builder --win portable --x64 --publish never",
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json && tsc --noEmit -p tsconfig.ext.json",
     "lint": "eslint .",

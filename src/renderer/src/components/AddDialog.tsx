@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type { ProbeResult, Settings } from '../../../shared/types';
 import { errorText } from '../errors';
 import { formatBytes } from '../format';
@@ -8,11 +8,38 @@ import { decodeQuality, encodeQuality, parseLangs, qualityOptions } from './qual
 interface Props {
   url: string;
   probe: ProbeResult;
+  /** The browser hand-off this dialog shows (main then uses its stored link); null for a pasted link. */
+  handoffId: string | null;
   settings: Settings;
   onClose(): void;
 }
 
-export function AddDialog({ url, probe, settings, onClose }: Props) {
+export function AddDialog({ url, probe, handoffId, settings, onClose }: Props) {
+  // A hand-off dialog tells main it is showing; false means that hand-off has ended, so the dialog closes. A failed call
+  // closes it too: main cannot have recorded the dialog as shown.
+  useEffect(() => {
+    if (handoffId === null) return;
+    let current = true;
+    void window.fetchly.handoffShown(handoffId).then(
+      (live) => {
+        if (current && !live) onClose();
+      },
+      () => {
+        if (current) onClose();
+      },
+    );
+    return () => {
+      current = false;
+    };
+    // Once per hand-off: onClose is a new function on every render of the parent.
+  }, [handoffId]);
+
+  function close() {
+    // A failed close is ignored: the dialog closes either way.
+    if (handoffId !== null) void window.fetchly.handoffClose(handoffId).catch(() => undefined);
+    onClose();
+  }
+
   const maxHeight = probe.kind === 'media' && probe.heights.length > 0 ? Math.max(...probe.heights) : null;
   const options = useMemo(() => qualityOptions(maxHeight), [maxHeight]);
   const preferred = encodeQuality(settings.defaultQuality);
@@ -51,6 +78,7 @@ export function AddDialog({ url, probe, settings, onClose }: Props) {
       subtitleLangs: probe.kind === 'file' ? [] : parseLangs(langs),
       dir,
       selectedIndexes: probe.kind === 'playlist' ? [...selected].sort((a, b) => a - b) : null,
+      handoffId,
     });
     setBusy(false);
     if (res.ok) onClose();
@@ -140,7 +168,7 @@ export function AddDialog({ url, probe, settings, onClose }: Props) {
           </p>
         )}
         <div className="dialog-actions">
-          <button type="button" onClick={onClose}>
+          <button type="button" onClick={close}>
             {S.close}
           </button>
           <button type="button" className="primary" disabled={busy || nothingSelected || dir.trim() === ''} onClick={() => void submit()}>
