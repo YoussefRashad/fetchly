@@ -162,8 +162,18 @@ function BrowserPanel({ draftPort }: { draftPort: number }) {
   );
 }
 
-export function SettingsDialog({ settings, onSaved, onNotice, onClose, initialSection, inert }: Props) {
+export function SettingsDialog({ settings, onSaved, onNotice, onClose: closeDrawer, initialSection, inert }: Props) {
   const root = useRef<HTMLDivElement>(null);
+  // True while a Save is pending: the drawer then refuses to close, so it cannot be reopened over a stale draft or
+  // remounted by that Save's language change (amendment 2, A4). The close function reads the ref (Esc's document
+  // listener keeps the first render's function); the state disables Save and Close.
+  const savingRef = useRef(false);
+  const [saving, setSaving] = useState(false);
+  // Esc (both handlers) and the Close button all go through this.
+  const onClose = (): void => {
+    if (savingRef.current) return;
+    closeDrawer();
+  };
   const onKeyDown = useDialogFocus(root, onClose, SETTINGS_RETURN_FOCUS);
   const [draft, setDraft] = useState(settings);
   const [langs, setLangs] = useState(settings.subtitleLangs.join(', '));
@@ -205,17 +215,26 @@ export function SettingsDialog({ settings, onSaved, onNotice, onClose, initialSe
   }
 
   async function save() {
+    savingRef.current = true;
+    setSaving(true);
     setError(null);
-    const res = await window.fetchly.setSettings({ ...draft, subtitleLangs: parseLangs(langs) });
-    const { saved, notice, failure } = settingsOutcome(res);
-    if (failure !== null) {
-      if (mounted.current) setError(errorText(failure));
-      return;
+    try {
+      const res = await window.fetchly.setSettings({ ...draft, subtitleLangs: parseLangs(langs) });
+      const { saved, notice, failure } = settingsOutcome(res);
+      if (failure !== null) {
+        if (mounted.current) setError(errorText(failure));
+        return;
+      }
+      // Saved: the window takes the new settings (and language) first, so App shows the notice in that language. Both
+      // run even if the drawer is gone, since the settings were saved; only closing is skipped then.
+      if (saved !== null) onSaved(saved);
+      if (notice !== null) onNotice(notice);
+    } finally {
+      // Cleared however the call settles (a rejection too), so Esc and Close work again.
+      savingRef.current = false;
+      if (mounted.current) setSaving(false);
     }
-    // Saved: the window takes the new settings (and language) first, so App shows the notice in that language. Both run
-    // even after the drawer closed, since the settings were saved; only closing is skipped then.
-    if (saved !== null) onSaved(saved);
-    if (notice !== null) onNotice(notice);
+    // Reached only for a saved result (a failure returned, a rejection threw); the flag is clear, so onClose closes.
     if (mounted.current) onClose();
   }
 
@@ -369,10 +388,10 @@ export function SettingsDialog({ settings, onSaved, onNotice, onClose, initialSe
           </p>
         )}
         <div className="dialog-actions">
-          <button type="button" onClick={onClose}>
+          <button type="button" disabled={saving} onClick={onClose}>
             {S.close}
           </button>
-          <button type="button" className="primary" onClick={() => void save()}>
+          <button type="button" className="primary" disabled={saving} onClick={() => void save()}>
             {S.save}
           </button>
         </div>
