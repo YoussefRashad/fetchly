@@ -159,6 +159,7 @@ describe('the save error (D2.4): the second text match', () => {
       settings: makeSettings(),
       straysCleared: true,
       setTimer: () => undefined,
+      extrasFor: () => null,
     });
     const told: (string | null)[] = [];
     queue.onSaveState((state) => told.push(state));

@@ -1,9 +1,15 @@
 /**
  * Task 1: the shell's static contract (plan section 2, DV1, DV2, E1, E8d, R2-3). These specs read files; they run nothing of the extension.
  *
+ * A3c (T12) flips, all planned (docs/plans/2026-11-24-phase2-a3-handoff.md 5.1, X13, section 5.3 T12): `permissions` is ["contextMenus"],
+ * `host_permissions` gains http://*\/* and https://*\/*, `content_scripts` is the one entry for content.js, so the manifest has ten keys;
+ * `contextMenus` and `content_scripts` leave the banned lists (storage, cookies, webRequest, tabs, scripting, activeTab stay banned);
+ * `build:ext` runs the second Vite pass. New cases check that the A3c sources exist and how service-worker.ts wires them.
+ *
  * Enumerations:
- *  - Manifest top-level keys (9): manifest_version, name, description, version, action, background, permissions, host_permissions, incognito.
- *    Keys a manifest could gain that A2 must not have (all of that kind): content_scripts, optional_permissions, optional_host_permissions,
+ *  - Manifest top-level keys (10 since A3c): manifest_version, name, description, version, action, background, permissions, host_permissions,
+ *    incognito, content_scripts.
+ *    Keys a manifest could gain that A3 must not have (all of that kind): optional_permissions, optional_host_permissions,
  *    web_accessible_resources, externally_connectable, commands, options_page, options_ui, content_security_policy, side_panel, devtools_page,
  *    declarative_net_request, oauth2, key, update_url; and any extra permission, `storage` above all (DV2).
  *  - Forbidden source tokens under extension/src (10, plan Task 1): innerHTML, outerHTML, insertAdjacentHTML, eval(, new Function,
@@ -38,20 +44,38 @@ const LIB_FILES = SRC_FILES.filter((f) => /^extension\/src\/lib\/[^/]+\.ts$/u.te
 describe('extension/manifest.json (section 2, DV2)', () => {
   const m = json('extension/manifest.json');
 
-  it('has exactly the nine top-level keys', () => {
-    expect(Object.keys(m).sort()).toEqual(['action', 'background', 'description', 'host_permissions', 'incognito', 'manifest_version', 'name', 'permissions', 'version']);
+  it('has exactly the ten top-level keys (A3c adds content_scripts)', () => {
+    expect(Object.keys(m).sort()).toEqual(['action', 'background', 'content_scripts', 'description', 'host_permissions', 'incognito', 'manifest_version', 'name', 'permissions', 'version']);
   });
 
-  it('has the section 2 value for each key', () => {
+  it('has the section 2 value for each key, and A3 5.1\'s permissions, host_permissions and content_scripts', () => {
     expect(m['manifest_version']).toBe(3);
     expect(m['name']).toBe('Fetchly');
     expect(typeof m['description']).toBe('string');
     expect((m['description'] as string).trim()).not.toBe('');
     expect(m['action']).toEqual({ default_popup: 'popup.html' });
     expect(m['background']).toEqual({ service_worker: 'service-worker.js', type: 'module' });
-    expect(m['permissions']).toEqual([]);
-    expect(m['host_permissions']).toEqual(['http://127.0.0.1/*']);
+    expect(m['permissions']).toEqual(['contextMenus']);
+    // The three host patterns, in any order, each once: the loopback server and the two web schemes of the content script (DV3).
+    expect([...(m['host_permissions'] as string[])].sort()).toEqual(['http://*/*', 'http://127.0.0.1/*', 'https://*/*']);
     expect(m['incognito']).toBe('not_allowed');
+  });
+
+  it('content_scripts is one entry: both web schemes, content.js, every frame, document_idle, and no other key', () => {
+    const scripts = m['content_scripts'] as Record<string, unknown>[];
+    expect(scripts).toHaveLength(1);
+    const [only] = scripts as [Record<string, unknown>];
+    expect(Object.keys(only).sort()).toEqual(['all_frames', 'js', 'matches', 'run_at']);
+    expect([...(only['matches'] as string[])].sort()).toEqual(['http://*/*', 'https://*/*']);
+    expect(only['js']).toEqual(['content.js']);
+    expect(only['all_frames']).toBe(true);
+    expect(only['run_at']).toBe('document_idle');
+  });
+
+  it('every content script match pattern is also a host permission, and the extension asks for no wider access (no <all_urls>, no *://, no file:)', () => {
+    const hosts = m['host_permissions'] as string[];
+    for (const p of (m['content_scripts'] as { matches: string[] }[])[0]?.matches ?? []) expect(hosts, p).toContain(p);
+    expect(read('extension/manifest.json')).not.toMatch(/<all_urls>|"\*:\/\/|"file:|"ftp:|"wss?:/u);
   });
 
   it('has the version of package.json, and it is a Chrome-valid version (one to four dot-separated integers)', () => {
@@ -59,10 +83,9 @@ describe('extension/manifest.json (section 2, DV2)', () => {
     expect(String(m['version'])).toMatch(/^(0|[1-9]\d{0,4})(\.(0|[1-9]\d{0,4})){0,3}$/u);
   });
 
-  it('holds no `storage` permission, no content script and none of the other keys A3 to A6 add', () => {
+  it('holds no `storage` permission and none of the other keys A4 to A6 add (A3c: content_scripts and contextMenus are allowed now)', () => {
     const text = read('extension/manifest.json');
     for (const key of [
-      'content_scripts',
       'optional_permissions',
       'optional_host_permissions',
       'web_accessible_resources',
@@ -81,7 +104,11 @@ describe('extension/manifest.json (section 2, DV2)', () => {
       expect(Object.keys(m), key).not.toContain(key);
       expect(text, key).not.toContain(`"${key}"`);
     }
-    expect(text).not.toMatch(/"(storage|unlimitedStorage|cookies|webRequest|tabs|activeTab|scripting|contextMenus|downloads|nativeMessaging)"/u);
+    expect(text).not.toMatch(/"(storage|unlimitedStorage|cookies|webRequest|tabs|activeTab|scripting|downloads|nativeMessaging)"/u);
+    for (const banned of ['storage', 'unlimitedStorage', 'cookies', 'webRequest', 'tabs', 'activeTab', 'scripting', 'downloads', 'nativeMessaging']) {
+      expect(m['permissions'], banned).not.toContain(banned);
+      expect(m['host_permissions'], banned).not.toContain(banned);
+    }
     expect(m['permissions']).not.toContain('storage');
   });
 
@@ -91,9 +118,12 @@ describe('extension/manifest.json (section 2, DV2)', () => {
     expect(text).not.toContain('\r');
   });
 
-  it('names files that the sources provide: popup.html next to it, and a service worker entry in src', () => {
+  it('names files that the sources provide: popup.html next to it, a service worker entry and the content script entry in src', () => {
     expect(existsSync(join(ROOT, 'extension', 'popup.html'))).toBe(true);
     expect(existsSync(join(ROOT, 'extension', 'src', 'service-worker.ts'))).toBe(true);
+    // content.js is built from src/content.ts by the second pass (X13).
+    expect(existsSync(join(ROOT, 'extension', 'src', 'content.ts'))).toBe(true);
+    expect(existsSync(join(ROOT, 'extension', 'vite.content.config.mjs'))).toBe(true);
   });
 });
 
@@ -150,6 +180,11 @@ describe('the sources under extension/src (section 2, Task 1)', () => {
       'lib/view.ts',
       'lib/popupModel.ts',
       'lib/strings.ts',
+      // A3c (plan 5.1): the content script's glue and the three new lib modules.
+      'content.ts',
+      'lib/handoff.ts',
+      'lib/handoffInput.ts',
+      'lib/contentModel.ts',
     ]) expect(SRC_FILES, f).toContain(`extension/src/${f}`);
   });
 
@@ -320,10 +355,90 @@ describe('the sources under extension/src (section 2, Task 1)', () => {
   });
 });
 
+describe('A3c wiring and module boundaries (plan 5.1, 5.2, section 6)', () => {
+  const sf = (f: string): ts.SourceFile => ts.createSourceFile(f, read(f), ts.ScriptTarget.ES2022, true, ts.ScriptKind.TS);
+  const importSpecs = (f: string): string[] => {
+    const out: string[] = [];
+    ts.forEachChild(sf(f), (n) => {
+      if (ts.isImportDeclaration(n) && ts.isStringLiteral(n.moduleSpecifier)) out.push(n.moduleSpecifier.text);
+      if (ts.isExportDeclaration(n) && n.moduleSpecifier && ts.isStringLiteral(n.moduleSpecifier)) out.push(n.moduleSpecifier.text);
+    });
+    return out;
+  };
+  const SHARED = /^(\.\.\/)+src\/shared\/(protocol|text|i18n)$/u;
+
+  it('service-worker.ts calls registerHandoff once, at the top level, with no await before it, and imports it from ./lib/handoff', () => {
+    const file = sf('extension/src/service-worker.ts');
+    let topLevel = 0;
+    let firstAwait = Infinity;
+    let call = -1;
+    const visit = (n: ts.Node, nested: boolean): void => {
+      if (ts.isAwaitExpression(n) && !nested) firstAwait = Math.min(firstAwait, n.getStart());
+      if (ts.isCallExpression(n) && ts.isIdentifier(n.expression) && n.expression.text === 'registerHandoff' && !nested) {
+        topLevel += 1;
+        call = n.getStart();
+      }
+      ts.forEachChild(n, (c) => visit(c, nested || ts.isFunctionLike(n)));
+    };
+    visit(file, false);
+    expect(topLevel).toBe(1);
+    expect(firstAwait).toBeGreaterThan(call);
+    expect(importSpecs('extension/src/service-worker.ts')).toContain('./lib/handoff');
+    // A2's handlers stay registered too, and nothing in front of them awaits (MV3: the first turn of the event loop).
+    expect(read('extension/src/service-worker.ts')).toMatch(/registerHandlers\s*\(/u);
+  });
+
+  it('service-worker.ts wires the real chrome.contextMenus, chrome.tabs and chrome.i18n into registerHandoff', () => {
+    const text = read('extension/src/service-worker.ts');
+    for (const name of ['chrome.contextMenus', 'chrome.tabs', 'chrome.i18n', 'chrome.runtime']) expect(text, name).toContain(name);
+  });
+
+  it('createClient gets limits { "/v1/handoff": LARGE_BODY_LIMIT }, with LARGE_BODY_LIMIT from the shared protocol', () => {
+    const text = read('extension/src/service-worker.ts');
+    expect(text).toMatch(/limits\s*:\s*\{\s*['"]\/v1\/handoff['"]\s*:\s*LARGE_BODY_LIMIT\s*,?\s*\}/u);
+    expect(text).toMatch(/import\s*\{[^}]*\bLARGE_BODY_LIMIT\b[^}]*\}\s*from\s*['"](\.\.\/)+src\/shared\/protocol['"]/u);
+  });
+
+  it('the page-facing code holds no token logic: content.ts and contentModel.ts name no route, no Authorization, no pairingId, no fetch, no crypto, no indexedDB', () => {
+    for (const f of ['extension/src/content.ts', 'extension/src/lib/contentModel.ts']) {
+      const text = read(f);
+      for (const re of [/\/v1\//u, /Authorization/u, /pairingId/u, /(?<![\w$.])fetch\s*\(/u, /\bcrypto\b/u, /\bindexedDB\b/u]) expect(text, `${f} ${String(re)}`).not.toMatch(re);
+    }
+    expect(read('extension/src/content.ts')).not.toMatch(/\btoken\b/iu);
+  });
+
+  it('content.ts imports only contentModel, strings and the shared protocol, text and i18n (never client, store, messages, handoff or handoffInput)', () => {
+    const bad = importSpecs('extension/src/content.ts').filter((s) => !(s === './lib/contentModel' || s === './lib/strings' || SHARED.test(s)));
+    expect(bad).toEqual([]);
+    expect(importSpecs('extension/src/content.ts')).toEqual(expect.arrayContaining(['./lib/contentModel', './lib/strings']));
+  });
+
+  it('contentModel.ts and handoffInput.ts are pure: they import only each other\'s types, strings and the shared modules', () => {
+    for (const [f, allowed] of [
+      ['extension/src/lib/contentModel.ts', ['./strings']],
+      ['extension/src/lib/handoffInput.ts', []],
+    ] as [string, string[]][]) {
+      const bad = importSpecs(f).filter((s) => !(allowed.includes(s) || SHARED.test(s)));
+      expect(bad, f).toEqual([]);
+    }
+  });
+
+  it('handoff.ts imports only handoffInput, contentModel, strings and the shared modules (the existing E8d check keeps it away from ./client)', () => {
+    const bad = importSpecs('extension/src/lib/handoff.ts').filter((s) => !(['./handoffInput', './contentModel', './strings'].includes(s) || SHARED.test(s)));
+    expect(bad).toEqual([]);
+  });
+
+  it('no extension source other than service-worker.ts names chrome.tabs or chrome.contextMenus (the lib gets them injected)', () => {
+    const hits = SRC_FILES.filter((f) => f.endsWith('.ts') && /chrome\s*\.\s*(tabs|contextMenus)/u.test(read(f)));
+    expect(hits.filter((f) => f !== 'extension/src/service-worker.ts')).toEqual([]);
+  });
+});
+
 describe('the project wiring (section 2)', () => {
-  it('package.json: build:ext runs vite on the extension config, and typecheck also checks tsconfig.ext.json', () => {
+  it('package.json: build:ext runs the two passes in order (X13), and typecheck also checks tsconfig.ext.json', () => {
     const pkg = json('package.json') as { scripts: Record<string, string>; devDependencies: Record<string, string> };
-    expect(pkg.scripts['build:ext']).toBe('vite build --config extension/vite.config.mjs');
+    // A3c flip: pass 1 builds the popup and the worker (and empties dist), pass 2 builds content.js as a classic script and checks the manifest's files.
+    expect(pkg.scripts['build:ext']).toBe('vite build --config extension/vite.config.mjs && vite build --config extension/vite.content.config.mjs');
     expect(pkg.scripts['typecheck']).toContain('tsc --noEmit -p tsconfig.node.json');
     expect(pkg.scripts['typecheck']).toContain('&& tsc --noEmit -p tsconfig.ext.json');
     expect(pkg.devDependencies['@types/chrome']).toBeTypeOf('string');

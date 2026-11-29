@@ -1,5 +1,5 @@
 /**
- * The popup's texts (plan section 5, N14, N26; A3 reuses them). TS tables, not _locales: the language
+ * The popup's texts (plan section 5, N14, N26; A3 reuses them), and A3's button, menu and toast texts. TS tables, not _locales: the language
  * follows the browser through resolveLang('system', locale), with no switch.
  */
 import { fsi, resolveLang } from '../../../src/shared/i18n';
@@ -36,6 +36,25 @@ export const EN = {
   pairAgain: 'Pair again',
   checkAgain: 'Check again',
   unpair: 'Unpair',
+  // A3 hand-off (plan 2026-11-24-phase2-a3-handoff.md section 10): the button, the menu item and the toast.
+  sendWithFetchly: 'Download with Fetchly',
+  sending: 'Sending to Fetchly…',
+  working: 'Fetchly is reading the link…',
+  opened: 'Opened in Fetchly',
+  appBusy: 'Fetchly has another window open. Close it and try again.',
+  appUnresponsive: 'Fetchly did not answer. Open its window and try again.',
+  protectedLink: 'This video is protected and cannot be downloaded',
+  loginRequired: 'This link needs a sign-in',
+  loginExpired: 'The saved sign-in for this site has expired',
+  noVideo: 'No downloadable video found on this page',
+  probeFailed: 'Fetchly could not read this link',
+  stillWorking: 'Still working. See the Fetchly window.',
+  notReady: "Fetchly's download tools are not ready yet",
+  badLink: 'This link cannot be sent to Fetchly',
+  pairFirst: 'Pair this browser with Fetchly first. Open the Fetchly icon.',
+  requestLost: 'Fetchly no longer has this request. Send it again.',
+  tryAgain: 'That took too long. Try again.',
+  closeToast: 'Close',
 };
 
 export type Strings = typeof EN;
@@ -69,6 +88,25 @@ export const AR: Strings = {
   pairAgain: 'ربط من جديد',
   checkAgain: 'تحقق مرة أخرى',
   unpair: 'إلغاء الربط',
+  // A3 hand-off, all PROVISIONAL for the owner (plan section 10).
+  sendWithFetchly: 'تنزيل بـ Fetchly',
+  sending: 'جارٍ الإرسال إلى Fetchly…',
+  working: 'Fetchly يقرأ الرابط…',
+  opened: 'فُتح في Fetchly',
+  appBusy: 'في Fetchly نافذة أخرى مفتوحة. أغلقها وحاول مرة أخرى.',
+  appUnresponsive: 'Fetchly لم يستجب. افتح نافذته وحاول مرة أخرى.',
+  protectedLink: 'هذا الفيديو محمي ولا يمكن تنزيله',
+  loginRequired: 'هذا الرابط يحتاج إلى تسجيل الدخول',
+  loginExpired: 'انتهت صلاحية تسجيل الدخول المحفوظ لهذا الموقع',
+  noVideo: 'لم يُعثر على فيديو قابل للتنزيل في هذه الصفحة',
+  probeFailed: 'تعذّر على Fetchly قراءة هذا الرابط',
+  stillWorking: 'ما زال العمل جاريًا. راجع نافذة Fetchly.',
+  notReady: 'أدوات التنزيل في Fetchly غير جاهزة بعد',
+  badLink: 'لا يمكن إرسال هذا الرابط إلى Fetchly',
+  pairFirst: 'اربط هذا المتصفح بـ Fetchly أولًا. افتح أيقونة Fetchly.',
+  requestLost: 'لم يعد هذا الطلب موجودًا في Fetchly. أرسله مرة أخرى.',
+  tryAgain: 'استغرق ذلك وقتًا طويلًا. حاول مرة أخرى.',
+  closeToast: 'إغلاق',
 };
 
 /** AR for an Arabic browser locale, EN for any other, empty or missing one. */

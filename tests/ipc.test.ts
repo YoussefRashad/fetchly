@@ -2,6 +2,7 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSy
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { toolReason } from '../src/main/appReason';
 import type { Engine } from '../src/main/engines/engine';
 import { createHandlers, type Handlers, type HandlerDeps } from '../src/main/ipc';
 import { Queue } from '../src/main/jobs/queue';
@@ -10,7 +11,7 @@ import { Store } from '../src/main/jobs/store';
 import { InvalidUrl, ProbeError, validateUrl as realValidateUrl } from '../src/main/probe';
 import { parseProbe } from '../src/main/ytdlp/parse';
 import type { AddRequest, EngineStatus, GroupVerb, Job, JobVerb, ProbeResult, Quality, Result, Settings, Snapshot } from '../src/shared/types';
-import { makeJob, makeSettings } from './helpers';
+import { appText, makeJob, makeSettings } from './helpers';
 import { makeIpcServerFixture, type IpcFixture } from './server/fakes';
 
 let dir: string;
@@ -116,6 +117,7 @@ function deps(): HandlerDeps {
     },
     showItem: (p) => void shown.push(p),
     startupNotice: () => 'jobs.json.corrupt-1',
+    handoff: { take: () => null, shown: () => false, declined: () => false, close: () => false, peek: () => null, added: () => false },
   };
 }
 
@@ -171,14 +173,14 @@ describe('probe', () => {
 
   it('passes on why a link cannot be downloaded: the reason token, coded linkProblem', async () => {
     probeImpl = async () => {
-      throw new ProbeError('private');
+      throw new ProbeError(appText('private'));
     };
     expect(await createHandlers(deps()).probe('https://x.y')).toEqual({ ok: false, error: 'private', code: 'linkProblem' });
   });
 
   it('linkProblem: the probe throws ProbeError("timed out reading the link")', async () => {
     probeImpl = async () => {
-      throw new ProbeError('timed out reading the link');
+      throw new ProbeError(appText('timed out reading the link'));
     };
     const res = await createHandlers(deps()).probe('https://x.y');
     expect(res).toEqual({ ok: false, error: 'timed out reading the link', code: 'linkProblem' });
@@ -187,9 +189,25 @@ describe('probe', () => {
 
   it('linkProblem: a reason with a number in it ("server answered 503") travels as the token', async () => {
     probeImpl = async () => {
-      throw new ProbeError('server answered 503');
+      throw new ProbeError(appText('server answered 503'));
     };
     expect(await createHandlers(deps()).probe('https://x.y')).toEqual({ ok: false, error: 'server answered 503', code: 'linkProblem' });
+  });
+
+  // AM3-4 (docs/plans/2026-11-25-phase2-a3-amendment-3.md): only the hand-off message to the page is filtered (safeMessage, X19). The app's own
+  // add dialog still shows the raw reason, tool text included, so a ProbeError whose reason is a tool line travels as it is. Regression: nothing here changes.
+  // Amendment 5 (docs/plans/2026-11-29-phase2-a3-amendment-5.md): a tool line is built through toolReason, an app text through appText.
+  it.each([
+    ['a yt-dlp error line', 'ERROR: [youtube] dQw4w9WgXcQ: Video unavailable'],
+    ['a clean HTTP line', 'HTTP Error 404: Not Found'],
+    ['a mailto link', 'mailto:reader@example.invalid'],
+    ['a host, a path and a query', 'a.example/x?token=1'],
+    ['a host name alone', 'a.example'],
+  ])('linkProblem (AM3-4): a reason that is tool text (%s) still travels as the raw reason', async (_name, reason) => {
+    probeImpl = async () => {
+      throw new ProbeError(toolReason(reason));
+    };
+    expect(await createHandlers(deps()).probe('https://x.y')).toEqual({ ok: false, error: reason, code: 'linkProblem' });
   });
 
   it('never throws across the boundary: unexpected, with the message as its detail', async () => {
@@ -772,6 +790,7 @@ describe('what add accepts loads again from disk', () => {
       initial: { jobs: [], groups: [] },
       settings: makeSettings({ downloadDir: dir }),
       straysCleared: true,
+      extrasFor: () => null,
       setTimer: () => undefined,
     });
     const handlers = createHandlers({ ...deps(), queue: () => queue });
@@ -797,6 +816,7 @@ describe('what add accepts loads again from disk', () => {
       initial: { jobs: [], groups: [] },
       settings: makeSettings({ downloadDir: dir }),
       straysCleared: true,
+      extrasFor: () => null,
       setTimer: () => undefined,
     });
     await createHandlers({ ...deps(), queue: () => queue }).add(listRequest(placeholders()));
@@ -841,6 +861,7 @@ describe('add refuses an array with a hole and leaves the real queue and its fil
       initial: { jobs: [], groups: [] },
       settings: makeSettings({ downloadDir: dir }),
       straysCleared: true,
+      extrasFor: () => null,
       setTimer: () => undefined,
     });
     const handlers = createHandlers({ ...deps(), queue: () => queue });
@@ -1536,6 +1557,7 @@ describe('with the real handlers, Queue and Store (C1, C2, C3)', () => {
       initial: { jobs: [], groups: [] },
       settings: makeSettings({ downloadDir: dir }),
       straysCleared: true,
+      extrasFor: () => null,
       setTimer: () => undefined,
     });
     const saveErrors: (string | null)[] = [];
@@ -1734,7 +1756,7 @@ describe('C2: quality is rebuilt before it leaves IPC (handlers with fakes)', ()
     expect(added).toHaveLength(1);
     expect(added[0]?.quality).toStrictEqual(declared);
     expect(added[0]?.quality).not.toBe(bad);
-    expect(added[0]).toStrictEqual({ url: 'https://example.com/v', probe: media, quality: declared, subtitleLangs: [], dir, selectedIndexes: null });
+    expect(added[0]).toStrictEqual({ url: 'https://example.com/v', probe: media, quality: declared, subtitleLangs: [], dir, selectedIndexes: null, referer: null, userAgent: null, oneShotLogin: false });
   });
 
   it.each(QUALITY_ROWS)('a %s quality with %s on a playlist request: queue.add receives the declared fields only', async (_kind, _extra, base, make, declared) => {
@@ -1967,6 +1989,541 @@ describe('C3: a url with a control character never reaches the queue or a spawn 
       expect(await handlers().add(listRequest(entries))).toEqual(BAD);
       expect(added).toEqual([]);
     });
+  });
+});
+
+/**
+ * M1 (A3, plan 3.2): the `add` rebuild in ipc.ts passes referer null, userAgent null and oneShotLogin false.
+ * Nothing the window sends can change them (M2 adds the hand-off path later; this is "handoffId absent").
+ */
+describe('add passes referer null, userAgent null and oneShotLogin false (A3, M1)', () => {
+  const NEUTRAL = { referer: null, userAgent: null, oneShotLogin: false };
+  const NEW_KEYS = ['referer', 'userAgent', 'oneShotLogin'] as const;
+  const gone = () => entryOf({ index: 2, url: '', unavailable: true, reason: 'private' });
+
+  const REQUESTS: [string, () => AddRequest][] = [
+    ['a video', () => request()],
+    ['a video with a quality and subtitles', () => request({ quality: { kind: 'max', height: 720 }, subtitleLangs: ['en'] })],
+    ['a file', () => fileRequest()],
+    ['a playlist', () => listRequest([entryOf(), entryOf({ index: 2, url: 'https://example.com/v/2' })])],
+    ['a playlist with a selection', () => listRequest(threeEntries(), [1, 3])],
+    ['a playlist with an unavailable entry', () => listRequest([entryOf(), gone()])],
+  ];
+
+  it.each(REQUESTS)('%s: queue.add gets null, null and false, as own keys', async (_name, make) => {
+    expect(await createHandlers(deps()).add(make())).toEqual(ACCEPTED);
+    expect(added).toHaveLength(1);
+    expect(added[0]).toMatchObject(NEUTRAL);
+    for (const key of NEW_KEYS) expect(Object.hasOwn(added[0] as object, key), key).toBe(true);
+  });
+
+  it('hands queue.add exactly the old fields and the three new ones, nothing else', async () => {
+    expect(await createHandlers(deps()).add(request())).toEqual(ACCEPTED);
+    expect(added[0]).toStrictEqual({
+      url: 'https://example.com/v',
+      probe: media,
+      quality: { kind: 'best' },
+      subtitleLangs: [],
+      dir,
+      selectedIndexes: null,
+      referer: null,
+      userAgent: null,
+      oneShotLogin: false,
+    });
+  });
+
+  it('hands queue.add the same three values for a playlist, with the selection it checked', async () => {
+    expect(await createHandlers(deps()).add(listRequest(threeEntries(), [1, 3]))).toEqual(ACCEPTED);
+    expect(added[0]).toMatchObject({ ...NEUTRAL, selectedIndexes: [1, 3] });
+  });
+
+  it.each([
+    ['a Referer', { referer: 'https://evil.example/p' }],
+    ['a User-Agent', { userAgent: 'Evil/1.0' }],
+    ['oneShotLogin true', { oneShotLogin: true }],
+    ['all three', { referer: 'https://evil.example/p', userAgent: 'Evil/1.0', oneShotLogin: true }],
+    ['a Referer with a query', { referer: 'https://evil.example/p?token=1' }],
+    ['a User-Agent with a line break', { userAgent: 'Evil\r\nX-Injected: 1' }],
+  ])('ignores %s in the request from the window: only main supplies these', async (_name, extra) => {
+    const h = createHandlers(deps());
+    expect(await h.add({ ...request(), ...extra } as AddRequest)).toEqual(ACCEPTED);
+    expect(await h.add({ ...fileRequest(), ...extra } as AddRequest)).toEqual(ACCEPTED);
+    expect(await h.add({ ...listRequest([entryOf()]), ...extra } as AddRequest)).toEqual(ACCEPTED);
+    expect(added).toHaveLength(3);
+    for (const req of added) expect(req).toMatchObject(NEUTRAL);
+  });
+
+  it('adds nothing, and passes nothing, when the request is refused', async () => {
+    expect(await createHandlers(deps()).add({ ...request({ dir: 'downloads' }), oneShotLogin: true } as AddRequest)).toMatchObject({ ok: false });
+    expect(added).toEqual([]);
+  });
+
+  describe('with the real Queue and Store', () => {
+    const DOWNLOADS = 'C:\\Users\\me\\Downloads';
+    let dataDir: string;
+
+    beforeEach(() => {
+      dataDir = mkdtempSync(join(tmpdir(), 'fetchly-ipc-m1-'));
+    });
+    afterEach(() => {
+      rmSync(dataDir, { recursive: true, force: true });
+    });
+
+    it('stores null, null and false on a video, a file and every playlist item, and the saved file loads again', async () => {
+      const queue = new Queue({
+        store: new Store(dataDir, DOWNLOADS),
+        media: new FakeEngine(),
+        file: new FakeEngine(),
+        initial: { jobs: [], groups: [] },
+        settings: makeSettings({ downloadDir: dir }),
+        straysCleared: true,
+        extrasFor: () => null,
+        setTimer: () => undefined,
+      });
+      const h = createHandlers({ ...deps(), queue: () => queue });
+      const hostile = { referer: 'https://evil.example/p', userAgent: 'Evil/1.0', oneShotLogin: true };
+      expect(await h.add({ ...request(), ...hostile } as AddRequest)).toEqual(ACCEPTED);
+      expect(await h.add({ ...fileRequest(), ...hostile } as AddRequest)).toEqual(ACCEPTED);
+      expect(await h.add({ ...listRequest([entryOf(), gone()]), ...hostile } as AddRequest)).toEqual(ACCEPTED);
+
+      const inQueue = queue.snapshot();
+      expect(inQueue.jobs).toHaveLength(4);
+      for (const job of inQueue.jobs) expect(job, job.id).toMatchObject(NEUTRAL);
+
+      const { snapshot, recoveredCorrupt } = new Store(dataDir, DOWNLOADS).load();
+      expect(recoveredCorrupt).toBeNull();
+      expect(snapshot.jobs.map((j) => j.id)).toEqual(inQueue.jobs.map((j) => j.id));
+      for (const job of snapshot.jobs) expect(job, job.id).toMatchObject(NEUTRAL);
+      const text = readFileSync(join(dataDir, 'jobs.json'), 'utf8');
+      expect(text).not.toContain('evil.example');
+      expect(text).not.toContain('Evil/1.0');
+    });
+  });
+});
+
+/**
+ * M2 (A3, plan 4.5 X9): `add` with a `handoffId`. This block, tests/ipcHandoff.test.ts and the `add` hunk of ipc.ts are diff M2.
+ *
+ * TEST CONTRACT: HandlerDeps gains `handoff`, the slot of src/main/handoff.ts (ipc.ts uses peek and added here); a failure for an
+ * id that is not live and shown is { ok: false, error: <the text below>, code: 'linkProblem' } (a reason, src/shared/errors.ts).
+ * The slot here is a stub that records what it was asked, so these cases pin what ipc.ts asks it and when; the behaviour against
+ * the real slot is tests/ipcHandoff.test.ts.
+ *
+ * Enumeration, by the type of `handoffId`: absent, undefined and null (the path of M1; the slot is never asked), a string that is
+ * live, a string that is not (including the empty one), and every other value (0, false, 5, true, NaN, {}, [], a wrapped live
+ * id): malformed.
+ */
+describe('add with a handoffId (A3, M2)', () => {
+  const HANDOFF_GONE_TEXT = 'This link from the browser is no longer open. Send it again from the browser.';
+  const GONE = failure(HANDOFF_GONE_TEXT, 'linkProblem');
+  const LIVE = 'L'.repeat(22);
+  const STORED_PROBE: ProbeResult = { kind: 'media', title: 'Stored', thumbnail: null, heights: [720] };
+  const stored = { url: 'https://stored.example/watch', probe: STORED_PROBE, referer: 'https://stored.example/p', userAgent: 'Stored/1.0' };
+  const NEUTRAL = { referer: null, userAgent: null, oneShotLogin: false };
+
+  /** A slot that knows one live shown id and records every call, in order, with how many jobs the queue held at that moment. */
+  function stubSlot(live: string | null = LIVE) {
+    const calls: { name: string; arg: unknown; queued: number }[] = [];
+    const note = (name: string, arg: unknown): void => void calls.push({ name, arg, queued: added.length });
+    return {
+      calls,
+      peek: (id: unknown) => {
+        note('peek', id);
+        return live !== null && id === live ? { ...stored } : null;
+      },
+      added: (id: unknown) => {
+        note('added', id);
+        return live !== null && id === live;
+      },
+      take: () => {
+        note('take', undefined);
+        return live === null ? null : { handoffId: live, url: stored.url, probe: STORED_PROBE };
+      },
+      shown: (id: unknown) => {
+        note('shown', id);
+        return live !== null && id === live;
+      },
+      declined: (id: unknown) => {
+        note('declined', id);
+        return live !== null && id === live;
+      },
+      close: (id: unknown) => {
+        note('close', id);
+        return live !== null && id === live;
+      },
+    };
+  }
+  const handlersWith = (slot: ReturnType<typeof stubSlot>) => createHandlers({ ...deps(), handoff: slot } as unknown as HandlerDeps);
+  const withId = (handoffId: unknown, over: Partial<AddRequest> = {}): AddRequest => ({ ...request(over), handoffId }) as AddRequest;
+
+  it.each([
+    ['absent', undefined, true],
+    ['undefined', undefined, false],
+    ['null', null, false],
+  ])('%s: the path of M1, queued with the window\'s url and probe and null, null, false, and the slot is never asked', async (_name, value, remove) => {
+    const slot = stubSlot();
+    const req = withId(value);
+    if (remove) delete (req as unknown as Record<string, unknown>)['handoffId'];
+    expect(await handlersWith(slot).add(req)).toEqual(ACCEPTED);
+    expect(slot.calls).toEqual([]);
+    expect(added[0]).toStrictEqual({ url: 'https://example.com/v', probe: media, quality: { kind: 'best' }, subtitleLangs: [], dir, selectedIndexes: null, ...NEUTRAL });
+  });
+
+  it.each<[string, unknown]>([
+    ['zero', 0],
+    ['false', false],
+    ['one', 1],
+    ['a number', 5],
+    ['true', true],
+    ['NaN', Number.NaN],
+    ['an empty object', {}],
+    ['an object holding the live id', { id: LIVE }],
+    ['an empty array', []],
+    ['an array holding the live id', [LIVE]],
+    ['a String object holding the live id', new String(LIVE)],
+    ['an object whose toString is the live id', { toString: () => LIVE }],
+  ])('%s is a malformed request: badRequest, nothing queued, and the slot is never asked', async (_name, value) => {
+    const slot = stubSlot();
+    expect(await handlersWith(slot).add(withId(value))).toEqual(BAD);
+    expect(added).toEqual([]);
+    expect(slot.calls).toEqual([]);
+  });
+
+  it('a live string id: the slot is asked once with exactly that id, the stored url, probe, referer and User-Agent are queued, and oneShotLogin is false', async () => {
+    const slot = stubSlot();
+    const res = await handlersWith(slot).add(
+      withId(LIVE, { url: 'https://window.example/other', probe: list, referer: 'https://evil.example/p', userAgent: 'Evil/1.0', oneShotLogin: true } as Partial<AddRequest>),
+    );
+    expect(res).toEqual(ACCEPTED);
+    expect(slot.calls.filter((c) => c.name === 'peek')).toEqual([{ name: 'peek', arg: LIVE, queued: 0 }]);
+    expect(added).toHaveLength(1);
+    expect(added[0]).toStrictEqual({
+      url: stored.url,
+      probe: STORED_PROBE,
+      quality: { kind: 'best' },
+      subtitleLangs: [],
+      dir,
+      selectedIndexes: null,
+      referer: stored.referer,
+      userAgent: stored.userAgent,
+      oneShotLogin: false,
+    });
+  });
+
+  it('tells the slot after the queue took the job, once, with the same id; and asks nothing else of it', async () => {
+    const slot = stubSlot();
+    await handlersWith(slot).add(withId(LIVE));
+    const tellings = slot.calls.filter((c) => c.name === 'added');
+    expect(tellings).toEqual([{ name: 'added', arg: LIVE, queued: 1 }]); // the queue already held the job
+    expect(slot.calls.map((c) => c.name).sort()).toEqual(['added', 'peek']);
+  });
+
+  it.each([
+    ['the empty string', ''],
+    ['a text that is not an id', 'not an id'],
+    ['an id that is not live', 'X'.repeat(22)],
+    ['the live id with a letter changed', `${LIVE.slice(0, -1)}x`],
+    ['the live id with a space', `${LIVE} `],
+  ])('a string that is not live (%s): the fixed text with code linkProblem, nothing queued, the slot is not told', async (_name, id) => {
+    const slot = stubSlot();
+    expect(await handlersWith(slot).add(withId(id))).toStrictEqual(GONE);
+    expect(added).toEqual([]);
+    expect(slot.calls.filter((c) => c.name !== 'peek')).toEqual([]);
+    expect(slot.calls.filter((c) => c.name === 'peek')).toEqual([{ name: 'peek', arg: id, queued: 0 }]);
+  });
+
+  it('with no slot live at all (the slot has nothing): the fixed text', async () => {
+    const slot = stubSlot(null);
+    expect(await handlersWith(slot).add(withId(LIVE))).toStrictEqual(GONE);
+    expect(added).toEqual([]);
+  });
+
+  it.each<[string, Partial<AddRequest>, Record<string, unknown>]>([
+    ['a relative folder', { dir: 'downloads' }, failure('Choose a download folder', 'chooseFolder')],
+    ['a quality that is not valid', { quality: { kind: 'max', height: 999 } as never }, BAD],
+    ['no quality for a media probe', { quality: null }, BAD],
+    ['a subtitle language that is not a code', { subtitleLangs: ['--exec calc'] }, failure('Subtitle languages must be codes like en or ar', 'subtitleLangs')],
+  ])('a failed check (%s) queues nothing and does not tell the slot, so the slot keeps the hand-off', async (_name, over, answer) => {
+    const slot = stubSlot();
+    expect(await handlersWith(slot).add(withId(LIVE, over))).toEqual(answer);
+    expect(added).toEqual([]);
+    expect(slot.calls.filter((c) => c.name === 'added')).toEqual([]);
+    // And the same id still works afterwards.
+    expect(await handlersWith(slot).add(withId(LIVE))).toEqual(ACCEPTED);
+    expect(added).toHaveLength(1);
+  });
+
+  it('no queue: today\'s engine text, nothing queued, and the slot is not told', async () => {
+    queueReady = false;
+    engine = { state: 'notInstalled' };
+    const slot = stubSlot();
+    expect(await handlersWith(slot).add(withId(LIVE))).toEqual(failure('Install the download tools first', 'toolsNotInstalled'));
+    expect(slot.calls.filter((c) => c.name === 'added')).toEqual([]);
+  });
+
+  // D3 pin 1: `add` checks the shape (badRequest), then the queue (the engine text), then asks the slot. With no queue the engine text
+  // answers before the id is looked at, and a malformed id still answers badRequest before the queue. Today's order at the top of `add`.
+  it.each(NO_QUEUE)('no queue (engine %s): a string id, live or not, gets today\'s engine text, nothing is queued, and the slot is not asked at all', async (_state, status, answer) => {
+    queueReady = false;
+    engine = status;
+    const slot = stubSlot();
+    for (const id of ['X'.repeat(22), '', 'not an id', LIVE]) {
+      expect(await handlersWith(slot).add(withId(id)), `the id ${JSON.stringify(id)}`).toEqual(answer);
+    }
+    expect(added).toEqual([]);
+    expect(slot.calls).toEqual([]);
+  });
+
+  it.each<[string, unknown]>([
+    ['zero', 0],
+    ['false', false],
+    ['a number', 5],
+    ['true', true],
+    ['NaN', Number.NaN],
+    ['an empty object', {}],
+    ['an array holding the live id', [LIVE]],
+    ['a String object holding the live id', new String(LIVE)],
+  ])('no queue, %s as the id: badRequest, not the engine text, nothing queued, and the slot is not asked', async (_name, value) => {
+    const slot = stubSlot();
+    for (const [state, status] of NO_QUEUE) {
+      queueReady = false;
+      engine = status;
+      expect(await handlersWith(slot).add(withId(value)), `engine ${state}`).toEqual(BAD);
+    }
+    expect(added).toEqual([]);
+    expect(slot.calls).toEqual([]);
+  });
+
+  it('a selection and a quality are checked against the stored probe, and the window\'s own probe is not consulted', async () => {
+    const slot = stubSlot();
+    const lying = withId(LIVE, { probe: list, selectedIndexes: [1, 2], quality: { kind: 'best' } });
+    expect(await handlersWith(slot).add(lying)).toEqual(ACCEPTED);
+    expect(added[0]).toMatchObject({ probe: STORED_PROBE, selectedIndexes: null });
+  });
+
+  it('nothing the window sends on a hand-off add reaches referer, userAgent or oneShotLogin (only the slot supplies the first two)', async () => {
+    const slot = stubSlot();
+    await handlersWith(slot).add(withId(LIVE, { referer: 'https://evil.example/p?q=1', userAgent: 'Evil\r\nX: 1', oneShotLogin: true } as Partial<AddRequest>));
+    expect(added[0]).toMatchObject({ referer: stored.referer, userAgent: stored.userAgent, oneShotLogin: false });
+  });
+
+  // M2-B1 (A3b review, BLOCKING). The probe a slot stores is a tool's output, and parseProbe keeps any non-empty entry url, so a bare
+  // id or a non-http link reaches the stored list unless `add` checks it; parseJob then sets the whole jobs.json aside on the next
+  // load. The real-queue regression of this is in tests/ipcHandoff.test.ts.
+  //
+  // TEST CONTRACT: once `peek` gave a stored hand-off, `add` checks the STORED probe with the same validProbe and deps.validateUrl that
+  // a window-sent probe goes through (the window's own probe is still not consulted for a hand-off id). The order is: shape, queue,
+  // peek, this check, then dir, quality, languages and selection. A refused stored probe answers badRequest, queues nothing and does
+  // not tell the slot (no `added`), so the slot keeps the hand-off.
+  describe('the stored probe is validated like a window-sent one (M2-B1)', () => {
+    const item = (over: Record<string, unknown> = {}) => entryOf(over);
+    const playlist = (entries: unknown[]) => ({ kind: 'playlist', title: 'Stored course', entries });
+    const GOOD_MEDIA = { kind: 'media', title: 'Talk', thumbnail: null, heights: [1080] };
+    const GOOD_FILE = { kind: 'file', fileName: 'report.pdf', size: 10, resumable: true };
+
+    /** A slot whose stored probe is `probe`, whatever its type; every call is recorded as stubSlot records it. */
+    function slotStoring(probe: unknown, live: string | null = LIVE) {
+      const slot = stubSlot(live);
+      const peekOf = slot.peek;
+      return {
+        ...slot,
+        peek: (id: unknown) => {
+          const found = peekOf(id);
+          // Cast to the media probe the stub types its own as: what the stored probe really holds is the point of these cases.
+          return found === null ? null : { ...found, probe: probe as Extract<ProbeResult, { kind: 'media' }> };
+        },
+      };
+    }
+
+    /** What no window-sent probe may hold, so a stored one may not either. Each is refused. */
+    const REFUSED: [string, unknown][] = [
+      ['an available entry with a bare id (the review\'s example)', playlist([item({ url: 'abc123', title: 'Item' })])],
+      ['an available entry with an ftp link', playlist([item({ url: 'ftp://files.example/v/1' })])],
+      ['an available entry with a javascript: link', playlist([item({ url: 'javascript:alert(1)' })])],
+      ['an available entry with a file: link', playlist([item({ url: 'file:///C:/Windows/win.ini' })])],
+      ['an available entry with a host and no scheme', playlist([item({ url: 'example.com/v/1' })])],
+      ['an available entry with an empty link', playlist([item({ url: '' })])],
+      ['an available entry whose link holds a NUL character', playlist([item({ url: 'https://example.com/v/1\u0000' })])],
+      ['an available entry whose link holds a line break', playlist([item({ url: 'https://example.com/v\n/1' })])],
+      ['a bad entry between good ones', playlist([item(), item({ index: 2, url: 'abc123' }), item({ index: 3, url: 'https://example.com/v/3' })])],
+      ['an unavailable entry with a reason that is not one', playlist([item({ unavailable: true, reason: 'gone' })])],
+      ['an available entry that carries a reason', playlist([item({ reason: 'private' })])],
+      ['two entries at the same position', playlist([item(), item({ url: 'https://example.com/v/2' })])],
+      ['an entry at position 0', playlist([item({ index: 0 })])],
+      ['entries that are not an array', { kind: 'playlist', title: 'Stored course', entries: 'none' }],
+      ['a playlist with no title', { kind: 'playlist', entries: [item()] }],
+      ['a media probe with a height of 0', shaped(GOOD_MEDIA, { heights: [1080, 0] })],
+      ['a media probe with a NaN height', shaped(GOOD_MEDIA, { heights: [Number.NaN] })],
+      ['a media probe with a title that is not text', shaped(GOOD_MEDIA, { title: 5 })],
+      ['a media probe with 101 heights', shaped(GOOD_MEDIA, { heights: Array.from({ length: 101 }, (_v, i) => i + 1) })],
+      ['a file probe with a name that holds a path', shaped(GOOD_FILE, { fileName: 'dir/report.pdf' })],
+      ['a file probe with a device name', shaped(GOOD_FILE, { fileName: 'CON' })],
+      ['a file probe with a negative size', shaped(GOOD_FILE, { size: -1 })],
+      ['a file probe whose resumable is not a boolean', shaped(GOOD_FILE, { resumable: 'yes' })],
+      ['a probe of a kind that is not known', { kind: 'stream', title: 'x' }],
+      ['null', null],
+      ['a string', 'media'],
+    ];
+
+    it.each(REFUSED)('%s: badRequest, nothing queued, the slot is asked once and not told', async (_name, probe) => {
+      const slot = slotStoring(probe);
+      expect(await handlersWith(slot).add(withId(LIVE))).toEqual(BAD);
+      expect(added).toEqual([]);
+      expect(slot.calls).toEqual([{ name: 'peek', arg: LIVE, queued: 0 }]);
+    });
+
+    it('a refused stored probe is refused again on a second add: the slot keeps the hand-off and nothing changed', async () => {
+      const slot = slotStoring(playlist([item({ url: 'abc123' })]));
+      const h = handlersWith(slot);
+      expect(await h.add(withId(LIVE))).toEqual(BAD);
+      expect(await h.add(withId(LIVE))).toEqual(BAD);
+      expect(added).toEqual([]);
+      expect(slot.calls.map((c) => c.name)).toEqual(['peek', 'peek']);
+    });
+
+    // A probe that is fine must still go through, or the check would refuse every hand-off.
+    const STILL_FINE: [string, unknown][] = [
+      ['a media probe with no heights', shaped(GOOD_MEDIA, { heights: [] })],
+      ['a file probe with an unknown size', shaped(GOOD_FILE, { size: null, resumable: false })],
+      ['a playlist of available entries', playlist([item(), item({ index: 2, url: 'https://example.com/v/2' })])],
+      [
+        'a playlist whose unavailable entries have no link or a bare id (placeholders keep whatever the tool gave)',
+        playlist([item(), item({ index: 2, url: '', unavailable: true, reason: 'private' }), item({ index: 3, url: 'abc123', unavailable: true, reason: 'removed' })]),
+      ],
+    ];
+
+    it.each(STILL_FINE)('%s is still queued, exactly as stored, and the slot is told once', async (_name, probe) => {
+      const slot = slotStoring(probe);
+      expect(await handlersWith(slot).add(withId(LIVE))).toEqual(ACCEPTED);
+      expect(added).toHaveLength(1);
+      expect(added[0]?.probe).toStrictEqual(probe);
+      expect(slot.calls.filter((c) => c.name === 'added')).toEqual([{ name: 'added', arg: LIVE, queued: 1 }]);
+    });
+
+    it.each<[string, unknown]>([
+      ['text', 'not a probe'],
+      ['null', null],
+      ['a media probe with no heights', { kind: 'media', title: 'x' }],
+      ['a playlist with a bare id', playlist([item({ url: 'abc123' })])],
+    ])('the window\'s own probe is not what is checked (%s): a valid stored probe is queued anyway', async (_name, windowProbe) => {
+      const slot = slotStoring(STORED_PROBE);
+      expect(await handlersWith(slot).add(withId(LIVE, { probe: windowProbe as ProbeResult }))).toEqual(ACCEPTED);
+      expect(added[0]?.probe).toStrictEqual(STORED_PROBE);
+    });
+
+    it('a stored probe that is refused is refused whatever probe the window sends with it', async () => {
+      for (const windowProbe of [media, list, 'text', null]) {
+        const slot = slotStoring(playlist([item({ url: 'abc123' })]));
+        expect(await handlersWith(slot).add(withId(LIVE, { probe: windowProbe as ProbeResult })), JSON.stringify(windowProbe)).toEqual(BAD);
+      }
+      expect(added).toEqual([]);
+    });
+
+    it('uses deps.validateUrl for the entry links: a link it refuses is refused, and a link it accepts is accepted', async () => {
+      const asked: string[] = [];
+      const picky = (raw: string): string => {
+        asked.push(raw);
+        if (raw.includes('blocked')) throw new InvalidUrl();
+        return raw;
+      };
+      const handlersFor = (probe: unknown) => createHandlers({ ...deps(), handoff: slotStoring(probe), validateUrl: picky } as unknown as HandlerDeps);
+      // A fine https link the injected validator refuses.
+      expect(await handlersFor(playlist([item({ url: 'https://blocked.example/v/1' })])).add(withId(LIVE))).toEqual(BAD);
+      expect(asked).toContain('https://blocked.example/v/1');
+      expect(added).toEqual([]);
+      // A bare id the injected validator accepts: it is the judge, not a copy of it.
+      asked.length = 0;
+      expect(await handlersFor(playlist([item({ url: 'abc123' })])).add(withId(LIVE))).toEqual(ACCEPTED);
+      expect(asked).toContain('abc123');
+      expect(added).toHaveLength(1);
+    });
+
+    it('the check comes right after peek, before the folder, quality and language checks: a refused probe wins over all three', async () => {
+      const slot = slotStoring(playlist([item({ url: 'abc123' })]));
+      const answer = await handlersWith(slot).add(withId(LIVE, { dir: 'downloads', quality: null, subtitleLangs: ['--exec calc'] }));
+      expect(answer).toEqual(BAD);
+      expect(added).toEqual([]);
+    });
+
+    it('a valid stored probe still meets the later checks (the folder), so the check is not the only gate', async () => {
+      const slot = slotStoring(STORED_PROBE);
+      expect(await handlersWith(slot).add(withId(LIVE, { dir: 'downloads' }))).toEqual(failure('Choose a download folder', 'chooseFolder'));
+    });
+
+    it('a malformed id still answers badRequest before the slot is asked, whatever the stored probe holds', async () => {
+      const slot = slotStoring(playlist([item({ url: 'abc123' })]));
+      expect(await handlersWith(slot).add(withId(5))).toEqual(BAD);
+      expect(slot.calls).toEqual([]);
+    });
+
+    it('no queue still answers the engine text before the slot is asked, whatever the stored probe holds', async () => {
+      queueReady = false;
+      engine = { state: 'notInstalled' };
+      const slot = slotStoring(playlist([item({ url: 'abc123' })]));
+      expect(await handlersWith(slot).add(withId(LIVE))).toEqual(failure('Install the download tools first', 'toolsNotInstalled'));
+      expect(slot.calls).toEqual([]);
+    });
+
+    it('an id that is not live still answers the fixed text, not badRequest: there is no stored probe to refuse', async () => {
+      const slot = slotStoring(playlist([item({ url: 'abc123' })]));
+      expect(await handlersWith(slot).add(withId('X'.repeat(22)))).toStrictEqual(GONE);
+      expect(added).toEqual([]);
+    });
+  });
+
+  // The four handlers of the window (plan 4.1: "A non-string id answers false and changes nothing"). The real slot compares ids
+  // with strict equality, so only a slot that records what it was asked shows that a non-string never reaches it.
+  const idHandlers = (slot: ReturnType<typeof stubSlot>) => {
+    const all = handlersWith(slot) as unknown as Record<string, (id: unknown) => Promise<unknown>>;
+    return (name: string, id: unknown): Promise<unknown> => (all[name] as (id: unknown) => Promise<unknown>)(id);
+  };
+
+  it.each([
+    ['handoffShown', 'shown'],
+    ['handoffDeclined', 'declined'],
+    ['handoffClose', 'close'],
+  ])('%s asks the slot once per call with exactly the string it was given, and answers what the slot answers', async (handler, member) => {
+    const slot = stubSlot();
+    const call = idHandlers(slot);
+    expect(await call(handler, LIVE)).toBe(true);
+    expect(await call(handler, 'X'.repeat(22))).toBe(false);
+    expect(await call(handler, '')).toBe(false);
+    expect(slot.calls).toEqual([
+      { name: member, arg: LIVE, queued: 0 },
+      { name: member, arg: 'X'.repeat(22), queued: 0 },
+      { name: member, arg: '', queued: 0 },
+    ]);
+  });
+
+  it.each<[string, unknown]>([
+    ['undefined', undefined],
+    ['null', null],
+    ['zero', 0],
+    ['false', false],
+    ['true', true],
+    ['a number', 5],
+    ['NaN', Number.NaN],
+    ['a bigint', 10n],
+    ['a symbol', Symbol('id')],
+    ['an empty object', {}],
+    ['an object whose toString is the live id', { toString: () => LIVE }],
+    ['an empty array', []],
+    ['an array holding the live id', [LIVE]],
+    ['a String object holding the live id', new String(LIVE)],
+    ['a function', () => LIVE],
+  ])('the three id handlers answer false for %s, and the slot is never asked', async (_name, value) => {
+    const slot = stubSlot();
+    const call = idHandlers(slot);
+    for (const handler of ['handoffShown', 'handoffDeclined', 'handoffClose']) expect(await call(handler, value), handler).toBe(false);
+    expect(slot.calls).toEqual([]);
+  });
+
+  it('handoffTake answers what the slot gives (null when the slot has nothing), asks the slot only for take, and holds no referer or User-Agent', async () => {
+    const live = stubSlot();
+    const offer = await handlersWith(live).handoffTake();
+    expect(offer).toStrictEqual({ handoffId: LIVE, url: stored.url, probe: STORED_PROBE });
+    expect(live.calls.map((c) => c.name)).toEqual(['take']);
+    expect(await handlersWith(stubSlot(null)).handoffTake()).toBeNull();
   });
 });
 

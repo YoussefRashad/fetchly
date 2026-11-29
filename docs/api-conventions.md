@@ -15,7 +15,7 @@ planned routes: the frozen `docs/superpowers/plans/2026-11-22-phase2-architectur
   No `Transfer-Encoding`, no duplicated `Host`, `Origin`, `Authorization` or `Content-Type`.
 - Auth: `Authorization: Bearer <token>` on token routes; the token is 43 base64url characters.
 - Bodies: a JSON object with exactly the documented keys, strict UTF-8, no BOM. Limit 64 KiB
-  (`BODY_LIMIT`); `LARGE_BODY_LIMIT` (512 KiB) is reserved for the planned hand-off and logins routes.
+  (`BODY_LIMIT`); `LARGE_BODY_LIMIT` (512 KiB) is used by `/v1/handoff` and reserved for `/v1/logins`.
 - Responses: JSON, `Cache-Control: no-store`, `Connection: close`. No CORS headers; `OPTIONS` is refused.
 - Rate limit: 300 requests per 60 s per pairing, on token routes.
 
@@ -25,6 +25,10 @@ planned routes: the frozen `docs/superpowers/plans/2026-11-22-phase2-architectur
 | `/v1/hello` | none | `{ pairingId, nonce }` | `{ proof }` |
 | `/v1/status` | token | `{}` | `{ app: 'fetchly', protocol, appVersion, engine }` |
 | `/v1/unpair` | token | `{}` | `{}` |
+| `/v1/handoff` | token | `{ source, url, pageTitle, referer, userAgent, candidates, cookies }` | `{ requestId }` |
+| `/v1/handoff/result` | token | `{ requestId }` | `{ state: 'pending' }` or `{ state: 'done', outcome, message }` |
+
+The hand-off routes' errors, outcomes and the extension's toasts: `.ai/context/error-contract.md`.
 
 Pairing flow: the user opens a code in **Settings → Browser** (`<port>-<code>`, 5 minutes) and types it into
 the extension, which calls `/v1/pair` once and keeps the token. The server proof answered by `/v1/hello` is
@@ -35,11 +39,19 @@ it sends the token.
 
 Adding a route: register it in `routes.ts` (paths are unique; `register` throws on a duplicate), add its body
 check with exact keys, add any new error token to `ErrorToken`, update this file and `tests/server/`. This is a
-sensitive change (`src/main/server/AGENTS.md`).
+sensitive change (`src/main/server/AGENTS.md`). The A3 routes come from `a3Routes` (`src/main/server/handoffRoutes.ts`)
+and are registered after the A1 routes in `src/main/index.ts`.
+
+Extension messages (not HTTP): a content script sends `fetchly:handoff {}` and `fetchly:poll { requestId }` to the
+worker, which answers a poll with `pending`, `done`, `stop` or `wait`; the worker sends `fetchly:track { requestId }`
+and `fetchly:toast { toast }` to frame 0 of the tab. Exact keys, senders and limits: `.ai/context/critical-modules.md`,
+section 1.
 
 ### The extension's side (`extension/src/lib/client.ts`)
 
-Rules: `extension/AGENTS.md`. Design: the frozen `docs/plans/2026-11-23-phase2-a2-*.md`.
+Rules: `extension/AGENTS.md`. Design: the frozen `docs/plans/2026-11-23-phase2-a2-*.md` (pairing) and
+`docs/plans/2026-11-2*-phase2-a3-*.md` (hand-off). Only the service worker calls the client; the content script
+reaches the app through the worker's `fetchly:handoff` and `fetchly:poll` messages.
 
 - Pairing: the popup's code is normalized in the service worker before anything is sent
   (`normalizePairingString`, `lib/pairingInput.ts`: trimmed, ASCII letters upper-cased, and after the first `-`
@@ -51,7 +63,9 @@ Rules: `extension/AGENTS.md`. Design: the frozen `docs/plans/2026-11-23-phase2-a
   clock, or one checked after a wall clock that went backwards, is not used (`stale_proof`); the request is not
   made.
 - Each fetch: `credentials: 'omit'`, `cache: 'no-store'`, `redirect: 'manual'`, `referrerPolicy: 'no-referrer'`,
-  aborted after 5 s (headers and body together). At most 64 KiB of a response is read; more counts as not JSON.
+  aborted after 5 s (headers and body together). At most 64 KiB of a response is read; more counts as not JSON. A
+  request body over its path's limit (`BODY_LIMIT`, or `LARGE_BODY_LIMIT` for `/v1/handoff`, set by the worker)
+  is `too_large_local` and is not sent.
 - A failed exchange is a `CallResult` kind, not a throw (only a programming error throws a fixed text: a path that
   may not be requested, a body that is not JSON, a port that is not a server port): `not_paired`,
   `storage_blocked`, `app_not_running`, `wrong_program` (hello was not a valid proof), `unpaired` (hello answered
@@ -64,7 +78,9 @@ Rules: `extension/AGENTS.md`. Design: the frozen `docs/plans/2026-11-23-phase2-a
 ## IPC (window to main)
 
 - Channel names: `fetchly:<method>`, one per `FetchlyApi` method (`src/shared/types.ts`). Push channels:
-  `fetchly:changed`, `fetchly:installProgress`, `fetchly:status`.
-- Every call returns `Promise<Result<T>>`; nothing throws across IPC.
+  `fetchly:changed`, `fetchly:installProgress`, `fetchly:status`, `fetchly:handoff` (no payload: a hand-off is ready to
+  take). The four hand-off invoke members, `handoffTake`, `handoffShown`, `handoffDeclined` and `handoffClose`, return
+  raw values (`HandoffOffer | null`, `boolean`), not `Result`, like `snapshot` and `pairings`.
+- Most calls return `Promise<Result<T>>` (the exceptions return the raw value); nothing throws across IPC.
 - Arguments are `unknown` in main and validated there; the renderer is not trusted.
 - Pattern for a new channel: `.ai/context/code-patterns.md`, "IPC channel".

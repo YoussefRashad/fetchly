@@ -40,4 +40,11 @@ No build-time defines: `electron.vite.config.ts` has no `define`, and `import.me
 
 - aria2 checksum: `ARIA2_ZIP_SHA256` in `src/main/binaries.ts` (pinned; empty refuses the install).
 - Server limits: `src/shared/protocol.ts` (`BODY_LIMIT` 64 KiB, `MAX_PAIRINGS` 4, port range).
+- Hand-off limits (UTF-16 units): `URL_MAX` 8192, `TITLE_MAX` 512, `UA_MAX` 512, `REFERER_MAX` 2048, `MESSAGE_MAX` 300, and
+  `LARGE_BODY_LIMIT` 512 KiB for `/v1/handoff` (`src/shared/protocol.ts`). Slot timing in `src/main/handoff.ts`: the
+  window's acknowledgement deadline 10 s (`ACK_MS`), results readable 330 s after `done` (`RETAIN_MS`), 64 entries
+  (`MAX_ENTRIES`). Extension timing: poll gap 2 s, stop at 120 s, 3 failed polls tolerated, button release 5 s, final
+  toast 8 s (`extension/src/lib/contentModel.ts`); one hand-off per tab per 3 s and one poll call per tab per 1 s
+  (`extension/src/lib/handoff.ts`). No setting and no environment variable controls any of them; the extension's
+  permissions are in `extension/manifest.json`.
 - Retry delays: `RETRY_DELAYS_MS` in `src/main/jobs/queue.ts` (5 s, 20 s, 60 s).

@@ -7,12 +7,15 @@ import { Binaries } from './binaries';
 import { EngineHost } from './engineHost';
 import { FileEngine, startAria2 } from './engines/file';
 import { MediaEngine } from './engines/media';
+import { composeExtras, noSignIn } from './extras';
 import { markFromInternet } from './fileSafety';
+import { createHandoff, type Handoffs } from './handoff';
 import { createHandlers, type Handlers } from './ipc';
 import type { Queue } from './jobs/queue';
 import { Store } from './jobs/store';
 import { probeUrl, validateUrl } from './probe';
 import { createQueueLifecycle } from './queueLifecycle';
+import { a3Routes } from './server/handoffRoutes';
 import { createPairingStore, loadPairingFile, savePairingFile } from './server/pairing';
 import { a1Routes, register } from './server/routes';
 import { productionDeps, start as startServer, type RunningServer } from './server/server';
@@ -20,6 +23,7 @@ import { attachQueue, createTray, refreshTray, type ShellActions } from './shell
 import { shellStrings } from './shellStrings';
 import { killStrays } from './strays';
 import { ToolGate } from './toolGate';
+import { goneIfCurrent, showRecovered } from './windowRecovery';
 
 let win: BrowserWindow | null = null;
 let tray: Tray | null = null;
@@ -30,6 +34,8 @@ let quitting = false;
 let stopServer: (() => Promise<void>) | null = null;
 /** Writes the pairing list if a write is still pending; never throws. null until main() loaded it. */
 let flushPairings: (() => void) | null = null;
+/** The browser hand-off slot; null until main() made it. */
+let handoff: Handoffs | null = null;
 
 function createWindow(): BrowserWindow {
   const w = new BrowserWindow({
@@ -54,6 +60,10 @@ function createWindow(): BrowserWindow {
     return { action: 'deny' };
   });
   w.webContents.on('will-navigate', (e) => e.preventDefault());
+  // A crashed renderer or a destroyed window can no longer show a hand-off dialog (hiding is no such event). Only the
+  // current window's events count: a window that was replaced never ends a newer offer.
+  w.webContents.on('render-process-gone', goneIfCurrent(() => win, w, () => handoff?.windowGone()));
+  w.on('closed', goneIfCurrent(() => win, w, () => handoff?.windowGone()));
   // Closing the window only hides it: downloads keep running, and Quit lives in the tray menu.
   w.on('close', (e) => {
     if (quitting) return;
@@ -67,11 +77,9 @@ function createWindow(): BrowserWindow {
   return w;
 }
 
+/** Shows the window: a new one if there is none or it was destroyed, the same one reloaded if its renderer crashed. */
 function showWindow(): void {
-  if (!win || win.isDestroyed()) win = createWindow();
-  if (win.isMinimized()) win.restore();
-  win.show();
-  win.focus();
+  win = showRecovered(win, createWindow);
 }
 
 function send(channel: string, ...args: unknown[]): void {
@@ -142,6 +150,8 @@ async function main(): Promise<void> {
       pushStatus();
     },
     markDownloaded: (path, url) => void markFromInternet(path, url),
+    // A3's sign-in step: a job stored with a one-run sign-in cannot start (A5 replaces the step).
+    extrasFor: composeExtras(noSignIn),
   });
 
   const engines = new EngineHost<Queue>({
@@ -157,9 +167,25 @@ async function main(): Promise<void> {
   });
   host = engines;
 
-  // The browser server: the A1 routes, then the one awaited start (A5 sweeps tmp/ before this line).
+  // The browser hand-off slot (A3). Its probe runs under tools.shared, like the pasted-link probe, so the stray
+  // cleanup (exclusive) cannot end it; it needs only yt-dlp, so a queue rebuilt meanwhile does not touch it.
+  const slot = createHandoff({
+    probe: (url, headers, signal) =>
+      tools.shared(() => probeUrl(url, { command: binaries.path('yt-dlp'), prefixArgs: [] }, fetch, 30000, { headers, signal })),
+    hasQueue: () => engines.queue() !== null,
+    showWindow,
+    notify: () => send('fetchly:handoff'),
+    randomId: () => Buffer.from(serverDeps.randomBytes(16)).toString('base64url'),
+    now: serverDeps.now,
+    setTimer: serverDeps.setTimer,
+    clearTimer: serverDeps.clearTimer,
+  });
+  handoff = slot;
+
+  // The browser server: the A1 routes, then the A3 routes, then the one awaited start (A5 sweeps tmp/ before this line).
   // Its status is decided (listening, portBusy or error) before any handler or window exists.
   for (const route of a1Routes({ pairing, appVersion: app.getVersion(), engine: () => engines.status().state })) register(route);
+  for (const route of a3Routes({ handoff: slot })) register(route);
   const server = await startServer(settings.serverPort, {
     ...serverDeps,
     // A server that fails after it started (or does not start) changes the status: the window is told,
@@ -245,6 +271,7 @@ async function main(): Promise<void> {
         return next;
       },
     },
+    handoff: slot,
     confirmPortChange: async (count) => {
       const t = shellStrings(lang());
       const options: MessageBoxOptions = {
@@ -289,6 +316,8 @@ if (!app.requestSingleInstanceLock()) {
     // pairing change can land after the last write; then a pending pairing write is flushed.
     const serverStopped = stopServer?.() ?? Promise.resolve();
     flushPairings?.();
+    // No hand-off can arrive now. A running probe is aborted (its tree kill outlives the app) and not awaited.
+    handoff?.quit();
     const cap = new Promise<void>((r) => setTimeout(r, 5000));
     const tidy = (async () => {
       try {

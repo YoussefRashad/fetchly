@@ -1,5 +1,6 @@
 // The extension build (plan section 2; R2-7): `npm run build:ext` writes extension/dist, which is loaded unpacked.
-import { existsSync, readFileSync, realpathSync } from 'node:fs';
+// This is pass 1 (the popup and the worker; it empties dist). Pass 2, vite.content.config.mjs, adds content.js (A3 X13, DV7).
+import { readFileSync, realpathSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vite';
@@ -23,7 +24,7 @@ function htmlProblem(html) {
 }
 
 /**
- * Emits manifest.json unchanged and checks the result. The root and the output directory come from the
+ * Emits manifest.json unchanged and checks the emitted popup.html. The root and the output directory come from the
  * resolved config, so an inline `root` or `build.outDir` redirects them.
  */
 function extensionShell() {
@@ -48,14 +49,13 @@ function extensionShell() {
         const expected = file.fileName === 'popup.js' ? 'popup' : file.fileName === 'service-worker.js' ? 'service-worker' : null;
         if (expected !== null && (!file.isEntry || file.name !== expected)) this.error(`${file.fileName} is not the ${expected} entry`);
         if (/^(popup|service-worker)\d+\.js$/u.test(file.fileName)) this.error(`a chunk collides with an entry name: ${file.fileName}`);
+        // DV7: content.js belongs to pass 2 (vite.content.config.mjs), which writes it into the same directory.
+        if (/^content\d*\.js$/u.test(file.fileName)) this.error(`a chunk collides with the content script: ${file.fileName}`);
       }
       this.emitFile({ type: 'asset', fileName: 'manifest.json', source: readFileSync(join(root, 'manifest.json')) });
     },
     closeBundle() {
-      const manifest = JSON.parse(readFileSync(join(outDir, 'manifest.json'), 'utf8'));
-      for (const named of [manifest.action?.default_popup, manifest.background?.service_worker]) {
-        if (typeof named !== 'string' || !existsSync(join(outDir, named))) throw new Error(`the manifest names a file the build did not produce: ${String(named)}`);
-      }
+      // DV7: whether every file the manifest names exists is checked by pass 2, which writes the last of them.
       const problem = htmlProblem(readFileSync(join(outDir, 'popup.html'), 'utf8'));
       if (problem !== null) throw new Error(`dist/popup.html has ${problem}`);
     },

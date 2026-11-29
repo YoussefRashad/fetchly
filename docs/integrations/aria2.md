@@ -22,6 +22,9 @@ every 500 ms; after 5 unanswered polls the job shows as stalled.
 Download options: `--continue=true --auto-save-interval=1`, 8 connections and 8 splits (1M minimum split),
 `--auto-file-renaming=false --allow-overwrite=false --max-tries=3 --retry-wait=5`.
 
+Headers: `aria2.addUri` gets the options `referer` and `user-agent` when the job has a value that is sendable
+(`src/main/engines/file.ts`). The `header` option is never set, and no cookies are sent.
+
 Only plain HTTP(S): `--follow-torrent=false --follow-metalink=false`, DHT, DHT6, local peer discovery and peer
 exchange off, `--seed-time=0`. A link to a `.torrent` or metalink is saved as a file, never followed.
 

@@ -40,6 +40,12 @@ const api: FetchlyApi = {
   pairingCancel: call('pairingCancel'),
   pairings: call('pairings'),
   unpair: call('unpair'),
+  // The event carries no payload: the window takes the hand-off with handoffTake.
+  onHandoff: (cb) => subscribe<[]>('fetchly:handoff', () => cb()),
+  handoffTake: call('handoffTake'),
+  handoffShown: call('handoffShown'),
+  handoffDeclined: call('handoffDeclined'),
+  handoffClose: call('handoffClose'),
 };
 
 contextBridge.exposeInMainWorld('fetchly', api);

@@ -79,6 +79,11 @@ export const AR: Strings = {
     'download was removed': 'أُزيل التنزيل من خدمة التنزيل',
     'the download service stopped': 'توقفت خدمة التنزيل',
     'the download service is not running': 'خدمة التنزيل لا تعمل',
+    'the sign-in sent with this link was not kept; send it again from the browser':
+      'لم يُحتفظ بتسجيل الدخول المرسل مع هذا الرابط؛ أرسله مرة أخرى من المتصفح',
+    'could not start the download': 'تعذّر بدء التنزيل',
+    'This link from the browser is no longer open. Send it again from the browser.':
+      'هذا الرابط المرسل من المتصفح لم يعد مفتوحًا. أرسله مرة أخرى من المتصفح.',
     'could not reach the server': 'تعذّر الوصول إلى الخادم',
     'this link is a web page, not a file': 'هذا الرابط صفحة ويب وليس ملفًا',
     'yt-dlp stopped before it could read the link. Try again.': 'توقف yt-dlp قبل أن يقرأ الرابط. حاول مرة أخرى.',

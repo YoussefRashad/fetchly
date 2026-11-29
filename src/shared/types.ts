@@ -57,6 +57,19 @@ export interface Job {
   interrupted: boolean;
   /** Highest video height the site offered when probed; null = not known. */
   sourceHeight: number | null;
+  /**
+   * The page a browser hand-off came from, as origin + path only (no query, no hash, no `"`), sent as the
+   * Referer header; null = none. A stored value that is not its own reduceReferer() loads as null.
+   */
+  referer: string | null;
+  /** The browser's User-Agent sent with a hand-off (isUserAgent); null = the tool's own. A bad stored value loads as null. */
+  userAgent: string | null;
+  /**
+   * true = the job was added with a sign-in that is held for one run only (A5). Never set to true before A5; a job
+   * stored with true does not start until A5 supplies that sign-in. A stored value that is not a boolean makes
+   * jobs.json invalid, as a bad `interrupted` does.
+   */
+  oneShotLogin: boolean;
 }
 
 export interface Group {
@@ -111,6 +124,15 @@ export interface AddRequest {
   dir: string;
   /** playlist only */
   selectedIndexes: number[] | null;
+  /** A hand-off from the browser (A3): main then uses its stored url, probe and headers, not the window's. */
+  handoffId?: string | null;
+}
+
+/** What the window takes for a hand-off dialog: never a referer or a User-Agent. */
+export interface HandoffOffer {
+  handoffId: string;
+  url: string;
+  probe: ProbeResult;
 }
 
 export type JobVerb = 'pause' | 'resume' | 'cancel' | 'retry' | 'remove' | 'removeWithFile';
@@ -226,4 +248,14 @@ export interface FetchlyApi {
   pairings(): Promise<PairingsView>;
   /** Removes one pairing: its token stops working at once. */
   unpair(id: string): Promise<Result<null>>;
+  /** A browser hand-off is ready to take (no payload). Returns the function that stops listening. */
+  onHandoff(cb: () => void): () => void;
+  /** The hand-off waiting for its dialog, or null. */
+  handoffTake(): Promise<HandoffOffer | null>;
+  /** The hand-off dialog is showing; false = that hand-off has ended, close the dialog. */
+  handoffShown(id: string): Promise<boolean>;
+  /** The window cannot show the hand-off (its own add dialog is open, or the install screen). */
+  handoffDeclined(id: string): Promise<boolean>;
+  /** The hand-off dialog was closed without adding. */
+  handoffClose(id: string): Promise<boolean>;
 }

@@ -25,6 +25,16 @@
 | `Result<T>` | IPC return shape: `{ ok: true, value }` or `{ ok: false, error }` |
 | `FetchlyApi` | The `window.fetchly` bridge the renderer sees |
 | Banner | Persistent problem notice in the window: `engine`, `server`, `save`, `cutOff` |
+| Hand-off | A link the browser extension sends to the app (`POST /v1/handoff`): from the video button (`source: 'button'`) or the "Download with Fetchly" menu item (`source: 'menu'`). The app reads the link, then opens its normal add dialog (`src/main/handoff.ts`) |
+| Slot | The single hand-off in progress, from its probe to the end of its add dialog: `probing`, `ready`, `shown`. A second hand-off gets `busy` |
+| `requestId` / `handoffId` | Two separate random ids of one hand-off: `requestId` is the extension's key to poll the result, `handoffId` is the window's key (IPC). Neither is shown to the other side |
+| Outcome | The final result of a hand-off (`OUTCOMES`): `opened`, `app_busy`, `app_unresponsive`, `no_video`, `protected`, `login_required`, `login_expired`, `probe_failed` |
+| Track | The worker's `fetchly:track { requestId }` message to frame 0 of a tab: start polling for that hand-off's result. Not the same as a download job |
+| Poll | `fetchly:poll { requestId }` from frame 0 to the worker, one app call each. Replies: `pending`, `done`, `stop`, or `wait` (the worker's X20 refused it; no call was made) |
+| Toast | The status message the content script draws in the page's top corner (closed shadow root): "Fetchly is reading the link…", "Opened in Fetchly", or the reason it failed |
+| X12 | The worker's hand-off throttle: one hand-off per tab per 3000 ms, a second dropped silently |
+| X20 | The worker's poll throttle: per tab, one poll call in flight and at most one per 1000 ms. A poll it refuses gets `{ state: 'wait' }` |
+| Dead script | A content script whose extension was reloaded, updated, or disabled and enabled while the page stayed open; its first send that throws, or rejects with "Extension context invalidated", removes it; a send that only fails (`failed`) does not |
 
 ## UI glossary (English and Arabic)
 

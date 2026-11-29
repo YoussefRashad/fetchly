@@ -11,6 +11,7 @@ import {
   type EntryReason,
   type ErrorInfo,
   type GroupVerb,
+  type HandoffOffer,
   type JobVerb,
   type PlaylistEntry,
   type ProbeResult,
@@ -23,6 +24,8 @@ import {
 import { formatPairingString, isServerPort } from '../shared/protocol';
 import { CONTROL } from '../shared/text';
 import { isRunnableFile } from './fileSafety';
+import type { createHandoff } from './handoff';
+import type { QueueAdd } from './jobs/queue';
 import { normalizeSettings } from './jobs/store';
 import { copyQuality, everyPosition, isAbsoluteDir, isLangList, isQuality } from './jobs/validate';
 import { sanitizeFileName } from './naming';
@@ -33,7 +36,7 @@ import { MAX_HEIGHTS } from './ytdlp/parse';
 
 /** The part of the queue the window can reach. */
 export interface QueueLike {
-  add(req: AddRequest): void;
+  add(req: QueueAdd): void;
   job(id: string, verb: JobVerb): Promise<Result<null>>;
   group(id: string, verb: GroupVerb): Promise<Result<null>>;
   /** The user ended the leftover tool processes by hand. */
@@ -73,7 +76,12 @@ export interface HandlerDeps {
   server: Pick<RunningServer, 'status' | 'ensure'>;
   /** Asks before a port change removes `count` pairings; true = go on. */
   confirmPortChange(count: number): Promise<boolean>;
+  /** The browser hand-off slot (A3): the window takes, acknowledges, declines and closes a hand-off; `add` reads it. */
+  handoff: Pick<ReturnType<typeof createHandoff>, 'take' | 'shown' | 'declined' | 'close' | 'peek' | 'added'>;
 }
+
+/** An `add` for a hand-off that is not open and shown any more (A3, plan 10); a reason the window translates. */
+const HANDOFF_GONE = 'This link from the browser is no longer open. Send it again from the browser.';
 
 const JOB_VERBS: readonly string[] = ['pause', 'resume', 'cancel', 'retry', 'remove', 'removeWithFile'];
 const GROUP_VERBS: readonly string[] = ['pause', 'resume', 'cancel'];
@@ -110,7 +118,10 @@ function isObject(v: unknown): v is Record<string, unknown> {
 
 const messageOf = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
-/** What was thrown, as an ErrorInfo: a bad link, a reason of the link probe (linkProblem), or anything else (unexpected). */
+/**
+ * What was thrown, as an ErrorInfo: a bad link, a reason of the link probe (linkProblem), or anything else (unexpected).
+ * linkProblem also carries one reason that is not the probe's: HANDOFF_GONE, returned by `add` (A3).
+ */
 function describe(e: unknown): ErrorInfo {
   if (e instanceof InvalidUrl) return fixed('invalidLink');
   if (e instanceof ProbeError) return { error: e.reason, code: 'linkProblem' };
@@ -228,23 +239,39 @@ export function createHandlers(deps: HandlerDeps) {
     add: (req: AddRequest): Promise<Result<null>> =>
       guarded(async () => {
         if (!isObject(req) || typeof req.url !== 'string') return fail('badRequest');
+        // A3: a hand-off id is a string or absent/null. For an id, main uses the url, probe and headers it stored,
+        // never the window's, and only while that hand-off's dialog is shown (peek); a failed check keeps the slot.
+        const handoffId: unknown = req.handoffId ?? null;
+        if (handoffId !== null && typeof handoffId !== 'string') return fail('badRequest');
         const queue = deps.queue();
         if (!queue) return noQueue();
+        const stored = handoffId === null ? null : deps.handoff.peek(handoffId);
+        if (handoffId !== null && stored === null) return fail({ error: HANDOFF_GONE, code: 'linkProblem' });
 
-        const url = linkOf(req.url);
-        if (!validProbe(req.probe, deps.validateUrl)) return fail('badRequest');
+        let url: string;
+        let probe: ProbeResult;
+        if (stored !== null) {
+          // The stored probe came from the tool, not from a check: it meets the same check a window-sent one does, or a
+          // bad entry link would reach jobs.json and make the whole list unloadable. A refusal keeps the slot.
+          if (!validProbe(stored.probe, deps.validateUrl)) return fail('badRequest');
+          ({ url, probe } = stored);
+        } else {
+          url = linkOf(req.url);
+          if (!validProbe(req.probe, deps.validateUrl)) return fail('badRequest');
+          probe = req.probe;
+        }
         if (!isAbsoluteDir(req.dir)) return fail('chooseFolder');
         if (!isLangList(req.subtitleLangs)) return fail('subtitleLangs');
         let quality: Quality | null = null;
-        if (req.probe.kind !== 'file') {
+        if (probe.kind !== 'file') {
           if (!isQuality(req.quality)) return fail('badRequest');
           // Rebuilt from its declared fields, so nothing else reaches the next save (C2).
           quality = copyQuality(req.quality);
         }
 
         let selected: number[] | null = null;
-        if (req.probe.kind === 'playlist') {
-          const available = new Set(req.probe.entries.filter((e) => !e.unavailable).map((e) => e.index));
+        if (probe.kind === 'playlist') {
+          const available = new Set(probe.entries.filter((e) => !e.unavailable).map((e) => e.index));
           const wanted = req.selectedIndexes ?? [...available];
           // One position at a time, so a hole fails instead of being skipped.
           if (!Array.isArray(wanted) || !everyPosition(wanted, (i) => typeof i === 'number' && available.has(i))) return fail('badRequest');
@@ -259,14 +286,25 @@ export function createHandlers(deps: HandlerDeps) {
         }
         queue.add({
           url,
-          probe: req.probe,
+          probe,
           quality,
           subtitleLangs: req.subtitleLangs,
           dir: req.dir,
           selectedIndexes: selected,
+          // Only main supplies these; nothing the window sends reaches them.
+          referer: stored?.referer ?? null,
+          userAgent: stored?.userAgent ?? null,
+          oneShotLogin: false,
         });
+        if (handoffId !== null) deps.handoff.added(handoffId);
         return ok(null);
       }),
+
+    // The four hand-off calls answer raw values (the FetchlyApi signatures); a non-string id is false and asks nothing.
+    handoffTake: async (): Promise<HandoffOffer | null> => deps.handoff.take(),
+    handoffShown: async (id: string): Promise<boolean> => typeof id === 'string' && deps.handoff.shown(id),
+    handoffDeclined: async (id: string): Promise<boolean> => typeof id === 'string' && deps.handoff.declined(id),
+    handoffClose: async (id: string): Promise<boolean> => typeof id === 'string' && deps.handoff.close(id),
 
     job: (id: string, verb: JobVerb): Promise<Result<null>> =>
       guarded(async () => {
