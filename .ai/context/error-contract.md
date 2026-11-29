@@ -127,14 +127,17 @@ that is not a wire reply. See `critical-modules.md`, section 1.
 
 ## 2. IPC (renderer-facing)
 
-- Every handler returns `Result<T>` = `{ ok: true, value, warning? }` or `{ ok: false } & ErrorInfo`
-  (`src/shared/types.ts`), except the four hand-off calls, which answer raw values: `handoffTake` a
-  `HandoffOffer` or `null`, and `handoffShown`, `handoffDeclined` and `handoffClose` a boolean (`ipc.ts`). `ErrorInfo` is `{ error, code?, detail? }`: `error` is the English text, `code` an
-  `ErrorCode`, `detail` the raw OS or tool message a detail code puts into its text. `guarded()` in
-  `src/main/ipc.ts` turns anything thrown into `{ ok: false }` (`describe`: `invalidLink`, `linkProblem` with the
-  probe reason, else `unexpected` with the message as detail). Text without a code is still possible: install
-  and yt-dlp update errors (`installBinaries`, `updateYtDlp`) stay English by design, an engine error status may
-  carry none, and an unknown pairing-store refusal is passed on as it is.
+- A handler that can fail returns `Result<T>` = `{ ok: true, value, warning? }` or `{ ok: false } & ErrorInfo`
+  (`src/shared/types.ts`). The others answer raw values (`ipc.ts`): `status`, `snapshot`, `getSettings`,
+  `pairings`, `binaries`, `pickFolder` and `startupNotice` (`null` for a cancelled pick or no notice), and the four
+  hand-off calls (`handoffTake` a `HandoffOffer` or `null`; `handoffShown`, `handoffDeclined` and `handoffClose` a
+  boolean). `ErrorInfo` is `{ error, code?, detail? }`: `error` is the English text, `code` an `ErrorCode`,
+  `detail` the raw OS or tool message a detail code puts into its text. `guarded()` in `src/main/ipc.ts` turns
+  anything thrown into `{ ok: false }` (`describe`: `invalidLink`, `linkProblem` with the probe reason, else
+  `unexpected` with the message as detail). Text without a code is still possible: install and yt-dlp update errors
+  (`installBinaries`, `updateYtDlp`) stay English by design, an engine error status may carry none, and an unknown
+  pairing-store refusal would be passed on as it is (`pairingRefusal`; `open()` has only the two refusals it maps
+  today).
 - Codes live in `src/shared/errors.ts`: `ERROR_CODES` gives each code a kind (`fixed`, `detail`, `port`,
   `reason`) and `ERROR_TEXT` the English text of every code that is not a `reason` (a `reason` code's `error` is
   the reason token), from which main builds those failures. Engine and server error statuses carry the same
@@ -143,11 +146,10 @@ that is not a wire reply. See `critical-modules.md`, section 1.
   `noticeText`), through `S.errors` in English and Arabic; `reason` codes go through `S.reasons`. A code the
   window does not know, or one missing its detail or port, shows the text as it came (English, inside one isolate
   in Arabic).
-  `tests/renderer/consumers.test.ts` checks that no `.tsx` file under `src/renderer/src`, and not `banners.ts`,
-  reads `.error` or `.message`; a plain `.ts` helper is not scanned.
+  `tests/renderer/consumers.test.ts` checks that neither a `.tsx` file under `src/renderer/src` nor `banners.ts`
+  reads `.error` or `.message`; another `.ts` helper is not scanned.
 - A new user-visible error: add a code and its kind to `ERROR_CODES`, its English text to `ERROR_TEXT` (no
-  `ERROR_TEXT` entry for a `reason` code), and its
-  Arabic text to `S.errors` in `strings.ar.ts`. The bare save error of the download list keeps its
+  `ERROR_TEXT` entry for a `reason` code), and its Arabic text to `S.errors` in `strings.ar.ts`. The bare save error of the download list keeps its
   `SAVE_FAILED_PREFIX` and is split by `saveErrorText`.
 
 ## 3. In the window

@@ -15,7 +15,8 @@ Rules, each enforced by the code or a spec today:
   `tests/extension/manifest.test.ts`, "E8d"). The page-facing code (`content.ts`, `lib/contentModel.ts`) names no
   route, `Authorization`, `pairingId`, `fetch`, crypto or `indexedDB`, and `content.ts` imports only
   `contentModel`, `strings` and the shared protocol, text and i18n modules (same spec, "A3c wiring").
-- In an authenticated call the token is read from the store and held only in locals. It never appears in a
+- In `call` the token is read from the store and held only in locals; `callWith` uses the credentials it is
+  given (the mismatched-pair cleanup in `messages.ts`). It never appears in a
   `CallResult`, a thrown message, a log or a popup reply; only `pair`'s result hands the new token to the service
   worker, which stores it. The one record kept across calls is the one a confirmed re-pair replaced (`held`,
   `messages.ts`, E13 and AM-3), in memory only, for one best-effort unpair. Replies to the popup carry no token,
@@ -30,13 +31,15 @@ Rules, each enforced by the code or a spec today:
     and an http(s) tab URL; a poll comes from frame 0 (`handoff.ts`). The content script accepts `fetchly:toast`
     and `fetchly:track` only from the worker. Details: `.ai/context/critical-modules.md`, "Extension".
 - A hand-off starts only from a trusted click: the button handler returns at once unless `event.isTrusted`
-  (`content.ts`; `tests/extension/build.test.ts` pins the order). The worker allows one hand-off per tab per
-  3000 ms and, per tab, one poll call in flight and at most one per 1000 ms (`handoff.ts`, X12 and X20).
+  (`content.ts`; `tests/extension/build.test.ts` checks the test is there, not its order). The worker allows one
+  hand-off per tab per 3000 ms and, per tab, one poll call in flight and at most one per 1000 ms (`handoff.ts`, X12
+  and X20).
 - What leaves the extension in a hand-off is built in the worker, never taken from the page's message
   (`handoffInput.ts`): the URL comes from the sender's tab or the menu click, and one that is not http(s), holds
-  userinfo or a control character, or is over 8192 units is `badLink` and nothing is sent. The button sends no
-  Referer; the menu's Referer keeps only the origin and path. `candidates` is `[]` and `cookies` is `null`.
-  Widening any of these changes what browser data reaches the app: a sensitive change with its spec.
+  userinfo or a control character, or is over 8192 units is not sent (`badLink`, unless the per-tab throttle
+  dropped the click first). The button sends no Referer; the menu's Referer keeps only the origin and path.
+  `candidates` is `[]` and `cookies` is `null`. Widening any of these changes what browser data reaches the app: a
+  sensitive change with its spec.
 - `lib/` files get `chrome.runtime`, `chrome.tabs`, `chrome.contextMenus`, `chrome.i18n`, `fetch`, WebCrypto,
   IndexedDB, the navigator, timers and the proof and poll clocks injected (`service-worker.ts` wires them;
   `content.ts` wires the page side). `pairedAt` is the exception: `messages.ts` takes it from `Date.now()`. A lib

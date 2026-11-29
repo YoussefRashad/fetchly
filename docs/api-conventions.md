@@ -66,17 +66,19 @@ reaches the app through the worker's `fetchly:handoff` and `fetchly:poll` messag
   aborted after 5 s (headers and body together). At most 64 KiB of a response is read; more counts as not JSON. A
   request body over its path's limit (`BODY_LIMIT`, or `LARGE_BODY_LIMIT` for `/v1/handoff`, set by the worker)
   is `too_large_local` and is not sent.
-- A failed `call` or `callWith` is a `CallResult` kind (`pair` returns a `PairResult`), not a throw (only a programming error throws a fixed text: a path that
-  may not be requested, a body that is not JSON, a port that is not a server port): `not_paired`,
-  `storage_blocked`, `app_not_running`, `wrong_program` (hello was not a valid proof), `unpaired` (hello answered
-  `unknown_pairing`), `stale_proof`, `too_large_local`, `wrong_shape` or `refused` with the status and error token.
+- A failed `call` or `callWith` is a `CallResult` kind (`pair` returns a `PairResult`), not a throw (only a
+  programming error throws a fixed text: a path that may not be requested or a body that is not JSON; `pair` also
+  throws on a port that is not a server port): `not_paired`, `storage_blocked`, `app_not_running`, `wrong_program`
+  (hello was not a valid proof), `unpaired` (hello answered `unknown_pairing`), `stale_proof`, `too_large_local`,
+  `wrong_shape` or `refused` with the status and error token.
 - Of the client's methods only `call` deletes the stored record, and only on `401 bad_token` or `403 bad_origin`
   after a right proof. Outside the client, Unpair removes it (`messages.ts`) and a read drops a record of another
   shape (`store.ts`).
 - No retry (`client.ts`, E8e): a request is sent at most once. The popup shows the state and the user presses
-  Check again. A hand-off POST is never sent again; only its result is read again: frame 0 polls
-  `/v1/handoff/result` 2 s after each reply, through a `wait` and up to three failed polls in a row, until 120 s
-  (`contentModel.ts`). The worker allows one hand-off per tab per 3000 ms and one poll call per tab in flight, at
+  Check again. A hand-off POST is never sent again; only its result is read again: frame 0 sends `fetchly:poll` to the
+  worker 2 s after each reply, and the worker makes at most one `/v1/handoff/result` call per accepted poll (a
+  throttled `wait` makes none). Polling ends at `done`, at a final `stop`, at the fourth recoverable failure in a
+  row, or at 120 s (`contentModel.ts`). The worker allows one hand-off per tab per 3000 ms and one poll call per tab in flight, at
   most one per 1000 ms (`handoff.ts`).
 
 ## IPC (window to main)

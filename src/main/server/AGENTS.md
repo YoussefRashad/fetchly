@@ -31,7 +31,8 @@ Rules, each enforced by the code today:
 - `pairing.json` holds derived key material. Its format is migration-class (see `docs/persistence.md`):
   a format change keeps older files loadable or sets them aside with a notice, and needs the owner's review.
 - Changing the listening port clears every pairing (`ipc.ts`, `setSettings`). Keep the port part of the pairing.
-- The threat model and the planned routes (logins, cookies; hand-off is built, A3) are in the frozen
+- The threat model and the planned work (A5: cookies in the hand-off body; A6: `/v1/logins`; the hand-off
+  itself is built, A3) are in the frozen
   `docs/superpowers/plans/2026-11-22-phase2-architecture.md`, sections 2 and 3. Read it before adding a route;
   do not edit it.
 

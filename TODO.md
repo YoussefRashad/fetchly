@@ -37,8 +37,6 @@
 ## Inconsistencies
 <!-- Pattern / naming / config deviations. -->
 
-- `src/main/server/pairing.ts`: its refusal texts carry no error code; `ipc.ts` maps the two known ones by value
-  (`pairingRefusal`) and passes any other text on in English. Confirm no other refusal can reach the window.
 - `src/shared/protocol.ts`: error tokens `storage_unavailable` and `bad_site` are declared but not produced (planned
   Phase 2 routes). `busy`, `not_ready` and `unknown_request` are produced by the A3 hand-off routes.
 
