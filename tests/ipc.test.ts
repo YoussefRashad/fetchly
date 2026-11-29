@@ -1,5 +1,5 @@
 import { cookie } from './logins/fixtures';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -14,6 +14,12 @@ import { parseProbe } from '../src/main/ytdlp/parse';
 import type { AddRequest, EngineStatus, GroupVerb, Job, JobVerb, ProbeResult, Quality, Result, Settings, Snapshot } from '../src/shared/types';
 import { appText, makeJob, makeSettings } from './helpers';
 import { makeIpcServerFixture, type IpcFixture } from './server/fakes';
+
+// A recursive mkdir on an existing junction leaves no directory entry to observe.
+vi.mock('node:fs', async importOriginal => {
+  const fs = await importOriginal<typeof import('node:fs')>();
+  return { ...fs, mkdirSync: vi.fn(fs.mkdirSync) };
+});
 
 let dir: string;
 /** A1 fixture: the pairing store, the server and the port-change dialog that HandlerDeps now needs. */
@@ -2124,14 +2130,14 @@ describe('add with a handoffId (A3, M2)', () => {
   const NEUTRAL = { referer: null, userAgent: null, oneShotLogin: false };
 
   /** A slot that knows one live shown id and records every call, in order, with how many jobs the queue held at that moment. */
-  function stubSlot(live: string | null = LIVE) {
+  function stubSlot(live: string | null = LIVE, oneShotCookies: (typeof cookie)[] | null = null) {
     const calls: { name: string; arg: unknown; queued: number }[] = [];
     const note = (name: string, arg: unknown): void => void calls.push({ name, arg, queued: added.length });
     return {
       calls,
       peek: (id: unknown) => {
         note('peek', id);
-        return live !== null && id === live ? { ...stored } : null;
+        return live !== null && id === live ? { ...stored, oneShotCookies } : null;
       },
       added: (id: unknown) => {
         note('added', id);
@@ -2191,6 +2197,111 @@ describe('add with a handoffId (A3, M2)', () => {
   });
   const handlersWith = (slot: ReturnType<typeof stubSlot>) => createHandlers({ ...deps(), handoff: slot } as unknown as HandlerDeps);
   const withId = (handoffId: unknown, over: Partial<AddRequest> = {}): AddRequest => ({ ...request(over), handoffId }) as AddRequest;
+
+  describe('A5-09 reserved download folder', () => {
+    afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+    function junctionTo(name: string) {
+      // A junction must name the long path: os.tmpdir() can be an 8.3 short path (CI runners too), and a junction to a
+      // short path cannot be written through.
+      const base = realpathSync.native(dir);
+      const target = join(base, name);
+      const junction = join(base, 'junction');
+      mkdirSync(target);
+      symlinkSync(target, junction, 'junction');
+      return { target, junction };
+    }
+
+    it.each(['pasted link', 'one-shot hand-off'])('refuses a junction to the reserved folder for a %s', async origin => {
+      const { target, junction } = junctionTo('tmp');
+      const slot = stubSlot(LIVE, [cookie]);
+      const handlers = createHandlers({ ...deps(), reservedDir: target, handoff: slot });
+      const req = request({ dir: junction });
+      if (origin === 'one-shot hand-off') req.handoffId = LIVE;
+      vi.mocked(mkdirSync).mockClear();
+
+      expect(await handlers.add(req)).toEqual(failure('Choose a download folder', 'chooseFolder'));
+      expect(mkdirSync).not.toHaveBeenCalled();
+      expect(readdirSync(dir).sort()).toEqual(['junction', 'tmp']);
+      expect(readdirSync(target)).toEqual([]);
+      expect(added).toEqual([]);
+      expect(slot.calls).toEqual(origin === 'pasted link' ? [] : [{ name: 'peek', arg: LIVE, queued: 0 }]);
+    });
+
+    it('refuses the missing reserved folder named through a junction to its parent (closure review A5-09)', async () => {
+      const { target: data, junction } = junctionTo('data');
+      const reservedDir = join(data, 'tmp');
+      const handlers = createHandlers({ ...deps(), reservedDir });
+      vi.mocked(mkdirSync).mockClear();
+
+      expect(existsSync(reservedDir)).toBe(false);
+      expect(await handlers.add(request({ dir: join(junction, 'tmp') }))).toEqual(failure('Choose a download folder', 'chooseFolder'));
+      expect(await handlers.add(request({ dir: join(junction, 'TMP', '.') }))).toEqual(failure('Choose a download folder', 'chooseFolder'));
+      expect(mkdirSync).not.toHaveBeenCalled();
+      expect(existsSync(reservedDir)).toBe(false);
+      expect(added).toEqual([]);
+    });
+
+    it('accepts a junction to a different folder', async () => {
+      const reservedDir = join(dir, 'tmp');
+      mkdirSync(reservedDir);
+      const { junction } = junctionTo('downloads');
+      const handlers = createHandlers({ ...deps(), reservedDir });
+
+      expect(await handlers.add(request({ dir: junction }))).toEqual(ACCEPTED);
+      expect(added.map(job => job.dir)).toEqual([junction]);
+    });
+
+    it('queues a subfolder under a junction to the reserved folder', async () => {
+      const { target, junction } = junctionTo('tmp');
+      const folder = join(junction, 'downloads');
+      const handlers = createHandlers({ ...deps(), reservedDir: target });
+      // Made through its real path: some Windows temp folders refuse a write through a junction, which is not under test.
+      mkdirSync(join(target, 'downloads'));
+
+      expect(existsSync(folder)).toBe(true);
+      expect(await handlers.add(request({ dir: folder }))).toEqual(ACCEPTED);
+      expect(readdirSync(target)).toEqual(['downloads']);
+      expect(added.map(job => job.dir)).toEqual([folder]);
+    });
+
+    describe.each(['pasted link', 'hand-off', 'one-shot hand-off'])('%s', origin => {
+      it.each([
+        ['different case', () => join(dir, 'TMP')],
+        ['trailing backslash', () => join(dir, 'tmp') + '\\'],
+        ['forward slashes', () => join(dir, 'tmp').replaceAll('\\', '/')],
+        ['parent segment', () => join(dir, 'unused') + '/../tmp'],
+      ] as const)('refuses the reserved folder with %s before mkdir or queue.add', async (_name, spelling) => {
+        const slot = stubSlot(LIVE, origin === 'one-shot hand-off' ? [cookie] : null);
+        const handlers = createHandlers({ ...deps(), reservedDir: join(dir, 'tmp'), handoff: slot });
+        const req = request({ dir: spelling() });
+        if (origin !== 'pasted link') req.handoffId = LIVE;
+
+        expect(await handlers.add(req)).toEqual(failure('Choose a download folder', 'chooseFolder'));
+        expect(readdirSync(dir)).toEqual([]);
+        expect(added).toEqual([]);
+        expect(slot.calls).toEqual(origin === 'pasted link' ? [] : [{ name: 'peek', arg: LIVE, queued: 0 }]);
+      });
+    });
+
+    it.each([
+      ['a subfolder', () => join(dir, 'tmp', 'downloads')],
+      ['a sibling', () => join(dir, 'tmp-downloads')],
+    ] as const)('accepts %s of the reserved folder', async (_name, destination) => {
+      const folder = destination();
+      const handlers = createHandlers({ ...deps(), reservedDir: join(dir, 'tmp') });
+      expect(await handlers.add(request({ dir: folder }))).toEqual(ACCEPTED);
+      expect(existsSync(folder)).toBe(true);
+      expect(added.map(job => job.dir)).toEqual([folder]);
+    });
+
+    it('accepts the same folder when reservedDir is absent', async () => {
+      const folder = join(dir, 'tmp');
+      expect(await createHandlers(deps()).add(request({ dir: folder }))).toEqual(ACCEPTED);
+      expect(existsSync(folder)).toBe(true);
+      expect(added.map(job => job.dir)).toEqual([folder]);
+    });
+  });
 
   it.each([
     ['absent', undefined, true],

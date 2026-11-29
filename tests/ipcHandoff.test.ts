@@ -976,8 +976,11 @@ describe('a stored probe is validated before it is queued (M2-B1)', () => {
 it.each(['absent','stale file','mkdir failure'])('C29 startup with %s still wires the pasted-link probe directly', async mode => {
   vi.resetModules();
   const tmp = join(dir,'tmp');
-  const stale = join(tmp,'old.txt');
-  if (mode === 'stale file') { mkdirSync(tmp); writeFileSync(stale,'orphan'); }
+  if (mode === 'stale file') {
+    mkdirSync(tmp);
+    writeFileSync(join(tmp, `c-${'a'.repeat(32)}.txt`), 'orphan');
+    writeFileSync(join(tmp, 'old.txt'), 'user download');
+  }
   if (mode === 'mkdir failure') writeFileSync(tmp,'occupied');
   let boot: (() => Promise<void>) | undefined;
   let ipc: ReturnType<typeof createHandlers> | undefined;
@@ -1000,7 +1003,10 @@ it.each(['absent','stale file','mkdir failure'])('C29 startup with %s still wire
   vi.doMock('../src/main/fallback', async (original) => ({ ...await original<typeof import('../src/main/fallback')>(), createResolver: factory }));
   vi.doMock('../src/main/probe', async (original) => ({ ...await original<typeof import('../src/main/probe')>(), probeUrl: direct }));
   vi.doMock('../src/main/server/server', async (original) => ({ ...await original<typeof import('../src/main/server/server')>(), start: async () => {
-    if (mode !== 'mkdir failure') expect(readdirSync(tmp)).toEqual([]);
+    if (mode === 'stale file') {
+      expect(readdirSync(tmp)).toEqual(['old.txt']);
+      expect(readFileSync(join(tmp, 'old.txt'), 'utf8')).toBe('user download');
+    } else if (mode === 'absent') expect(readdirSync(tmp)).toEqual([]);
     else expect(existsSync(tmp)).toBe(true);
     return {};
   } }));

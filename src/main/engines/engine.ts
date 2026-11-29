@@ -1,3 +1,4 @@
+import type { WireCookie } from '../../shared/protocol';
 import type { Job, Settings } from '../../shared/types';
 
 export type EngineEvent = { jobId: string } & (
@@ -10,12 +11,16 @@ export type EngineEvent = { jobId: string } & (
   | { type: 'probed'; sourceHeight: number }
 );
 
-/** A sign-in held for one run. A5 defines it; in A3 no value of it exists, so `cookies` is always null. */
-export type CookieSource = never;
+/**
+ * A sign-in held for one run (A5 C22): the one-shot cookies a hand-off carried, held in main memory for the job. A6
+ * widens the union. Never stored, logged or sent over IPC.
+ */
+export type CookieSource = { readonly origin: 'oneShot'; readonly cookies: readonly WireCookie[] };
 
 /**
  * What one run of a job sends besides its link. `StartContext.extras: null` and an object whose three values are all
- * null mean the same. A3's engines read `referer` and `userAgent` only, and never `cookies`.
+ * null mean the same. The media engine reads `cookies` only to write each yt-dlp process's cookie file (A5 C24); the
+ * file engine (aria2) never reads it.
  */
 export interface RunExtras {
   referer: string | null;

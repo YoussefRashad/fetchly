@@ -28,6 +28,8 @@ const TEXTS = {
   DISK_FULL: 'disk full',
   CANNOT_WRITE: 'cannot write to folder',
   UNSUPPORTED_SITE: 'unsupported site',
+  SIGN_IN_HIDDEN: 'download failed (details hidden because a sign-in was used)',
+  PLAYLIST_SIGN_IN: 'playlists behind a sign-in need Use my login for this site',
 } as const;
 
 /** The accepted texts, built once from TEXTS when this module loads; nothing adds to it. */
@@ -59,6 +61,10 @@ export const REMOVED = mint('REMOVED');
 export const DISK_FULL = mint('DISK_FULL');
 export const CANNOT_WRITE = mint('CANNOT_WRITE');
 export const UNSUPPORTED_SITE = mint('UNSUPPORTED_SITE');
+/** A5 C17: the reason of a run given cookies when no classifier rule with an app text matched (fail closed). */
+export const SIGN_IN_HIDDEN = mint('SIGN_IN_HIDDEN');
+/** A5 C14: a probe with the one-shot cookies found a playlist, which group jobs cannot use; the hand-off ends `login_required`. */
+export const PLAYLIST_SIGN_IN = mint('PLAYLIST_SIGN_IN');
 
 /**
  * The reason for a plain-file request answered with a status other than 200 or 206: `server answered N` for every

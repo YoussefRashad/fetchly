@@ -30,7 +30,23 @@ planned routes: the frozen `docs/superpowers/plans/2026-11-22-phase2-architectur
 
 A `button` sends the tab URL, a null top-level `referer` and an array of 0 to 20 candidates in selection
 order. A `menu` sends the clicked link or media URL, may include a reduced frame/page Referer and requires
-`candidates: []`. Both require `cookies: null`. Each candidate is a JSON object with exactly these keys.
+`candidates: []`. A button requires `cookies: null` (even an empty array is invalid). A menu accepts
+`null` or an array of 0 to 300 cookies. Every element must pass `isWireCookie` in `src/shared/protocol.ts`.
+
+A wire cookie has exactly eight fields. `name` and `value` use printable ASCII, exclude semicolons and
+together contain 1 to 4096 characters. The name also excludes equals signs. `domain` is at most 255
+characters, with lowercase ASCII letters, digits, underscores or hyphens in each dot-separated label.
+A leading dot is allowed only for a domain cookie. `path` starts with a slash and contains at most 1024
+printable ASCII characters including that slash. `hostOnly`, `secure` and `httpOnly` are booleans.
+`expires` is null for a session cookie or a nonnegative safe integer in Unix seconds.
+
+`checkedCookies` in `handoffRoutes.ts` rejects the whole hand-off for a malformed list, an invalid
+element or a count over 300. The route returns `BAD_REQUEST` and `server.ts` writes
+`400 { error: 'bad_request' }` through `sendJson`. For a valid list, `cookiesFor(link, list)` keeps only
+cookies matching the hand-off URL's host, path and secure scheme, in order. An empty match is `[]`.
+The server enforces the 512 KiB hand-off body limit before these checks.
+
+Each candidate is a JSON object with exactly these keys.
 
 | Key | Accepted value |
 |---|---|
@@ -44,7 +60,8 @@ order. A `menu` sends the clicked link or media URL, may include a reduced frame
 `400 { error: 'bad_request' }` through `server.ts` (`sendJson`). The server enforces the 512 KiB body limit
 first (`refuse` writes `413 { error: 'too_large' }`). Duplicate URLs and excluded hosts pass shape validation.
 
-A menu probe is final. For a button, `createResolver` (`src/main/fallback.ts`) gives the page and up to three
+A menu probes only the clicked link. It tries without cookies first and can make a second, signed-in pass.
+For a button, `createResolver` (`src/main/fallback.ts`) gives the page and up to three
 ranked candidates one shared 100 s, including tool-gate waits. The acknowledgement and polling deadlines are
 separate. When the resolver ends with `NoVideo`, the slot stores the result and the result route returns
 `200 { state: 'done', outcome: 'no_video', message: 'no downloadable video found on this page' }` through

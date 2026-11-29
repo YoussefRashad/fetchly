@@ -47,6 +47,8 @@ registerHandoff({
   now: () => performance.now(),
   // The age rules count in wall time (section 8).
   selectCandidates: (tabId, click) => candidateStore.read(tabId, click, Date.now()),
+  // A5: read once per menu hand-off, for the clicked link only; nothing else reads cookies.
+  cookies: chrome.cookies,
 });
 
 registerCandidates({

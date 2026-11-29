@@ -1,11 +1,16 @@
-import { mkdtempSync, readFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { join, resolve } from 'node:path';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { EngineHost } from '../src/main/engineHost';
 import { ExtrasError, type Engine, type RunExtras, type StartContext } from '../src/main/engines/engine';
 import type { Aria2Daemon } from '../src/main/engines/file';
-import type { Queue } from '../src/main/jobs/queue';
+import { MediaEngine } from '../src/main/engines/media';
+import { createOneShot } from '../src/main/logins/oneShot';
+import { a5Extras } from '../src/main/logins/wiring';
+import { cookie } from './logins/fixtures';
+import { testCookieFiles } from './logins/fileFixture';
+import { RETRY_DELAYS_MS, type Queue } from '../src/main/jobs/queue';
 import { Store } from '../src/main/jobs/store';
 import { createQueueLifecycle, type QueueLifecycle } from '../src/main/queueLifecycle';
 import type { EngineStatus, Job, Settings, Snapshot } from '../src/shared/types';
@@ -520,6 +525,64 @@ describe('extras for started downloads (A3)', () => {
     expect(media.contexts).toEqual([]);
     expect(calls).toEqual([]);
   });
+});
+
+it('C21 resumes with the held cookies after disposal and writes a fresh jar on automatic retry', async () => {
+  const oneShot = createOneShot();
+  const firstEngine = new FakeEngine();
+  const exe = { command: process.execPath, prefixArgs: [resolve('tests/fakes/fake-ytdlp.mjs')] };
+  const successor = new MediaEngine(exe, 'ffmpeg', { cookieFiles: testCookieFiles(dataDir) });
+  const start = vi.spyOn(successor, 'start');
+  const engines = vi.fn<() => { media: Engine; file: FakeEngine }>()
+    .mockReturnValueOnce({ media: firstEngine, file: new FakeEngine() })
+    .mockReturnValueOnce({ media: successor, file: new FakeEngine() });
+  const life = createQueueLifecycle({
+    initial: { jobs: [], groups: [] }, store: new Store(dataDir, downloads),
+    settings: () => makeSettings({ autoResumeOnStart: false }), engines,
+    extrasFor: a5Extras(oneShot), retainOneShot: oneShot.retain,
+    send: () => undefined, attachTray: () => undefined, onSaveState: () => undefined,
+  });
+  const first = life.createQueue(fakeDaemon(), true);
+  life.wireQueue(first);
+  first.add({
+    url: 'https://a.example/item.zip', dir: downloads, oneShotLogin: true, referer: null, userAgent: null,
+    probe: { kind: 'file', fileName: 'item.zip', size: null, resumable: true },
+    quality: null, subtitleLangs: [], selectedIndexes: null,
+  }, id => oneShot.hold(id, [cookie]));
+  const id = first.snapshot().jobs[0]!.id;
+  expect(starts()).toEqual([`start:${id}`]);
+  await life.disposeQueue(first);
+
+  const rebuilt = life.createQueue(fakeDaemon(), true);
+  life.wireQueue(rebuilt);
+  expect(rebuilt.snapshot()).toEqual(first.snapshot());
+  expect(rebuilt.snapshot().jobs[0]).toMatchObject({ id, state: 'paused' });
+  const log = join(dataDir, 'fake-ytdlp-jars');
+  vi.stubEnv('FAKE_YTDLP_COOKIE_LOG', log);
+  vi.stubEnv('FAKE_YTDLP', 'cookie-error');
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    expect(await rebuilt.job(id, 'resume')).toEqual({ ok: true, value: null });
+    await vi.waitFor(() => expect(rebuilt.snapshot().jobs[0]).toMatchObject({ state: 'queued', attempts: 1 }), { timeout: 3000 });
+    vi.stubEnv('FAKE_YTDLP', 'plain-ok');
+    await vi.advanceTimersByTimeAsync(RETRY_DELAYS_MS[0]!);
+    vi.useRealTimers();
+    await vi.waitFor(() => expect(rebuilt.snapshot().jobs[0]?.state).toBe('done'), { timeout: 3000 });
+    expect(start.mock.calls.map(([job, ctx]) => [job.id, ctx.extras?.cookies])).toEqual([
+      [id, { origin: 'oneShot', cookies: [cookie] }], [id, { origin: 'oneShot', cookies: [cookie] }],
+    ]);
+    const rows = readFileSync(log, 'utf8').trim().split('\n').map(line => JSON.parse(line) as { path: string; original: string });
+    expect(rows).toHaveLength(2);
+    expect(rows[0]!.path).not.toBe(rows[1]!.path);
+    for (const row of rows) {
+      expect(row.original).toContain(`\t${cookie.name}\t${cookie.value}\n`);
+      expect(existsSync(row.path)).toBe(false);
+    }
+  } finally {
+    vi.useRealTimers();
+    vi.unstubAllEnvs();
+    await life.disposeQueue(rebuilt);
+  }
 });
 
 it('C21 retains during wiring and ignores stale changes across disposal and replacement', async () => {

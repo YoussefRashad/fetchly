@@ -1256,8 +1256,9 @@ describe('C24-C28 one-shot media and plain-file runs', () => {
   const plain: Partial<Job> = { kind: 'file', baseName: null, quality: null, fileName: '50%.zip', oneShotLogin: true };
   it.each(['done', 'missing', 'directory', 'already present', 'unsupported', 'hidden'])('plain-file end %s', async mode => {
     const files = testCookieFiles(dir);
+    const write = vi.fn(files.write);
     const remove = vi.fn(files.remove);
-    makeEngine({ cookieFiles: { ...files, remove } });
+    makeEngine({ cookieFiles: { ...files, write, remove } });
     if (mode === 'already present') writeFileSync(join(dir, plain.fileName!), 'existing');
     if (mode === 'directory') mkdirSync(join(dir, plain.fileName!));
     const scenario = mode === 'done' ? 'plain-ok' : mode === 'unsupported' ? 'probe-unsupported' : mode === 'hidden' ? 'cookie-error' : 'nofile';
@@ -1271,7 +1272,10 @@ describe('C24-C28 one-shot media and plain-file runs', () => {
     if (mode === 'unsupported') expect(existsSync(join(dir, plain.fileName!))).toBe(false);
     expect(probedEvents()).toEqual([]);
     for (const marker of [cookie.name, cookie.value]) expect(JSON.stringify(events)).not.toContain(marker);
-    for (const [path] of remove.mock.calls) expect(existsSync(path)).toBe(false);
+    expect(write).toHaveBeenCalledTimes(1);
+    const path = write.mock.results[0]!.value as string;
+    expect(remove).toHaveBeenCalledExactlyOnceWith(path);
+    expect(existsSync(path)).toBe(false);
   });
   it.each(['height', 'download'])('hides the signed-in %s process stderr', async phase => {
     const files = testCookieFiles(dir);

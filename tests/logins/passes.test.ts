@@ -1,7 +1,8 @@
+import { resolve } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import * as reasons from '../../src/main/appReason';
 import { runPasses } from '../../src/main/logins/passes';
-import { ProbeError } from '../../src/main/probe';
+import { ProbeError, probeUrl } from '../../src/main/probe';
 import { classifyError } from '../../src/main/ytdlp/parse';
 import type { ResolverDeps } from '../../src/main/fallback';
 import type { ProbeResult } from '../../src/shared/types';
@@ -17,6 +18,29 @@ const signal = new AbortController().signal;
 const tool = (s: string) => new ProbeError(reasons.toolReason(s));
 
 describe('C11-C14 probe passes', () => {
+  it('retries a cookie-free HTML file refusal as an authenticated fileOnly probe', async () => {
+    const exe = { command: process.execPath, prefixArgs: [resolve('tests/fakes/fake-ytdlp.mjs')] };
+    const sent: (string | null)[] = [];
+    const fetchImpl: typeof fetch = async (_url, init) => {
+      const header = new Headers(init?.headers).get('Cookie');
+      sent.push(header);
+      if (header !== `${cookie.name}=${cookie.value}`) return new Response(null, { headers: { 'content-type': 'text/html' } });
+      return new Response(null, { status: 206, headers: { 'content-range': 'bytes 0-0/52' } });
+    };
+    const page = vi.fn<ResolverDeps['probe']>((url, headers, signal, _accept, signIn) =>
+      probeUrl(url, exe, fetchImpl, 30000, { headers, signal, ...(signIn && { signIn }) }));
+    const held = vi.fn(() => [cookie]);
+    vi.stubEnv('FAKE_YTDLP', 'probe-direct');
+    try {
+      await expect(runPasses(page, url, headers, held, signal)).resolves.toStrictEqual({
+        pass: 2, probe: { kind: 'file', fileName: 'file', size: 52, resumable: true },
+      });
+      await expect(page.mock.results[0]!.value).rejects.toMatchObject({ reason: reasons.WEB_PAGE, fromFile: true });
+      expect(page.mock.calls).toEqual([[url, headers, signal], [url, headers, signal, undefined, { cookies: [cookie], tools: 'fileOnly' }]]);
+      expect(sent).toEqual([null, `${cookie.name}=${cookie.value}`]);
+      expect(held).toHaveBeenCalledTimes(1);
+    } finally { vi.unstubAllEnvs(); }
+  });
   it.each([file, playlist, media])('pass 1 returns $kind without reading cookies', async (result) => {
     const probe = vi.fn<ResolverDeps['probe']>().mockResolvedValue(result);
     const get = vi.fn(() => [cookie]);

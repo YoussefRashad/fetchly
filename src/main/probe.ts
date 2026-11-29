@@ -1,8 +1,12 @@
 import { spawn as nodeSpawn, type ChildProcess, type SpawnOptions } from 'node:child_process';
 import { StringDecoder } from 'node:string_decoder';
+import type { WireCookie } from '../shared/protocol';
 import type { ProbeResult } from '../shared/types';
 import type { Exe } from './engines/media';
 import { killTree } from './killTree';
+import type { CookieFiles } from './logins/cookieFile';
+import { cookieHeader, cookiesFor } from './logins/cookiesFor';
+import { safeReason } from './logins/safeReason';
 import { sanitizeFileName } from './naming';
 import { probeArgs, sendableHeaders } from './ytdlp/args';
 import { NOT_INSTALLED, serverAnswered, STOPPED_EARLY, TIMED_OUT, toolReason, UNREACHABLE, UNREADABLE, WEB_PAGE, type AppReason, type ToolReason } from './appReason';
@@ -57,17 +61,31 @@ export interface ProbeOptions {
    * Absent: nothing is checked.
    */
   acceptFinalUrl?: (url: string) => boolean;
+  /**
+   * A5 C12: a probe given the hand-off's one-shot cookies (pass 2). `chain`: yt-dlp with a cookie file, then the file
+   * probe with a per-hop `Cookie` header when yt-dlp hands over; `fileOnly`: the file probe alone, no yt-dlp process.
+   * Absent: no cookies anywhere, as before A5.
+   */
+  signIn?: ProbeSignIn;
+  /** A5 C18: where the cookie file of a yt-dlp process given cookies is written. Absent with cookies: STOPPED_EARLY. */
+  cookieFiles?: CookieFiles;
 }
+
+/** A5 C12: the cookies of a pass-2 probe and the tools that may use them. A6 adds 'ytdlpOnly' for pass 3. */
+export type ProbeSignIn = { cookies: readonly WireCookie[]; tools: 'chain' | 'fileOnly' };
 
 /**
  * Why a link cannot be added. `reason` is a plain string, shown raw in the add dialog; it is built only from an app text
  * (AppReason) or a text marked as possibly a tool's own line (ToolReason), never from a plain string (amendment 5, AM5-3).
+ * `fromFile` (A5 C17) is true for every failure of the plain-file request, and false for every other.
  */
 export class ProbeError extends Error {
   readonly reason: string;
-  constructor(reason: AppReason | ToolReason) {
+  readonly fromFile: boolean;
+  constructor(reason: AppReason | ToolReason, fromFile = false) {
     super(reason);
     this.reason = reason;
+    this.fromFile = fromFile;
     this.name = 'ProbeError';
   }
 }
@@ -230,8 +248,18 @@ class StderrKeeper {
  *   fires, the output streams are destroyed and a later `close` is ignored; the reason is the kill's, or
  *   STOPPED_EARLY after an `exit` with no kill (the output may be cut short, so it is not read);
  * - `error` settles at once: NOT_INSTALLED for ENOENT, STOPPED_EARLY otherwise.
+ * With `cookies` (A5 C18), after the already-aborted check a cookie file is written for this one process (a failed
+ * write, or no `opts.cookieFiles`, rejects with STOPPED_EARLY and spawns nothing) and `args` gets its path. The file is
+ * removed at the process's `close`, also one after the run settled; at once on a synchronous spawn throw or an `error`
+ * with no pid; never by an `error` with a pid (its `close` does). No `close` at all leaves it to the `tmp/` sweep.
  */
-function run(exe: Exe, args: string[], timeoutMs: number, opts: ProbeOptions): Promise<Ran> {
+function run(
+  exe: Exe,
+  args: (cookiePath: string | null) => string[],
+  timeoutMs: number,
+  opts: ProbeOptions,
+  cookies: readonly WireCookie[] | null,
+): Promise<Ran> {
   const signal = opts.signal;
   const kill = opts.kill ?? killTree;
   const killGraceMs = opts.killGraceMs ?? KILL_GRACE_MS;
@@ -244,19 +272,47 @@ function run(exe: Exe, args: string[], timeoutMs: number, opts: ProbeOptions): P
       reject(new ProbeError(STOPPED_EARLY));
       return;
     }
+    /** This process's cookie file; null when it was given no cookies. */
+    let cookiePath: string | null = null;
+    const files = opts.cookieFiles;
+    if (cookies !== null) {
+      if (files === undefined) {
+        reject(new ProbeError(STOPPED_EARLY));
+        return;
+      }
+      try {
+        cookiePath = files.write(cookies);
+      } catch {
+        // The write's text is never used: fail closed with a fixed reason.
+        reject(new ProbeError(STOPPED_EARLY));
+        return;
+      }
+    }
+    let cookieFileRemoved = false;
+    const removeCookieFile = (): void => {
+      if (cookiePath === null || files === undefined || cookieFileRemoved) return;
+      cookieFileRemoved = true;
+      files.remove(cookiePath);
+    };
     let child: ChildProcess;
     try {
-      child = spawn(exe.command, [...exe.prefixArgs, ...args], {
-        // Header values are on this command line: no shell ever reads it (plan 3.3).
+      child = spawn(exe.command, [...exe.prefixArgs, ...args(cookiePath)], {
+        // Header values and the cookie file's path are on this command line: no shell ever reads it (plan 3.3).
         shell: false,
         windowsHide: true,
         stdio: ['ignore', 'pipe', 'pipe'],
         env: { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1' },
       });
     } catch (e) {
+      removeCookieFile();
       reject(new ProbeError((e as NodeJS.ErrnoException | null)?.code === 'ENOENT' ? NOT_INSTALLED : STOPPED_EARLY));
       return;
     }
+    // The file belongs to this process until it closes, whether or not the run has settled by then.
+    child.on('close', removeCookieFile);
+    child.on('error', () => {
+      if (child.pid === undefined) removeCookieFile();
+    });
     const { stdout, stderr } = child;
 
     const chunks: Buffer[] = [];
@@ -392,9 +448,32 @@ function fileNameFrom(disposition: string | null, url: string): string {
   return sanitizeFileName(name ?? '');
 }
 
+/** A5 C16: the redirect answers the manual loop follows (each only with a `Location`). */
+const REDIRECTS: ReadonlySet<number> = new Set([301, 302, 303, 307, 308]);
+/** A5 C16: the most redirects the manual loop follows; one more is UNREACHABLE. */
+const MAX_REDIRECTS = 10;
+
+/** A5 C16: the next hop of a redirect: `location` resolved against the hop URL, http(s) with no userinfo; else null. */
+function nextHop(location: string, from: string): string | null {
+  let next: URL;
+  try {
+    next = new URL(location, from);
+  } catch {
+    return null;
+  }
+  if (next.protocol !== 'http:' && next.protocol !== 'https:') return null;
+  if (next.username !== '' || next.password !== '') return null;
+  return next.href;
+}
+
 /**
  * Reads a plain file's name and size. `headers` are already sendable; `signal` aborts the request too;
- * `acceptFinalUrl`, when given, decides whether the final URL may become a job (Y19).
+ * `acceptFinalUrl`, when given, decides whether the final URL may become a job (Y19). Every failure is a ProbeError
+ * with `fromFile: true` (A5 C17).
+ * With `cookies` (A5 C16) redirects are followed by hand, at most MAX_REDIRECTS: each hop sends only the cookies a
+ * browser would send to that hop's URL (`Cookie` omitted when none), with the same Range, Referer and User-Agent; each
+ * hop's body is cancelled; a `Location` that is not http(s) or holds userinfo is UNREACHABLE. The 20 s limit covers
+ * every hop; the final hop's URL is the one checked and named. Without cookies the fetch follows redirects itself.
  */
 async function probeFile(
   url: string,
@@ -402,8 +481,11 @@ async function probeFile(
   headers: ProbeHeaders,
   signal: AbortSignal | undefined,
   acceptFinalUrl: ((url: string) => boolean) | undefined,
+  cookies: readonly WireCookie[] | null,
 ): Promise<ProbeResult> {
   let res: Response;
+  /** The URL of the last request made with cookies (the manual loop's final hop). */
+  let hopUrl = url;
   const abort = new AbortController();
   const timer = setTimeout(() => abort.abort(), 20000);
   const onAbort = (): void => abort.abort();
@@ -413,9 +495,27 @@ async function probeFile(
   if (headers.referer !== null) sent['Referer'] = headers.referer;
   if (headers.userAgent !== null) sent['User-Agent'] = headers.userAgent;
   try {
-    res = await fetchImpl(url, { headers: sent, redirect: 'follow', signal: abort.signal });
+    if (cookies === null) {
+      res = await fetchImpl(url, { headers: sent, redirect: 'follow', signal: abort.signal });
+    } else {
+      let redirects = 0;
+      for (;;) {
+        const hop: Record<string, string> = { ...sent };
+        const cookie = cookieHeader(cookiesFor(hopUrl, cookies));
+        if (cookie !== null) hop['Cookie'] = cookie;
+        res = await fetchImpl(hopUrl, { headers: hop, redirect: 'manual', signal: abort.signal });
+        const location = REDIRECTS.has(res.status) ? res.headers.get('location') : null;
+        if (location === null) break;
+        void res.body?.cancel().catch(() => undefined);
+        if (redirects >= MAX_REDIRECTS) throw new ProbeError(UNREACHABLE, true);
+        redirects += 1;
+        const next = nextHop(location, hopUrl);
+        if (next === null) throw new ProbeError(UNREACHABLE, true);
+        hopUrl = next;
+      }
+    }
   } catch {
-    throw new ProbeError(UNREACHABLE);
+    throw new ProbeError(UNREACHABLE, true);
   } finally {
     clearTimeout(timer);
     signal?.removeEventListener('abort', onAbort);
@@ -423,12 +523,13 @@ async function probeFile(
   // Only the headers are needed; do not pull a whole file from a server that ignored the range.
   void res.body?.cancel().catch(() => undefined);
 
-  // Y19: the same expression as the file name below; an injected fetch gives ''.
-  if (acceptFinalUrl !== undefined && !acceptFinalUrl(res.url || url)) throw new ProbeError(UNREACHABLE);
+  // Y19: the same expression as the file name below; an injected fetch gives ''. With cookies: the final hop's URL.
+  const finalUrl = cookies === null ? res.url || url : hopUrl;
+  if (acceptFinalUrl !== undefined && !acceptFinalUrl(finalUrl)) throw new ProbeError(UNREACHABLE, true);
 
-  if (res.status !== 200 && res.status !== 206) throw new ProbeError(serverAnswered(res.status));
+  if (res.status !== 200 && res.status !== 206) throw new ProbeError(serverAnswered(res.status), true);
   if ((res.headers.get('content-type') ?? '').toLowerCase().startsWith('text/html')) {
-    throw new ProbeError(WEB_PAGE);
+    throw new ProbeError(WEB_PAGE, true);
   }
 
   let digits: string | null;
@@ -444,7 +545,7 @@ async function probeFile(
   const size = parsed !== null && Number.isSafeInteger(parsed) ? parsed : null;
   return {
     kind: 'file',
-    fileName: fileNameFrom(res.headers.get('content-disposition'), res.url || url),
+    fileName: fileNameFrom(res.headers.get('content-disposition'), finalUrl),
     size,
     resumable: res.status === 206,
   };
@@ -454,6 +555,9 @@ async function probeFile(
  * Works out what a link is: a video, a playlist, or a plain file. Rejects with a ProbeError whose reason is shown to
  * the user. The yt-dlp run always settles within `timeoutMs` plus `opts.killGraceMs` (run); a plain-file request
  * after it has its own 20 s limit.
+ * Given cookies (`opts.signIn`, A5): `fileOnly` runs the plain-file request alone; `chain` gives yt-dlp a cookie file
+ * and both hand-overs to the plain-file request the cookies; a yt-dlp failure's reason is then safeReason's (an app
+ * text, never the tool's own line).
  */
 export async function probeUrl(
   url: string,
@@ -463,9 +567,12 @@ export async function probeUrl(
   opts: ProbeOptions = {},
 ): Promise<ProbeResult> {
   const headers = sendableHeaders(opts.headers ?? null);
+  const cookies = opts.signIn?.cookies ?? null;
+  // C16: the file probe was the tool that failed on pass 1, so pass 2 tries it alone, with no yt-dlp process.
+  if (opts.signIn?.tools === 'fileOnly') return probeFile(url, fetchImpl, headers, opts.signal, opts.acceptFinalUrl, cookies);
   // A timeout, an output past the cap (the same every time, so not a "try again"), a missing yt-dlp, an abort and
   // a run that settled without `close` all reject here.
-  const ran = await run(ytdlp, probeArgs(url, headers), timeoutMs, opts);
+  const ran = await run(ytdlp, (cookiePath) => probeArgs(url, headers, cookiePath), timeoutMs, opts, cookies);
 
   if (ran.code !== 0) {
     // Ended without an error of its own: stopped from outside (a leftover-process cleanup, the
@@ -478,8 +585,11 @@ export async function probeUrl(
     // classifier splits on LF and CRLF only, and a bare CR ends a line here as it does in the keeper.
     const evidence = [tail.replace(/\r\n|\r/gu, '\n'), ...ruleLines.filter((line) => line !== errorLine)];
     if (errorLine !== null) evidence.push(errorLine);
-    const { reason } = classifyError(evidence.join('\n'));
-    if (reason === 'unsupported site') return probeFile(url, fetchImpl, headers, opts.signal, opts.acceptFinalUrl);
+    const text = evidence.join('\n');
+    const { reason } = classifyError(text);
+    if (reason === 'unsupported site') return probeFile(url, fetchImpl, headers, opts.signal, opts.acceptFinalUrl, cookies);
+    // C17: a run given cookies may echo them in its own lines: only a matched rule's app text is kept, else SIGN_IN_HIDDEN.
+    if (cookies !== null) throw new ProbeError(safeReason(text));
     // This text may be a tool's own line (classifyError's last `ERROR:` message). It reaches the add dialog raw; at the
     // hand-off, safeMessage lets it through only when it is an app text (isAppReason), so a tool line never reaches the
     // page.
@@ -495,7 +605,9 @@ export async function probeUrl(
   if (typeof info === 'object' && info !== null) {
     const o = info as Record<string, unknown>;
     // yt-dlp's generic extractor passes a plain file through; aria2 downloads those better.
-    if (o['extractor'] === 'generic' && o['direct'] === true) return probeFile(url, fetchImpl, headers, opts.signal, opts.acceptFinalUrl);
+    if (o['extractor'] === 'generic' && o['direct'] === true) {
+      return probeFile(url, fetchImpl, headers, opts.signal, opts.acceptFinalUrl, cookies);
+    }
   }
   try {
     return parseProbe(ran.stdout);

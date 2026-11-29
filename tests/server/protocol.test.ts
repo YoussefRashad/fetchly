@@ -831,6 +831,18 @@ describe('A4 candidate constants and printable ASCII content type', () => {
 });
 
 describe('C1 wire cookie', () => {
+  it('never throws on a hostile object and counts every own key (review A5-07)', () => {
+    const getter = Object.defineProperty({ ...cookie }, 'name', { get() { throw Error('unreadable'); }, enumerable: true });
+    const trap = new Proxy({ ...cookie }, { getPrototypeOf() { throw Error('trap'); } });
+    const revocable = Proxy.revocable({ ...cookie }, {});
+    revocable.revoke();
+    expect(isWireCookie(getter)).toBe(false);
+    expect(isWireCookie(trap)).toBe(false);
+    expect(isWireCookie(revocable.proxy)).toBe(false);
+    expect(isWireCookie({ ...cookie, [Symbol('extra')]: 1 })).toBe(false);
+    expect(isWireCookie(Object.defineProperty({ ...cookie }, 'hidden', { value: 1, enumerable: false }))).toBe(false);
+    expect(isWireCookie({ ...cookie })).toBe(true);
+  });
   it('publishes the wire limits', () => {
     expect([COOKIE_PAIR_MAX, COOKIE_DOMAIN_MAX, COOKIE_PATH_MAX]).toEqual([4096, 255, 1024]);
   });

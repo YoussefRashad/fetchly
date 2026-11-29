@@ -7,19 +7,23 @@ import {
   BODY_LIMIT,
   CANDIDATE_KINDS,
   CANDIDATES_MAX,
+  COOKIES_MAX,
   LARGE_BODY_LIMIT,
   REQUEST_ID_RE,
   TITLE_MAX,
   URL_MAX,
   isContentType,
   isUserAgent,
+  isWireCookie,
   reduceReferer,
   type Candidate,
   type ErrorToken,
   type Handoff,
+  type WireCookie,
 } from '../../shared/protocol';
 import { CONTROL } from '../../shared/text';
 import type { Handoffs } from '../handoff';
+import { cookiesFor } from '../logins/cookiesFor';
 import { validateUrl } from '../probe';
 import type { Reply, Route } from './routes';
 
@@ -88,6 +92,22 @@ function checkedCandidates(v: unknown, source: Handoff['source']): Candidate[] |
   return list;
 }
 
+/**
+ * A5 C2, C3: a hand-off's cookies. null stays null; on a `menu` hand-off, an array of at most COOKIES_MAX elements
+ * each passing isWireCookie becomes the subset a browser would send to `link` (cookiesFor). Anything else (a `button`
+ * with any non-null value, `[]` included; a non-array; too many; one bad element): undefined, the body is refused.
+ */
+function checkedCookies(v: unknown, source: Handoff['source'], link: string): WireCookie[] | null | undefined {
+  if (v === null) return null;
+  if (source !== 'menu' || !Array.isArray(v) || v.length > COOKIES_MAX) return undefined;
+  const list: WireCookie[] = [];
+  for (const item of v) {
+    if (!isWireCookie(item)) return undefined;
+    list.push(item);
+  }
+  return cookiesFor(link, list);
+}
+
 const isTitle = (v: unknown): boolean => v === null || (typeof v === 'string' && v.length >= 1 && v.length <= TITLE_MAX && !CONTROL.test(v));
 
 /** The A3 routes; the caller registers them after the A1 routes. */
@@ -117,8 +137,10 @@ export function a3Routes(env: { handoff: Pick<Handoffs, 'accept' | 'result'> }):
         // and a repeated url are not refused here: fallback.ts drops them.
         const list = checkedCandidates(candidates, source);
         if (list === null) return BAD_REQUEST;
-        // A3-Q7: cookies (A5) are not accepted yet.
-        if (cookies !== null) return BAD_REQUEST;
+        // C2: null, or on a menu hand-off 0 to COOKIES_MAX valid cookies; C3: kept only as the browser would send them
+        // to the hand-off url (an empty result is []). Nothing of a refused cookie is echoed.
+        const kept = checkedCookies(cookies, source, link);
+        if (kept === undefined) return BAD_REQUEST;
         // A token route always has its pairing; a missing one is refused like a bad body.
         if (pairing === null) return BAD_REQUEST;
         const accepted = handoff.accept(
@@ -129,7 +151,7 @@ export function a3Routes(env: { handoff: Pick<Handoffs, 'accept' | 'result'> }):
             referer: reduced,
             userAgent: userAgent as string | null,
             candidates: list,
-            cookies: null,
+            cookies: kept,
           },
           pairing.id,
         );

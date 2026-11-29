@@ -1,13 +1,22 @@
 # yt-dlp and ffmpeg
 
-Media jobs (`kind: 'media'`). Code: `src/main/engines/media.ts`, `src/main/ytdlp/args.ts`,
+Media jobs and direct-file jobs with `oneShotLogin: true` (`usesYtdlp` in `src/main/jobs/queue.ts`). Code: `src/main/engines/media.ts`, `src/main/ytdlp/args.ts`,
 `src/main/ytdlp/parse.ts`, `src/main/probe.ts`. Specs: `tests/engines/media.test.ts`, `tests/ytdlp/*`,
 `tests/probe.test.ts`, with `tests/fakes/fake-ytdlp.mjs` standing in for the real tool.
 
 ## Auth
 
-None by the app. Phase 2 plans cookies from the browser session for login-gated sites; nothing on `main` sends
-cookies yet.
+Right-click hand-offs can carry the link's cookies for one job. The menu probes without them first.
+A login-required reason or an unclassified yt-dlp HTTP 401/403 line can trigger a second pass with
+cookies. A file-probe failure other than `UNREACHABLE` retries only the Range probe, filtering the
+Cookie header for each redirect. A timeout in this HTTP pass becomes `UNREACHABLE`. A yt-dlp probe
+that reaches its own time limit reports `TIMED_OUT`. A signed-in playlist cannot become a job.
+
+Each yt-dlp probe, height check or download that uses cookies gets its own file and
+`--cookies <path> --ignore-config --no-cache-dir` before the header arguments.
+A signed-in media download also passes `--downloader native`. If yt-dlp falls back to ffmpeg for
+a stream, cookies may appear on ffmpeg's command line. File lifetime and cleanup are in
+`docs/persistence.md`.
 
 ## Calls
 
@@ -16,6 +25,13 @@ cookies yet.
 | Link probe (`probeArgs`) | `-J --flat-playlist --no-warnings [--add-headers Referer:<r>] [--add-headers User-Agent:<ua>] -- <url>`, run with `spawn`, 64 MiB stdout cap | 30 s; on "unsupported site" or a generic direct link, falls back to an HTTP Range probe (20 s) |
 | Height probe (`heightProbeArgs`) | `-J --no-playlist --no-warnings [--add-headers Referer:<r>] [--add-headers User-Agent:<ua>] -- <url>`, before a Best download with no known height | 30 s |
 | Download (`downloadArgs`) | `--no-playlist --newline --progress --no-warnings --continue --no-overwrites --retries 3`, `--ffmpeg-location`, `-P <dir> -o <base>.%(ext)s`, a `FETCHLY_PROGRESS` progress template, `--print after_move:FETCHLY_FILE ...`, format and merge flags, optional subtitles and `--limit-rate`, then the optional `--add-headers Referer:<r>` and `--add-headers User-Agent:<ua>` elements, then `-- <url>` | none (stopped by the user or the queue) |
+
+**Plain-file mode.** For a file job that used cookies, `plainFileArgs` runs yt-dlp on one
+connection with `--use-extractors generic`, `--fixup never` and `--continue`. It never passes
+`--no-part`. The output template names the exact destination file, with literal percent signs
+escaped. This mode skips the height check, format selection, merge, subtitles and downloader
+override. A zero exit succeeds only if that destination is a regular file. A stop keeps partial
+data. Discard removes only the job's `.part` and `.ytdl` files after stopping it.
 
 Each header is checked again by `sendableHeaders` (`src/main/ytdlp/args.ts`) and is the second half of one argv element,
 so it can never start an option; a refused value adds nothing.
@@ -28,7 +44,7 @@ remux. Video above 1080p is never re-encoded. The app runs `ffmpeg -version` onl
 
 ## Browser button fallback
 
-The menu and the pasted-link bar use the ordinary link probe. For the button, `src/main/fallback.ts`
+The pasted-link bar uses the ordinary link probe. The menu uses the passes described above. For the button, `src/main/fallback.ts`
 probes the page first. A usable page, protection, login required, a tool failure or an unexpected page
 exception ends the search. Otherwise the resolver drops excluded hosts, keeps the first copy of each
 canonical URL and ranks HLS and DASH equally ahead of files. Larger files come first, unknown sizes
@@ -58,7 +74,8 @@ merging). If yt-dlp exits 0 without printing a path, the engine looks for `<base
 ## Errors and retries
 
 - An ordered table of patterns (`parse.ts`) marks known errors as final (not retryable). Any other error is
-  retryable; its reason is the last `ERROR:` line, capped at 200 characters.
+  retryable. Without cookies its reason is the last `ERROR:` line, capped at 200 characters. On a cookie run,
+  unmatched tool text becomes `SIGN_IN_HIDDEN` (`src/main/logins/safeReason.ts`).
 - yt-dlp retries itself (`--retries 3`). The queue then retries a retryable failure up to 3 times, after 5 s,
   20 s and 60 s (`RETRY_DELAYS_MS`, `src/main/jobs/queue.ts`).
 - Retry and resume reuse the partial data: `--continue`, a fixed `baseName`, and the height probe is skipped once

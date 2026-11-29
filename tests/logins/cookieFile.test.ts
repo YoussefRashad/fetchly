@@ -76,43 +76,122 @@ describe('C18/C29 temporary files', () => {
     }
     expect(fs.readFileSync(path, 'utf8')).toBe(netscape([cookie]));
   });
-  it('removes later files when one directory entry cannot be inspected', () => {
-    for (const name of ['a', 'b']) fs.writeFileSync(join(root, name), '');
+  const jar = (digit: string) => `c-${digit.repeat(32)}.txt`;
+
+  it('preserves the junction target on remove, then sweeps the original jar after the folder is restored', () => {
+    const folder = join(root, 'tmp');
+    const original = join(root, 'original');
+    const target = join(root, 'target');
+    fs.mkdirSync(folder);
+    fs.mkdirSync(target);
+    const files = createCookieFiles(folder, deps);
+    const path = files.write([cookie]);
+    const targetFile = join(target, basename(path));
+    fs.writeFileSync(targetFile, 'keep');
+
+    fs.renameSync(folder, original);
+    fs.symlinkSync(target, folder, 'junction');
+    files.remove(path);
+    expect(fs.readFileSync(targetFile, 'utf8')).toBe('keep');
+
+    fs.unlinkSync(folder);
+    fs.renameSync(original, folder);
+    expect(fs.existsSync(path)).toBe(true);
+    files.sweep();
+    expect(fs.existsSync(path)).toBe(false);
+    expect(fs.readFileSync(targetFile, 'utf8')).toBe('keep');
+  });
+
+  it.each(['unreadable', 'a regular file'])('skips rmSync when the root is %s at remove time', condition => {
+    const folder = join(root, 'tmp');
+    fs.mkdirSync(folder);
+    const io = { ...deps, rmSync: vi.fn(fs.rmSync) };
+    const files = createCookieFiles(folder, io);
+    const path = files.write([cookie]);
+    if (condition === 'unreadable') {
+      vi.spyOn(io, 'lstatSync').mockImplementationOnce(() => { throw Error('access denied'); });
+    } else {
+      fs.renameSync(folder, join(root, 'original'));
+      fs.writeFileSync(folder, 'keep');
+    }
+
+    files.remove(path);
+    expect(io.rmSync).not.toHaveBeenCalled();
+  });
+
+  it.each(['junction', 'lstat failure'])('opens and sweeps nothing when the root has a %s', mode => {
+    const target = join(root, 'target');
+    const folder = join(root, 'tmp');
+    fs.mkdirSync(target);
+    if (mode === 'junction') fs.symlinkSync(target, folder, 'junction');
+    else fs.mkdirSync(folder);
+    const stale = join(mode === 'junction' ? target : folder, jar('1'));
+    fs.writeFileSync(stale, 'keep');
+    const io = {
+      ...deps,
+      lstatSync: ((path: fs.PathLike) => {
+        if (mode === 'lstat failure' && path === folder) throw Error('access denied');
+        return fs.lstatSync(path);
+      }) as typeof fs.lstatSync,
+    };
+    const open = vi.spyOn(io, 'openSync');
+    const list = vi.spyOn(io, 'readdirSync');
+    const files = createCookieFiles(folder, io);
+    expect(() => files.write([cookie])).toThrow(/^cookie file not written$/u);
+    expect(open).not.toHaveBeenCalled();
+    files.sweep();
+    expect(list).not.toHaveBeenCalled();
+    expect(fs.readFileSync(stale, 'utf8')).toBe('keep');
+  });
+
+  it('sweeps only the exact names write makes and preserves user files and near misses', () => {
+    const keep = ['old.txt', 'a', 'download.zip', `c-${'a'.repeat(31)}.txt`, jar('b').toUpperCase(), jar('c') + '.part'];
+    for (const name of keep) fs.writeFileSync(join(root, name), name);
+    const files = createCookieFiles(root, deps);
+    const stale = files.write([cookie]);
+    files.sweep();
+    expect(fs.existsSync(stale)).toBe(false);
+    for (const name of keep) expect(fs.readFileSync(join(root, name), 'utf8')).toBe(name);
+  });
+
+  it('removes later jars when one directory entry cannot be inspected', () => {
+    const blocked = jar('a');
+    for (const name of [blocked, jar('b')]) fs.writeFileSync(join(root, name), '');
     const files = createCookieFiles(root, { ...deps, lstatSync: ((path: fs.PathLike) => {
-      if (path === join(root, 'a')) throw Error('access denied');
+      if (path === join(root, blocked)) throw Error('access denied');
       return fs.lstatSync(path);
     }) as typeof fs.lstatSync });
     files.sweep();
-    expect(fs.readdirSync(root)).toEqual(['a']);
+    expect(fs.readdirSync(root)).toEqual([blocked]);
   });
-  it('checks the directory entry itself before removing a link to a regular file', () => {
-    const path = join(root, 'simulated-file-link');
+  it('checks the directory entry itself before removing a jar-shaped link to a regular file', () => {
+    const path = join(root, jar('a'));
     fs.writeFileSync(path, '');
     // Models lstat on a file symlink without requiring Windows' Create Symbolic Links privilege.
     const link = Object.assign(Object.create(fs.lstatSync(path)), { isFile: () => false, isSymbolicLink: () => true });
-    const stat = vi.fn((entry: fs.PathLike) => { expect(entry).toBe(path); return link; });
-    const lstatSync: typeof fs.lstatSync = stat as typeof fs.lstatSync;
+    const stat = vi.fn((entry: fs.PathLike) => entry === path ? link : fs.lstatSync(entry));
     const remove = vi.fn(fs.rmSync);
-    createCookieFiles(root, { ...deps, lstatSync, rmSync: remove }).sweep();
+    createCookieFiles(root, { ...deps, lstatSync: stat as typeof fs.lstatSync, rmSync: remove }).sweep();
     expect(stat).toHaveBeenCalledWith(path);
     expect(remove).not.toHaveBeenCalled();
   });
-  it('ignores per-file failure, directories and links and survives unavailable directories', () => {
-    const nested = join(root, 'nested');
+  it('ignores per-jar failure, directories and links and survives unavailable directories', () => {
+    const nested = join(root, jar('d'));
+    const child = join(nested, jar('e'));
     fs.mkdirSync(nested);
-    fs.writeFileSync(join(nested, 'child'), 'keep');
-    fs.symlinkSync(nested, join(root, 'junction'), 'junction');
-    for (const file of ['a', 'b']) fs.writeFileSync(join(root, file), '');
+    fs.writeFileSync(child, 'keep');
+    fs.symlinkSync(nested, join(root, jar('c')), 'junction');
+    for (const file of [jar('a'), jar('b')]) fs.writeFileSync(join(root, file), '');
     const files = createCookieFiles(root, {
       ...deps, rmSync(path, options) {
-        if (path === join(root, 'a')) throw Error('busy');
+        if (path === join(root, jar('a'))) throw Error('busy');
         fs.rmSync(path, options);
       }
     });
     files.sweep();
-    expect(fs.readdirSync(root).sort()).toEqual(['a', 'junction', 'nested']);
-    expect(fs.existsSync(join(nested, 'child'))).toBe(true);
-    expect(() => files.remove(join(root, 'a'))).not.toThrow();
+    expect(fs.readdirSync(root).sort()).toEqual([jar('a'), jar('c'), jar('d')]);
+    expect(fs.readFileSync(child, 'utf8')).toBe('keep');
+    expect(() => files.remove(join(root, jar('a')))).not.toThrow();
     expect(() => createCookieFiles(join(root, 'absent'), deps).sweep()).not.toThrow();
     expect(() => createCookieFiles(root, { ...deps, readdirSync() { throw Error('denied'); } }).sweep()).not.toThrow();
   });

@@ -34,6 +34,9 @@ apply. `probing`, `downloading` and `merging` are active: they hold a queue slot
   verb (`pause`, `resume`, `cancel`, `Queue.group`) runs the same verb on every item of the group.
 - Automatic retry: a retryable failure with fewer than 3 attempts goes back to `queued` with reason
   "retrying (n/3)", after 5 s, 20 s, then 60 s. A final error fails the job with its reason.
+- `usesYtdlp(job)` selects the media engine for every media job and for a file job with `oneShotLogin`.
+  Other file jobs use aria2. If a one-shot job starts after Fetchly has quit, the missing sign-in fails
+  the job before the engine starts. Partial data is kept and the user can send the link again.
 - Before an engine starts, the queue asks for the job's run extras (`extrasFor`). If that throws, the job goes
   `queued → probing → failed` with the reason of an `ExtrasError`; any other throw gives the fixed "could not start the download". No engine call is made,
   `attempts` is unchanged, and the freed slot goes to the next queued job.
