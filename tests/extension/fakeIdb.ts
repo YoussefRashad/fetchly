@@ -1,15 +1,17 @@
 /**
- * A fake IndexedDB for the A2 specs (plan section 4, "Fake"). It models only what store.ts may use:
+ * IndexedDB for the A2 pairing store and the A4b candidate store. The supported operations are:
  *
  *   factory      open(name, version): a request with onupgradeneeded, onsuccess, onerror, onblocked, result, error
- *   database     objectStoreNames.contains, createObjectStore, transaction(name, mode, options), close, onversionchange
+ *   database     objectStoreNames.contains, createObjectStore, transaction(name, mode, options), close, onversionchange, onclose
  *   transaction  objectStore, oncomplete, onabort, onerror, abort
- *   object store get, put(value, key), delete
+ *   object store get, put(value, key), delete, clear, count, getAllKeys, getAll, openCursor
  *
  * Events arrive asynchronously (microtasks), after the code under test has set its handlers. A transaction
  * commits when its last request is done and no new one was issued from that request's handler, like the real
- * thing; its writes are applied to the backing map only then, and an abort discards them. Readwrite
- * transactions are not serialised (nothing in A2 needs it, and a restart must not wait for an abandoned one).
+ * thing; its writes are applied to the backing map only then, and an abort discards them. With `ordered: true`
+ * (the A4b candidate specs), transactions on the same store whose scopes overlap with a readwrite one start in
+ * creation order within one worker; without it (the A2 specs) every transaction starts at once, as before A4.
+ * A new factory models a restarted worker.
  *
  * `backing` is a plain map that several instances can share: a second FakeIdb over the same backing is a
  * restarted worker with the same disk. `log` is the operation log; `sw` holds the switches for every failure
@@ -35,9 +37,12 @@ const fire = (h: Handler, type: string, extra: object = {}): void => {
   if (h) (h as (ev: unknown) => unknown)({ type, ...extra });
 };
 
+type Key = string | number;
+type Operation = 'get' | 'put' | 'delete' | 'count' | 'getAllKeys' | 'getAll' | 'clear' | 'openCursor';
+
 interface DbData {
   version: number;
-  stores: Map<string, Map<string, unknown>>;
+  stores: Map<string, Map<Key, unknown>>;
 }
 export interface IdbBacking {
   dbs: Map<string, DbData>;
@@ -51,7 +56,8 @@ export type IdbLogEntry =
   | { op: 'get'; tx: number; store: string; key: unknown }
   | { op: 'put'; tx: number; store: string; key: unknown; value: unknown }
   | { op: 'delete'; tx: number; store: string; key: unknown }
-  | { op: 'success'; tx: number; request: 'get' | 'put' | 'delete' }
+  | { op: Exclude<Operation, 'get' | 'put' | 'delete'>; tx: number; store: string }
+  | { op: 'success'; tx: number; request: Operation }
   | { op: 'complete'; tx: number }
   | { op: 'abort'; tx: number; by: 'client' | 'fake'; name: string }
   | { op: 'abortThrow'; tx: number }
@@ -104,7 +110,48 @@ class FakeObjectStore {
     readonly name: string,
   ) {}
 
-  get(key: string): FakeRequest {
+  count(): FakeRequest {
+    this.tx.owner.log.push({ op: 'count', tx: this.tx.id, store: this.name });
+    return this.tx.request('count', () => this.tx.keys(this.name).length);
+  }
+
+  getAllKeys(): FakeRequest {
+    this.tx.owner.log.push({ op: 'getAllKeys', tx: this.tx.id, store: this.name });
+    return this.tx.request('getAllKeys', () => this.tx.keys(this.name));
+  }
+
+  getAll(): FakeRequest {
+    this.tx.owner.log.push({ op: 'getAll', tx: this.tx.id, store: this.name });
+    return this.tx.request('getAll', () => this.tx.keys(this.name).map(key => structuredClone(this.tx.read(this.name, key))));
+  }
+
+  clear(): FakeRequest {
+    if (this.tx.mode === 'readonly') throw new DOMException('readonly', 'ReadOnlyError');
+    this.tx.owner.log.push({ op: 'clear', tx: this.tx.id, store: this.name });
+    this.tx.wrote = true;
+    return this.tx.request('clear', () => {
+      for (const key of this.tx.keys(this.name)) this.tx.write(this.name, key, { deleted: true });
+    });
+  }
+
+  openCursor(): FakeRequest {
+    this.tx.owner.log.push({ op: 'openCursor', tx: this.tx.id, store: this.name });
+    const req = new FakeRequest();
+    let keys: Key[] | undefined;
+    let index = 0;
+    const step = (): void => {
+      this.tx.request('openCursor', () => {
+        keys ??= this.tx.keys(this.name);
+        const key = keys[index++];
+        return key === undefined ? null : { key, primaryKey: key, value: structuredClone(this.tx.read(this.name, key)),
+          continue: step, update: (value: unknown) => this.put(value, key), delete: () => this.delete(key) };
+      }, req);
+    };
+    step();
+    return req;
+  }
+
+  get(key: Key): FakeRequest {
     this.tx.owner.log.push({ op: 'get', tx: this.tx.id, store: this.name, key });
     return this.tx.request('get', () => {
       const v = this.tx.read(this.name, key);
@@ -112,7 +159,7 @@ class FakeObjectStore {
     });
   }
 
-  put(value: unknown, key?: string): FakeRequest {
+  put(value: unknown, key?: Key): FakeRequest {
     if (this.tx.mode === 'readonly') throw new DOMException('read-only transaction', 'ReadOnlyError');
     if (key === undefined) throw new DOMException('the store has no key path, so a key is required', 'DataError');
     this.tx.owner.log.push({ op: 'put', tx: this.tx.id, store: this.name, key, value: structuredClone(value) });
@@ -123,7 +170,7 @@ class FakeObjectStore {
     });
   }
 
-  delete(key: string): FakeRequest {
+  delete(key: Key): FakeRequest {
     if (this.tx.mode === 'readonly') throw new DOMException('read-only transaction', 'ReadOnlyError');
     this.tx.owner.log.push({ op: 'delete', tx: this.tx.id, store: this.name, key });
     this.tx.wrote = true;
@@ -146,7 +193,10 @@ class FakeTx {
   /** True while the commit is stuck by `sw.commitHold`. */
   committing = false;
   private pending = 0;
-  private readonly overlay = new Map<string, Map<string, Cell>>();
+  private active = true;
+  private started = false;
+  private readonly waiting: Array<() => void> = [];
+  private readonly overlay = new Map<string, Map<Key, Cell>>();
 
   constructor(
     readonly owner: FakeIdb,
@@ -155,6 +205,13 @@ class FakeTx {
     readonly names: string[],
     readonly mode: string,
   ) {
+    queueMicrotask(() => { this.active = false; });
+    owner.enqueue(this);
+  }
+
+  start(): void {
+    this.started = true;
+    for (const work of this.waiting.splice(0)) queueMicrotask(work);
     queueMicrotask(() => this.settle());
   }
 
@@ -173,38 +230,56 @@ class FakeTx {
     this.doAbort('AbortError', 'client');
   }
 
-  read(store: string, key: string): unknown {
+  read(store: string, key: Key): unknown {
     const cell = this.overlay.get(store)?.get(key);
     if (cell) return 'deleted' in cell ? undefined : cell.value;
     return this.db.data.stores.get(store)?.get(key);
   }
 
-  write(store: string, key: string, cell: Cell): void {
-    const m = this.overlay.get(store) ?? new Map<string, Cell>();
+  keys(store: string): Key[] {
+    const keys = new Set(this.db.data.stores.get(store)?.keys());
+    for (const [key, cell] of this.overlay.get(store) ?? []) {
+      if ('deleted' in cell) keys.delete(key);
+      else keys.add(key);
+    }
+    return [...keys].sort((a, b) => a < b ? -1 : a > b ? 1 : 0);
+  }
+
+  write(store: string, key: Key, cell: Cell): void {
+    const m = this.overlay.get(store) ?? new Map<Key, Cell>();
     m.set(key, cell);
     this.overlay.set(store, m);
   }
 
-  request(kind: 'get' | 'put' | 'delete', run: () => unknown): FakeRequest {
+  request(kind: Operation, run: () => unknown, req = new FakeRequest()): FakeRequest {
     if (this.finished) throw new DOMException('the transaction has finished', 'InvalidStateError');
     if (this.committing) throw new DOMException('the transaction is committing', 'TransactionInactiveError');
-    const req = new FakeRequest();
+    if (!this.active) throw new DOMException('transaction inactive', 'TransactionInactiveError');
     this.pending += 1;
-    queueMicrotask(() => {
+    const work = (): void => {
       if (this.finished) return;
       if (this.owner.sw.requestError === kind) {
         req.error = named('DataError');
-        fire(req.onerror, 'error');
+        fire(req.onerror, 'error', { target: req });
         fire(this.onerror, 'error');
         this.doAbort('DataError', 'fake');
         return;
       }
       req.result = run();
       this.owner.log.push({ op: 'success', tx: this.id, request: kind });
-      fire(req.onsuccess, 'success');
+      this.active = true;
+      try {
+        fire(req.onsuccess, 'success', { target: req });
+      } catch {
+        this.doAbort('AbortError', 'fake');
+      } finally {
+        this.active = false;
+      }
       this.pending -= 1;
       this.settle();
-    });
+    };
+    if (this.started) queueMicrotask(work);
+    else this.waiting.push(work);
     return req;
   }
 
@@ -259,7 +334,8 @@ class FakeTx {
     this.finished = true;
     this.owner.log.push({ op: 'complete', tx: this.id });
     this.owner.trace?.push('idb:commit');
-    fire(this.oncomplete, 'complete');
+    fire(this.oncomplete, 'complete', { target: this });
+    this.owner.finish(this);
   }
 
   /** The stuck commit ends: with the writes applied (`complete`) or discarded (`abort`, onabort by the fake). */
@@ -272,6 +348,12 @@ class FakeTx {
     else this.doAbort(this.owner.sw.abortName, 'fake');
   }
 
+  abortForClose(): void {
+    this.committing = false;
+    this.owner.committing = this.owner.committing.filter((tx) => tx !== this);
+    this.doAbort('AbortError', 'fake');
+  }
+
   private doAbort(name: string, by: 'client' | 'fake'): void {
     if (this.finished) return;
     this.finished = true;
@@ -281,10 +363,12 @@ class FakeTx {
     this.owner.log.push({ op: 'abort', tx: this.id, by, name });
     this.owner.trace?.push('idb:abort');
     queueMicrotask(() => fire(this.onabort, 'abort'));
+    this.owner.finish(this);
   }
 }
 
 class FakeDb {
+  onclose: Handler = null;
   onversionchange: Handler = null;
   closed = false;
   inUpgrade = false;
@@ -346,10 +430,31 @@ export class FakeIdb {
   /** The IDBFactory the code under test gets. */
   readonly factory: { open(name: string, version?: number): FakeOpenRequest };
 
-  constructor(opts: { backing?: IdbBacking; trace?: Trace } = {}) {
+  constructor(opts: { backing?: IdbBacking; trace?: Trace; ordered?: boolean } = {}) {
     this.backing = opts.backing ?? newBacking();
+    this.ordered = opts.ordered ?? false;
     this.trace = opts.trace;
     this.factory = { open: (name, version) => this.open(name, version) };
+  }
+
+  private readonly transactions: FakeTx[] = [];
+  /** Creation-order scheduling for overlapping readwrite scopes (opt-in; see the header). */
+  private readonly ordered: boolean;
+
+  enqueue(tx: FakeTx): void {
+    this.transactions.push(tx);
+    if (!this.blocked(tx)) tx.start();
+  }
+
+  private blocked(tx: FakeTx): boolean {
+    return this.ordered && this.transactions.some(prior => prior.id < tx.id && prior.db.data === tx.db.data &&
+      (prior.mode === 'readwrite' || tx.mode === 'readwrite') && prior.names.some(name => tx.names.includes(name)));
+  }
+
+  finish(tx: FakeTx): void {
+    const newlyReady = this.transactions.filter(other => this.blocked(other));
+    this.transactions.splice(this.transactions.indexOf(tx), 1);
+    for (const next of newlyReady) if (!this.blocked(next)) next.start();
   }
 
   nextTx(): number {
@@ -369,14 +474,14 @@ export class FakeIdb {
       }
       if (this.sw.openError) {
         req.error = named(this.sw.openError);
-        fire(req.onerror, 'error');
+        fire(req.onerror, 'error', { target: req });
         return;
       }
       let data = this.backing.dbs.get(name);
       const requested = version ?? data?.version ?? 1;
       if (data && requested < data.version) {
         req.error = named('VersionError');
-        fire(req.onerror, 'error');
+        fire(req.onerror, 'error', { target: req });
         return;
       }
       let oldVersion = data?.version ?? 0;
@@ -396,7 +501,7 @@ export class FakeIdb {
       if (upgrade) {
         db.inUpgrade = true;
         try {
-          fire(req.onupgradeneeded, 'upgradeneeded', { oldVersion, newVersion: requested });
+          fire(req.onupgradeneeded, 'upgradeneeded', { target: req, oldVersion, newVersion: requested });
         } finally {
           db.inUpgrade = false;
         }
@@ -432,6 +537,13 @@ export class FakeIdb {
     this.sw.openHang = false;
     for (const deliver of pending) deliver();
     this.sw.openHang = hang;
+  }
+
+  /** A forced close aborts pending transactions before the database's close event. */
+  forceClose(db: FakeDb): void {
+    db.close();
+    for (const tx of [...this.transactions]) if (tx.db === db) tx.abortForClose();
+    queueMicrotask(() => fire(db.onclose, 'close', { target: db }));
   }
 
   /** Fires onversionchange on every open connection, as another tab upgrading the database would. */

@@ -578,3 +578,15 @@ const AFTER = [1, 2];
     expect(countRules(dropped)).toBe(count - 1);
   });
 });
+
+describe('PA4-5 candidate classifier evidence', () => {
+  it.each([
+    ['ERROR: [generic] movie: This video is DRM protected', 'protected'],
+    ['ERROR: [generic] drm-video: Unable to download webpage: HTTP Error 404', 'protected'],
+    ['ERROR: [generic] use-cookies-to-log-in: Unable to download webpage: HTTP Error 404', 'login required'],
+    ['ERROR: [generic] log in: Unable to download webpage: HTTP Error 404', 'login required'],
+  ])('%s', (line, reason) => expect(classifyError(line).reason).toBe(reason));
+  it('a hyphenated private-video file stem is an ordinary error', () => {
+    expect(classifyError('ERROR: [generic] private-video: Unable to download webpage: HTTP Error 404').reason).not.toBe('private');
+  });
+});

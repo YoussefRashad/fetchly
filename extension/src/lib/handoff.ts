@@ -3,6 +3,9 @@
  *
  * - fetchly:handoff {} from any frame's content script: the hand-off is built from sender.tab.url and sender.tab.title
  *   (the message carries no URL), sent with client.call, and the answer goes to frame 0 of the tab as a track or a toast.
+ *   Its candidates are the selection read for the clicking frame (A4b, 3.4): sender.frameId, sender.documentId and
+ *   sender.tab.url. A missing or malformed documentId, or a failed read, gives [] and never refuses the message (DR12).
+ *   A local too_large_local answer to a non-empty selection sends the hand-off once more with [] (Y12).
  * - The menu item fetchly-send: the same, built from the click's link, source and frame fields.
  * - fetchly:poll { requestId } from frame 0: one client.call per poll, answered with pending, done or stop; a poll that
  *   only the X20 throttle refuses gets { state: 'wait' } at once, and no call (AM1).
@@ -17,7 +20,8 @@
  * The X12 and X20 throttles live in this closure and reset when the worker restarts (A3-Q21).
  * This module reads the client result by its shape and imports nothing from ./client (E8d).
  */
-import { OUTCOMES, REQUEST_ID_RE } from '../../../src/shared/protocol';
+import { OUTCOMES, REQUEST_ID_RE, type Candidate } from '../../../src/shared/protocol';
+import type { Click } from './candidateModel';
 import { clickReply, type ToastKey } from './contentModel';
 import { buildHandoff, type HandoffSource, type MenuInfo } from './handoffInput';
 import { pick } from './strings';
@@ -39,6 +43,8 @@ export interface HandoffDeps {
   nav: { userAgent: string };
   /** Monotonic milliseconds (the throttles). */
   now(): number;
+  /** A4b: the tab's candidates for the clicking frame, in selection order (Y16); read for the button only. */
+  selectCandidates(tabId: number, click: Click): Promise<Candidate[]>;
 }
 
 const MENU_ID = 'fetchly-send';
@@ -93,6 +99,9 @@ function senderTab(sender: unknown, runtimeId: string): FromTab | null {
   if (!isRecord(tab) || !Number.isInteger(tab['id']) || !Number.isInteger(frameId) || !isWebUrl(tab['url'])) return null;
   return { tabId: tab['id'] as number, frameId: frameId as number, url: tab['url'], title: tab['title'] };
 }
+
+/** Y12: the client refused locally, before sending, because the body was over its limit. */
+const isTooLargeLocal = (result: unknown): boolean => isRecord(result) && result['ok'] === false && result['kind'] === 'too_large_local';
 
 /** The menu click's fields, strings only. */
 function menuInfoOf(info: Record<string, unknown>): MenuInfo {
@@ -188,11 +197,25 @@ export function registerHandoff(deps: HandoffDeps): HandoffProbe {
     }
   }
 
+  /** A4b (3.4): the button's selection; a read that throws or rejects gives [] and the hand-off still runs. */
+  function selection(tabId: number, click: Click): Promise<Candidate[]> {
+    try {
+      return Promise.resolve(deps.selectCandidates(tabId, click)).then(
+        (list) => (Array.isArray(list) ? list : []),
+        () => [],
+      );
+    } catch {
+      return Promise.resolve([]);
+    }
+  }
+
   /**
-   * X12, then the call, then one message to frame 0. Resolves with frame 0's answer to that message (R3), or with
-   * undefined for a hand-off the throttle dropped (silently: nothing is told). Never rejects.
+   * X12, then (button only) the candidate read, then the call, then one message to frame 0. Resolves with frame 0's
+   * answer to that message (R3), or with undefined for a hand-off the throttle dropped (silently: nothing is told).
+   * Y12: a too_large_local answer to a non-empty selection is sent once more with []; only the last answer is told.
+   * Never rejects.
    */
-  function handOff(tabId: number, source: HandoffSource): Promise<unknown> {
+  function handOff(tabId: number, source: HandoffSource, click: Click | null): Promise<unknown> {
     const now = deps.now();
     const last = lastHandoff.get(tabId);
     if (last !== undefined && now - last < HANDOFF_GAP_MS) return Promise.resolve(undefined);
@@ -200,11 +223,20 @@ export function registerHandoff(deps: HandoffDeps): HandoffProbe {
     if (!built.ok) return tell(tabId, toast('badLink'));
     for (const [id, at] of lastHandoff) if (now - at >= HANDOFF_GAP_MS) lastHandoff.delete(id);
     lastHandoff.set(tabId, now);
-    return client.call(HANDOFF_PATH, built.handoff).then(
-      (result) => tell(tabId, handoffMessage(result)),
-      // The real client never rejects; if it did, the catch-all.
-      () => tell(tabId, toast('mismatch')),
-    );
+    const picked = click === null ? Promise.resolve<Candidate[]>([]) : selection(tabId, click);
+    return picked
+      .then((candidates) => {
+        const withList = candidates.length === 0 ? built : buildHandoff(source, nav.userAgent, candidates);
+        const handoff = withList.ok ? withList.handoff : built.handoff;
+        return client.call(HANDOFF_PATH, handoff).then((result) =>
+          handoff.candidates.length > 0 && isTooLargeLocal(result) ? client.call(HANDOFF_PATH, { ...handoff, candidates: [] }) : result,
+        );
+      })
+      .then(
+        (result) => tell(tabId, handoffMessage(result)),
+        // The real client never rejects; if it did, the catch-all.
+        () => tell(tabId, toast('mismatch')),
+      );
   }
 
   /**
@@ -230,7 +262,10 @@ export function registerHandoff(deps: HandoffDeps): HandoffProbe {
     if (incoming.kind === 'handoff') {
       // R3: answered exactly once, after frame 0 has answered: { shown: true } only when frame 0 said exactly that.
       // Nothing of frame 0's answer is forwarded.
-      void handOff(from.tabId, { source: 'button', tabUrl: from.url, tabTitle: from.title }).then((answer) => {
+      // A4b (DR12): sender.documentId is read here only, on the button path, as given; checked only by the selection and
+      // never a reason to refuse. senderTab accepted `sender` as a record.
+      const click: Click = { frameId: from.frameId, documentId: (sender as Record<string, unknown>)['documentId'], tabUrl: from.url };
+      void handOff(from.tabId, { source: 'button', tabUrl: from.url, tabTitle: from.title }, click).then((answer) => {
         try {
           if (clickReply(answer) === 'shown') sendResponse({ shown: true });
           else sendResponse();
@@ -274,7 +309,7 @@ export function registerHandoff(deps: HandoffDeps): HandoffProbe {
     if (!isRecord(info) || info['menuItemId'] !== MENU_ID) return;
     if (!isRecord(tab) || !Number.isInteger(tab['id'])) return;
     // The menu click has no reply channel.
-    void handOff(tab['id'] as number, { source: 'menu', info: menuInfoOf(info), tabTitle: tab['title'] });
+    void handOff(tab['id'] as number, { source: 'menu', info: menuInfoOf(info), tabTitle: tab['title'] }, null);
   });
 
   // 3. The menu item, made at every worker start: removeAll, then create once it has settled.

@@ -289,3 +289,43 @@ export function tabSender(chrome: FakeChrome, o: TabSenderOptions = {}): { id: s
     tab: { id: o.tabId ?? 7, url, title: o.title ?? 'Example title', index: 0, active: true },
   };
 }
+
+export interface RequestDetails {
+  requestId: string;
+  url: string;
+  method: string;
+  type: string;
+  tabId: number;
+  frameId: number;
+  documentId?: string;
+  documentLifecycle?: string;
+  statusCode?: number;
+  requestHeaders?: { name: string; value?: string }[];
+  responseHeaders?: { name: string; value?: string }[];
+}
+
+function event<Args extends unknown[]>() {
+  const registrations: { listener: (...args: Args) => unknown; options: unknown[] }[] = [];
+  return {
+    registrations,
+    addListener(listener: (...args: Args) => unknown, ...options: unknown[]) {
+      registrations.push({ listener, options });
+    },
+    dispatch(...args: Args) {
+      return registrations.map((r) => r.listener(...args));
+    },
+  };
+}
+
+export function candidateEvents() {
+  return {
+    webRequest: {
+      onSendHeaders: event<[RequestDetails]>(),
+      onHeadersReceived: event<[RequestDetails]>(),
+      onCompleted: event<[RequestDetails]>(),
+      onErrorOccurred: event<[RequestDetails]>(),
+    },
+    tabs: { onUpdated: event<[number, { url?: string }]>(), onRemoved: event<[number]>() },
+    runtime: { onStartup: event<[]>(), onInstalled: event<[]>() },
+  };
+}

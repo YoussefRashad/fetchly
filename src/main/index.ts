@@ -8,6 +8,7 @@ import { EngineHost } from './engineHost';
 import { FileEngine, startAria2 } from './engines/file';
 import { MediaEngine } from './engines/media';
 import { composeExtras, noSignIn } from './extras';
+import { createResolver } from './fallback';
 import { markFromInternet } from './fileSafety';
 import { createHandoff, type Handoffs } from './handoff';
 import { createHandlers, type Handlers } from './ipc';
@@ -167,11 +168,24 @@ async function main(): Promise<void> {
   });
   host = engines;
 
-  // The browser hand-off slot (A3). Its probe runs under tools.shared, like the pasted-link probe, so the stray
-  // cleanup (exclusive) cannot end it; it needs only yt-dlp, so a queue rebuilt meanwhile does not touch it.
+  // The browser hand-off slot (A3) and its resolver (A4: the page, then a button hand-off's candidates, within 100 s).
+  // Each probe runs under tools.shared, like the pasted-link probe, so the stray cleanup (exclusive) cannot end it; it
+  // needs only yt-dlp, so a queue rebuilt meanwhile does not touch it. Waiting behind the cleanup counts against the
+  // resolver's budget, whose timers are its own.
   const slot = createHandoff({
-    probe: (url, headers, signal) =>
-      tools.shared(() => probeUrl(url, { command: binaries.path('yt-dlp'), prefixArgs: [] }, fetch, 30000, { headers, signal })),
+    resolve: createResolver({
+      probe: (url, headers, signal, acceptFinalUrl) =>
+        tools.shared(() =>
+          probeUrl(url, { command: binaries.path('yt-dlp'), prefixArgs: [] }, fetch, 30000, {
+            headers,
+            signal,
+            ...(acceptFinalUrl === undefined ? {} : { acceptFinalUrl }),
+          }),
+        ),
+      now: serverDeps.now,
+      setTimer: serverDeps.setTimer,
+      clearTimer: serverDeps.clearTimer,
+    }),
     hasQueue: () => engines.queue() !== null,
     showWindow,
     notify: () => send('fetchly:handoff'),

@@ -28,7 +28,27 @@ planned routes: the frozen `docs/superpowers/plans/2026-11-22-phase2-architectur
 | `/v1/handoff` | token | `{ source, url, pageTitle, referer, userAgent, candidates, cookies }` | `{ requestId }` |
 | `/v1/handoff/result` | token | `{ requestId }` | `{ state: 'pending' }` or `{ state: 'done', outcome, message }` |
 
-The hand-off routes' errors, outcomes and the extension's toasts: `.ai/context/error-contract.md`.
+A `button` sends the tab URL, a null top-level `referer` and an array of 0 to 20 candidates in selection
+order. A `menu` sends the clicked link or media URL, may include a reduced frame/page Referer and requires
+`candidates: []`. Both require `cookies: null`. Each candidate is a JSON object with exactly these keys.
+
+| Key | Accepted value |
+|---|---|
+| `url` | HTTP(S) string, 1 to 8192 UTF-16 units, no userinfo or characters matched by `CONTROL` |
+| `kind` | `file`, `hls` or `dash` |
+| `referer` | `null` or an HTTP(S) string accepted by `reduceReferer`, at most 2048 units before and after reduction to origin and path |
+| `contentType` | `null` or 1 to 255 printable ASCII characters (space included) |
+| `size` | `null` or a nonnegative safe integer in bytes. The extension uses Content-Length for 200 and the total in Content-Range for 206 |
+
+`checkedCandidates` in `handoffRoutes.ts` rejects the whole hand-off on any invalid element. The route returns
+`400 { error: 'bad_request' }` through `server.ts` (`sendJson`). The server enforces the 512 KiB body limit
+first (`refuse` writes `413 { error: 'too_large' }`). Duplicate URLs and excluded hosts pass shape validation.
+
+A menu probe is final. For a button, `createResolver` (`src/main/fallback.ts`) gives the page and up to three
+ranked candidates one shared 100 s, including tool-gate waits. The acknowledgement and polling deadlines are
+separate. When the resolver ends with `NoVideo`, the slot stores the result and the result route returns
+`200 { state: 'done', outcome: 'no_video', message: 'no downloadable video found on this page' }` through
+`sendJson`. Outcome precedence and toasts are in `.ai/context/error-contract.md`.
 
 Pairing flow: the user opens a code in **Settings → Browser** (`<port>-<code>`, 5 minutes) and types it into
 the extension, which calls `/v1/pair` once and keeps the token. The server proof answered by `/v1/hello` is
