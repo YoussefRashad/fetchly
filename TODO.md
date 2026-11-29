@@ -221,7 +221,10 @@
   pending, for any tab (an add can evict another tab's record, Y11). When the candidate store loses or replaces its
   database connection, the recent set's entries stop counting at once and the collector clears them (stream addresses
   held in worker memory) before its next eligible lookup, unless another clear or a worker stop comes first. Requests
-  excluded by Y1, Y5 or Y9 are rejected before a recent-set key is built or a response header is read (Y6). Declined: review pass 2 finding C (an empty record that still carries a page address, written by the code
+  excluded by a Y1 check, a Y5 path suffix or a Y9 length or character check are rejected before a recent-set key is
+  built or a response header is read (Y6); a Y5 MIME exclusion needs the `Content-Type` header, so it builds one lookup
+  key and reads the headers first, and still makes no store update. Review pass 4 (a fresh Codex closure review of
+  `5f04940`): 0 BLOCKING. Declined: review pass 2 finding C (an empty record that still carries a page address, written by the code
   before the loop-1 fix): no released build ever wrote such a record, since A4 was unreleased before that fix.
   Review pass 3 closed with the Y5 segment path moved before the key (orchestrator fix, spec added to `review-2 D`).
   Open, non-blocking: `tests/extension/candidates.test.ts` has no case for the in-flight generation guard in
