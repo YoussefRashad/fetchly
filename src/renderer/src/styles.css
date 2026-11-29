@@ -1245,11 +1245,6 @@ ul {
   margin-bottom: 6px;
 }
 
-.entries ul {
-  max-height: 220px;
-  overflow-y: auto;
-}
-
 .entries li label {
   flex-direction: row;
   align-items: center;

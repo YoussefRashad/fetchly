@@ -14,6 +14,15 @@
 - `src/renderer/src/components/UrlBar.tsx`, `submit()`: if `window.fetchly.probe(value)` rejects (not an `{ ok: false }`
   result), `setBusy(false)` and `onProbeEnd(token)` are skipped, so for the latest paste `pastedProbe` stays true and the
   bar refuses another submission. Predates A3. Fix: a `finally` around the await, with a rejected-promise test.
+- Lanes C5 review NB (amendment 1): a slow pasted-link probe reads the dialog opener when the sheet opens, so if focus
+  moved meanwhile (for example to a rail filter) focus returns there, not to the link field. Fix: pass the link field as
+  the opener for UrlBar-started sheets.
+- Lanes C5 review NB: the focus specs prove source structure only, not the rendered lifecycle (focus after a language
+  Save, StrictMode replay, a hand-off sheet closing over a focused drawer field). Covered by manual checks 3-6 of the C5
+  plan until a rendered check exists.
+- Lanes C5 review NB: the install text check would still pass if every lane were drawn before the first progress event
+  (the `progress[name] !== undefined` guard in `InstallScreen.tsx`). Add a pure "which lanes are drawn" helper with a
+  first-event-0% row if this regresses.
 
 ## Missing Information
 <!-- Could not be inferred from code. -->

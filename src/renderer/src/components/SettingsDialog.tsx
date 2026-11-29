@@ -172,6 +172,16 @@ export function SettingsDialog({ settings, onSaved, onNotice, onClose, initialSe
   const [updating, setUpdating] = useState(false);
   const [updateNote, setUpdateNote] = useState<string | null>(null);
   const dialog = useRef<HTMLDivElement>(null);
+  // False once this drawer is unmounted: a Save that resolves later must not close or mark a drawer opened since
+  // (amendment 1, A2). Set in the effect body, so StrictMode's replay leaves it true.
+  const mounted = useRef(false);
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     void window.fetchly.binaries().then(setBins);
@@ -198,11 +208,15 @@ export function SettingsDialog({ settings, onSaved, onNotice, onClose, initialSe
     setError(null);
     const res = await window.fetchly.setSettings({ ...draft, subtitleLangs: parseLangs(langs) });
     const { saved, notice, failure } = settingsOutcome(res);
-    if (failure !== null) return setError(errorText(failure));
-    // Saved: the window takes the new settings (and language) first, so App shows the notice in that language.
+    if (failure !== null) {
+      if (mounted.current) setError(errorText(failure));
+      return;
+    }
+    // Saved: the window takes the new settings (and language) first, so App shows the notice in that language. Both run
+    // even after the drawer closed, since the settings were saved; only closing is skipped then.
     if (saved !== null) onSaved(saved);
     if (notice !== null) onNotice(notice);
-    onClose();
+    if (mounted.current) onClose();
   }
 
   async function update() {

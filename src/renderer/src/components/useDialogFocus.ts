@@ -19,25 +19,7 @@ export function useDialogFocus(
     return el instanceof HTMLElement && el !== document.body ? el : null;
   });
 
-  useEffect(() => {
-    // Focus on open: the title, unless something inside the dialog (a section heading) already has focus.
-    if (!root.current?.contains(document.activeElement)) {
-      root.current?.querySelector<HTMLElement>('h2')?.focus({ preventScroll: true });
-    }
-    // Focus return. A passive cleanup: it runs after the closing commit's DOM changes, so an inert removed in that
-    // commit is already gone.
-    return () => {
-      const elements = [opener, ...fallbacks.map((s) => document.querySelector<HTMLElement>(s))];
-      const index = pickReturnTarget(
-        elements.map((el) =>
-          el === null ? null : { connected: el.isConnected, inert: el.closest('[inert]') !== null, disabled: el.matches(':disabled') },
-        ),
-      );
-      if (index >= 0) elements[index]?.focus();
-    };
-  }, []);
-
-  return (e) => {
+  const onKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>): void => {
     if (isCloseKey(e.nativeEvent)) {
       e.preventDefault();
       onClose();
@@ -60,4 +42,36 @@ export function useDialogFocus(
     e.preventDefault();
     list[index]?.focus();
   };
+
+  useEffect(() => {
+    // Focus on open: the title, unless something inside the dialog (a section heading) already has focus.
+    if (!root.current?.contains(document.activeElement)) {
+      root.current?.querySelector<HTMLElement>('h2')?.focus({ preventScroll: true });
+    }
+    // Esc after the focused control went away (removed or disabled): focus is then on the body and the root's onKeyDown
+    // never sees the key (amendment 1, A1). Only the dialog that is not inert closes, so a sheet over the drawer closes
+    // alone; an Esc the root already handled is default-prevented.
+    const onDocumentKeyDown = (e: KeyboardEvent): void => {
+      if (!isCloseKey(e) || e.defaultPrevented) return;
+      if (document.activeElement !== null && document.activeElement !== document.body) return;
+      if (root.current?.closest('[inert]') !== null) return;
+      e.preventDefault();
+      onClose();
+    };
+    document.addEventListener('keydown', onDocumentKeyDown);
+    // Focus return. A passive cleanup: it runs after the closing commit's DOM changes, so an inert removed in that
+    // commit is already gone.
+    return () => {
+      document.removeEventListener('keydown', onDocumentKeyDown);
+      const elements = [opener, ...fallbacks.map((s) => document.querySelector<HTMLElement>(s))];
+      const index = pickReturnTarget(
+        elements.map((el) =>
+          el === null ? null : { connected: el.isConnected, inert: el.closest('[inert]') !== null, disabled: el.matches(':disabled') },
+        ),
+      );
+      if (index >= 0) elements[index]?.focus();
+    };
+  }, []);
+
+  return onKeyDown;
 }
