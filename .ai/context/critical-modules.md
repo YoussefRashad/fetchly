@@ -75,7 +75,7 @@ Threat model and planned routes (logins, cookies; the hand-off is built, see bel
 
 The client side of the same boundary. The worker (`src/service-worker.ts`) holds the token (`src/lib/store.ts`) and
 talks to the server through `src/lib/client.ts`; the content script never does. Same review class as the server. Its
-own rule file (`extension/AGENTS.md`) does not exist yet (`TODO.md`).
+own rules: `extension/AGENTS.md`; its side of the protocol: `docs/api-conventions.md`.
 
 - Permissions (`extension/manifest.json`) are `contextMenus` and non-blocking `webRequest`, with host access
   to `http://127.0.0.1/*`, `http://*/*` and `https://*/*`. One content script runs on HTTP(S) in all frames

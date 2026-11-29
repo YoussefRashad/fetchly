@@ -35,9 +35,6 @@
 ## Missing Information
 <!-- Could not be inferred from code. -->
 
-- Extension: `extension/` is on `main` (A2) and listed in AGENTS.md, the gates and the sensitive areas. Still to
-  do: re-run project-setup (update) to add an `extension/AGENTS.md` + `extension/CLAUDE.md` pair (rules for
-  `extension/src/**`) and document the extension's side of the protocol in `docs/api-conventions.md`.
 - `/v1/hello`: the server stores no nonces and checks no timestamp; the nonce is chosen by the client. Confirm this
   is intended (the proof binds the port and the client checks freshness) and record it in ADR-004 if so.
 - `docs/observability.md` was not generated: the app has no logger and one log line. Confirm that is the intended
@@ -54,6 +51,13 @@
   leave the setup screen waiting indefinitely. (Availability, not integrity: checksums still gate every install.)
 - Not defended by design (stated in `README.md`): same-user programs can read `pairing.json` and the extension's
   storage; any local process can fill the server's 16 connections or hold its port.
+- `src/main/server/handoffRoutes.ts`, `checkedUrl` (A3): a hand-off URL may name any host, loopback and private
+  ranges included, and redirects are not re-checked, so a page can have the app probe an address on the user's
+  machine or network. Each probe needs the user's trusted click, and the page then reads `server answered N` (or a
+  fixed reason) in the toast: a status oracle (the status itself is an accepted residual, amendment 3, AM3-5). Owner
+  decision: refuse loopback, link-local and private targets for hand-offs (every redirect hop and the resolved
+  address, DNS rebinding included), or show only a generic `probe_failed` for them. A4's open A4-Q10 covers the same
+  residual. Found by an automated security review on 2026-11-29.
 - A3b NB2, deferred: `Queue.snapshot()` and the `fetchly:changed` push send whole jobs to the renderer, including the
   stored (query-free) Referer and the browser's User-Agent. The hand-off offer itself carries neither. Fix: project the
   renderer's job fields at both IPC boundaries, keeping the full snapshot for persistence.
@@ -78,9 +82,6 @@
 ## Inconsistencies
 <!-- Pattern / naming / config deviations. -->
 
-- `src/main/ipc.ts`: IPC error texts (`BAD_REQUEST`, `statusText`, `describe`) are English only. The renderer
-  translates job reasons through `S.reasons` but shows other `error` texts as they are (`App.tsx`), so an Arabic
-  user can see English errors. This conflicts with "every user-facing string has EN and AR".
 - `src/shared/protocol.ts`: error tokens `storage_unavailable` and `bad_site` are declared but not produced (planned
   Phase 2 routes). `busy`, `not_ready` and `unknown_request` are produced by the A3 hand-off routes.
 
@@ -123,7 +124,8 @@
 <!-- Dead code, stale config, missing tests. -->
 
 - Two `project-setup` copies are visible to Claude Code on the maintainer's machine (a user copy 3.2.0 and a
-  claude.ai-synced 3.1.0). Keep one, so later runs cannot load the older copy.
+  claude.ai-synced 3.1.0). The synced one was set to off in the user settings on 2026-11-24, but a session on
+  2026-11-29 still listed both. Keep one, so later runs cannot load the older copy.
 - A3 non-blocking follow-ups (from the A3a, A3b and A3c reviews):
   - `extension/src/content.ts`, `ensureToast`: the toast's inner elements come from `createElement`, so in a standalone
     SVG document (the manifest matches those) they are not XHTML elements: the close control is not a real button there
