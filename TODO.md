@@ -30,6 +30,13 @@
   leave the setup screen waiting indefinitely. (Availability, not integrity: checksums still gate every install.)
 - Not defended by design (stated in `README.md`): same-user programs can read `pairing.json` and the extension's
   storage; any local process can fill the server's 16 connections or hold its port.
+- `src/main/server/handoffRoutes.ts`, `checkedUrl` (A3): a hand-off URL may name any host, loopback and private
+  ranges included, and redirects are not re-checked, so a page can have the app probe an address on the user's
+  machine or network. Each probe needs the user's trusted click, and the page then reads `server answered N` (or a
+  fixed reason) in the toast: a status oracle (the status itself is an accepted residual, amendment 3, AM3-5). Owner
+  decision: refuse loopback, link-local and private targets for hand-offs (every redirect hop and the resolved
+  address, DNS rebinding included), or show only a generic `probe_failed` for them. A4's open A4-Q10 covers the same
+  residual. Found by an automated security review on 2026-11-29.
 - A3b NB2, deferred: `Queue.snapshot()` and the `fetchly:changed` push send whole jobs to the renderer, including the
   stored (query-free) Referer and the browser's User-Agent. The hand-off offer itself carries neither. Fix: project the
   renderer's job fields at both IPC boundaries, keeping the full snapshot for persistence.
