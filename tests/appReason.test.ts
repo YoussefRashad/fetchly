@@ -16,9 +16,11 @@
 // TEST CONTRACT. Amendment 5 (docs/plans/2026-11-29-phase2-a3-amendment-5.md, AM5-1 to AM5-3) moves the texts; the specs fix where they live and
 // their types (tests/types/appReason.types.ts checks the types with tsc):
 //   src/main/appReason.ts   imports nothing from the project. export type AppReason = string & { readonly [brand]: 'app' }; export type ToolReason =
-//                           string & { readonly [brand]: 'tool' }. One `export const NAME: AppReason` per text of its literal table, fifteen today:
-//                           STOPPED_EARLY, UNREADABLE, TIMED_OUT, NOT_INSTALLED, UNREACHABLE, WEB_PAGE, GENERIC_FAILURE, PROTECTED, LOGIN_REQUIRED,
-//                           REGION_BLOCKED, PRIVATE, REMOVED, DISK_FULL, CANNOT_WRITE, UNSUPPORTED_SITE; and three functions, no other:
+//                           string & { readonly [brand]: 'tool' }. One `export const NAME: AppReason` per text of its literal table. The original
+//                           fifteen are pinned by name and text, as a subset that must be present and unchanged: STOPPED_EARLY, UNREADABLE,
+//                           TIMED_OUT, NOT_INSTALLED, UNREACHABLE, WEB_PAGE, GENERIC_FAILURE, PROTECTED, LOGIN_REQUIRED, REGION_BLOCKED, PRIVATE,
+//                           REMOVED, DISK_FULL, CANNOT_WRITE, UNSUPPORTED_SITE. Section 4 lets A5 add its fixed texts as keys of TEXTS and export
+//                           them, so further string exports are allowed; every string export satisfies isAppReason. Three functions, no other:
 //                           serverAnswered(status: number): AppReason, `server answered ${status}` for every number;
 //                           isAppReason(s: unknown): s is AppReason (strict equality, true or false, never another value; the accepted set is built
 //                           once from the table and nothing adds to it); toolReason(text: string): ToolReason, a pure identity (no coercion, no
@@ -31,6 +33,8 @@
 //   Every app text is read from its export, never copied here. The exact texts of the exports are pinned once, in the first block and in the
 //   amendment 5 block. RULES is not exported: its reasons are read through classifyError, with one stderr line per row (inputs, not texts), and a
 //   row with no line here fails the spec ("RULES has an entry this spec has no trigger for").
+//   Review fix (Codex review of amendment 5, finding 2): the export checks no longer require exactly fifteen string exports, which would reject the
+//   A5 extension that section 4 describes; the fifteen are a pinned subset instead.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
@@ -391,7 +395,11 @@ const functionExports = (): string[] =>
     .map(([name]) => name)
     .sort();
 
-/** AM5-1: the table's fifteen keys and texts (the six probe constants, GENERIC_FAILURE, PROTECTED, LOGIN_REQUIRED and the six other RULES reasons). */
+/**
+ * AM5-1: the table's original fifteen keys and texts (the six probe constants, GENERIC_FAILURE, PROTECTED, LOGIN_REQUIRED and the six other RULES
+ * reasons). A subset: section 4 lets A5 add its own fixed texts as keys of TEXTS and export them, so further string exports are allowed; these
+ * fifteen must stay, each under its name with its text.
+ */
 const TABLE: Record<string, string> = {
   STOPPED_EARLY: 'yt-dlp stopped before it could read the link. Try again.',
   UNREADABLE: 'could not read the video information',
@@ -411,8 +419,10 @@ const TABLE: Record<string, string> = {
 };
 
 describe('appReason.ts: the exports (AM5-1)', () => {
-  it('exports one string per text of the table, each under its name, and no other string', () => {
-    expect(Object.fromEntries(stringExports())).toStrictEqual(TABLE);
+  it('exports the original fifteen texts, each under its name and unchanged (a subset: section 4 lets A5 add string exports)', () => {
+    const exported = Object.fromEntries(stringExports());
+    for (const [name, text] of Object.entries(TABLE)) expect(exported[name], name).toBe(text);
+    expect(exported).toMatchObject(TABLE);
   });
 
   it('exports exactly three functions: serverAnswered, isAppReason and toolReason (no minting function)', () => {
@@ -425,15 +435,15 @@ describe('appReason.ts: the exports (AM5-1)', () => {
 
   it('every string export and every RULE_REASONS entry satisfies isAppReason', () => {
     const all = stringExports();
-    expect(all.length).toBe(15);
+    expect(all.length).toBeGreaterThanOrEqual(Object.keys(TABLE).length);
     for (const [name, text] of all) expect(isAppReason(text), name).toBe(true);
     for (const [i, text] of [...RULE_REASONS].entries()) expect(isAppReason(text), `RULE_REASONS[${i}]`).toBe(true);
   });
 
-  it('every app text of the older exports (AM3-2) is one of the string exports: the accepted set is the table, text for text', () => {
+  it('every app text of the older exports (AM3-2) is one of the string exports, and they are the texts of the original fifteen, text for text', () => {
     const texts = new Set(stringExports().map(([, text]) => text));
     for (const [name, text] of appTexts()) expect(texts.has(text), name).toBe(true);
-    expect(new Set(appTexts().map(([, text]) => text))).toStrictEqual(texts);
+    expect(new Set(appTexts().map(([, text]) => text))).toStrictEqual(new Set(Object.values(TABLE)));
   });
 
   it('RULE_REASONS names the exports of appReason.ts in RULES order (AM5-2)', () => {

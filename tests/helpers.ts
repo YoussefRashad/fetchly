@@ -1,7 +1,6 @@
-import type { AppReason } from '../src/main/appReason';
-// probe.ts re-exports isAppReason with the run-time value of appReason.ts (amendment 5, AM5-2); a type-only import of
-// appReason.ts keeps the specs that use only makeJob or makeSettings from loading it.
-import { isAppReason } from '../src/main/probe';
+// appText checks with isAppReason from appReason.ts itself (amendment 5, AM5-1), not through probe.ts's re-export. Every
+// spec that imports this file loads appReason.ts, which imports nothing from the project; it does not load probe.ts.
+import { isAppReason, type AppReason } from '../src/main/appReason';
 import type { Job, Settings } from '../src/shared/types';
 
 let seq = 0;

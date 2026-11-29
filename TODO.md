@@ -87,7 +87,7 @@
     negative self-test.
   - `tests/probe.test.ts` and `tests/engines/media.test.ts`: one timeout each in two full-suite runs under load
     (10 084 of 10 086, then 10 237 of 10 239 passed); both files pass alone. Loosen or re-time the load-sensitive cases.
-  - A5: add the `safeReason` texts as keys of `TEXTS` in `src/main/appReason.ts` and export them from there;
+  - A5: add the `safeReason` texts as values of `TEXTS` (each under its own key) in `src/main/appReason.ts` and export them from there;
     `src/main/logins/safeReason.ts` imports them (amendment 5, section 4; see "Provisional decisions"). Until then
     `safeMessage` turns each of them into `could not read the video information`. A `ProbeError` takes only an
     `AppReason` (an export of `appReason.ts`) or a `ToolReason`, so a plain string does not compile; a second
@@ -108,6 +108,10 @@
     declares `AppReason` over an implementation returning `string`; a subclass of an alias of `ProbeError`; `.js` files.
     The guard and the types are not a security boundary: the run-time barrier is `safeMessage` (`src/main/handoff.ts`,
     `isAppReason`), which covers each of these. No review loop is spent on bypass forms.
+  - Amendment 5, AM5-2 overstates one point (the plan is frozen, so it is recorded here for the owner): `tsc` does not
+    reject a `serverAnswered(...)` result as a `RULES` reason; `tests/appReason.test.ts` catches it at run time. A
+    narrower type for the table's values (returned by `mint`, required by the `RULES` column) would close it and needs
+    an amendment.
 
 ## Provisional decisions
 <!-- Owner questions with a default that is not confirmed. -->
@@ -117,7 +121,7 @@
   (a) in `docs/plans/2026-11-25-phase2-a3-amendment-1.md`. The alternative, not chosen: cap the waiting at about 20 s
   (the worker's 18 s call limit, plus 1 s, plus a margin) and end with `tryAgain`. A real run of only `wait` replies is
   theoretical, because the client's call is bounded at 18 s.
-- **A5 fixed texts (amendment 5, section 4; PROVISIONAL).** A5 adds its fixed texts as keys of `TEXTS` in
+- **A5 fixed texts (amendment 5, section 4; PROVISIONAL).** A5 adds its fixed texts as values of `TEXTS` (each under its own key) in
   `src/main/appReason.ts` and exports them from there; `src/main/logins/safeReason.ts` imports them. Decided by the
   orchestrator on 2026-11-29, not confirmed by the owner.
 - A3-Q1 to Q29 are in section 11 of `docs/plans/2026-11-24-phase2-a3-handoff.md` (frozen).

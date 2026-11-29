@@ -119,7 +119,7 @@ export { GENERIC_FAILURE, LOGIN_REQUIRED, PROTECTED } from '../appReason';
  * private, region and removed: a login may fix it, so it stays a retryable failure
  * once logins exist. Region is checked before the generic "video unavailable" (yt-dlp also
  * writes it "This video is unavailable").
- * Each reason is an export of appReason.ts (AppReason), so a row cannot carry a text that is not an app reason.
+ * Each reason is an export of appReason.ts (AppReason), so a row cannot carry a plain string or a tool's text.
  */
 const RULES: [RegExp, 'failed' | 'skipped', AppReason][] = [
   [/\bDRM\b/i, 'skipped', PROTECTED],

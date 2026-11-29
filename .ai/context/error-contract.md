@@ -65,11 +65,12 @@ The `probe_failed` `message` takes this path (X19): `safeMessage` (`src/main/han
 (`ProbeError.reason`) only when `isAppReason` (`src/main/appReason.ts`, re-exported by `src/main/probe.ts`) says it is
 word for word one of Fetchly's own fixed
 texts; anything else gives `could not read the video information` (`UNREADABLE`). The test is `===`, with no trim, case
-fold or normalisation, so no tool text leaves the app: yt-dlp's last error line, a host, a video id, a path or a query
-all give `UNREADABLE`. The result entry holds the message, the route returns it as `200 { state: 'done', ... }`, and the
-server writes that JSON. Every fixed text is a key of one `as const` table, `TEXTS` in `src/main/appReason.ts`, and is
-exported from there; `probe.ts` and `ytdlp/parse.ts` re-export the names below with the same values. The fixed texts,
-and where each is used:
+fold or normalisation, so the page receives only one of Fetchly's own texts: a tool line passes only when it is word for
+word one of them, and then it is that text; any other yt-dlp error line, a host, a video id, a path or a query gives
+`UNREADABLE`. The result entry holds the message, the route returns it as `200 { state: 'done', ... }`, and the
+server writes that JSON. Every fixed text is a value of one `as const` table, `TEXTS` in `src/main/appReason.ts`, under
+its own key (`PRIVATE` is a key, `private` its value), and is exported from there under that key's name; `probe.ts` and
+`ytdlp/parse.ts` re-export the names below with the same values. The fixed texts, and where each is used:
 
 | Text | Source |
 |---|---|
@@ -88,14 +89,17 @@ units, no control or bidi character, no `://`, none of `/ \ ? # & = %`) stay in 
 The app's own add dialog is not filtered: `linkProblem` (`describe`, `src/main/ipc.ts`) still carries the raw
 `ProbeError.reason`, tool text included, to the renderer.
 
-How a new reason stays visible (amendment 5). `isAppReason` accepts the texts of `TEXTS` (a set built once from that
+How a new reason stays visible (amendment 5). `isAppReason` accepts the values of `TEXTS` (a set built once from that
 literal when `appReason.ts` loads; nothing adds to it) and the `server answered N` pattern. The exported texts are typed
 `AppReason`, a branded `string`. `ProbeError`'s constructor (`probe.ts`) takes only an `AppReason` or a `ToolReason`,
 and its `reason` is a `readonly` `string`. `toolReason(text)` marks a text that may be a tool's own line; it is an
 identity at run time, and its one use under `src/` is `classifyError`'s site in `probeUrl`. So `npm run typecheck`
 rejects a `ProbeError` (or, inside the probe's `run`, a `killOnce`) built from a literal, a template or any plain
-`string`, and a `RULES` row whose reason is not an export of `appReason.ts`; `tests/types/appReason.types.ts` pins the
-forms that can be written from outside. The guard spec `tests/guards/appReasonBrand.test.ts` checks what `tsc` cannot,
+`string`. The reason column of `RULES` (`src/main/ytdlp/parse.ts`) is typed `AppReason`, so a plain string or a tool
+text there does not compile either. `tsc` does not reject every wrong reason there: a `serverAnswered(...)` result is
+also an `AppReason` and compiles, and for a number outside 100 to 999 it is not an accepted text. The run-time checks in
+`tests/appReason.test.ts` (every `RULE_REASONS` entry satisfies `isAppReason`) catch that (`TODO.md`, A3 non-blocking
+follow-ups). `tests/types/appReason.types.ts` pins the forms that can be written from outside. The guard spec `tests/guards/appReasonBrand.test.ts` checks what `tsc` cannot,
 in every `.ts` and `.tsx` file under `src/`: `toolReason` is imported and called once, only in `probe.ts`; no `as` or
 angle-bracket assertion and no type predicate names `AppReason` or `ToolReason` outside `appReason.ts`; no class
 extends `ProbeError`; the accepted set is built only from `TEXTS`. So an honest mistake fails a gate instead of

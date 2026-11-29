@@ -14,15 +14,18 @@
 // Rules (AM5-6):
 //   1. toolReason. A reference is any Identifier whose text is `toolReason` (an import or export specifier, `import type` included, a call, a
 //      property name, an alias). Outside src/main/appReason.ts it is referenced only in src/main/probe.ts, as exactly one import specifier (not
-//      renamed) and exactly one call expression (the identifier is the callee). Any other reference fails, at its line. Zero calls fails at
-//      src/main/probe.ts:1; so does a count of import specifiers other than one, when there is no specifier to point at.
+//      renamed) and exactly one call expression (the identifier is the callee, through any parentheses: `(toolReason)(reason)` is that one
+//      call). Any other reference fails, at its line. Zero calls fails at src/main/probe.ts:1; so does a count of import specifiers other than
+//      one, when there is no specifier to point at.
 //   2. No brand assertion. Outside src/main/appReason.ts: no `as` expression or angle-bracket assertion whose type node contains the identifier
 //      AppReason or ToolReason at any depth, and no type predicate (`x is ...`, `asserts x is ...`) whose type contains one of them.
 //      `satisfies`, an annotation and a type argument are not assertions and pass.
 //   3. No subclass. No class (declaration or expression) under src/ has ProbeError (at any depth of the expression) in its `extends` clause.
 //   4. The accepted set is built once. In src/main/appReason.ts: no import declaration; TEXTS is one `as const` object literal whose property
-//      values are all string literals (no spread, no computed key); exactly one `new Set(...)`, and it is `new Set(Object.values(TEXTS))`; no
-//      call whose callee is a property access named `add`, `delete` or `clear`.
+//      values are all string literals (no spread, no computed key), with any `satisfies` around it unwrapped first (`} as const satisfies
+//      Record<string, string>` passes); exactly one `new Set(...)`, it is `new Set(Object.values(TEXTS))`, and it is itself the initialiser of
+//      a module-level `const` declaration (not in a function, a class or a block; not `let` or `var`), so it is built once when the module
+//      loads; no call whose callee is a property access named `add`, `delete` or `clear`.
 //   5. Not vacuous. The scan fails when it has no file, or no src/main/appReason.ts, or no src/main/probe.ts; anchored to src/main/appReason.ts:1
 //      (to src/main/probe.ts:1 when only probe.ts is missing).
 //
@@ -36,8 +39,12 @@
 // killed run that resolves), the count of killReason writes (the binding is typed AppReason | null), the ban on aliases of ProbeError (an alias
 // keeps the branded constructor), and AM4-1's last bullet about Object.assign and the like (an accepted limit above).
 //
-// TEST CONTRACT: `checkBrand(files: ReadonlyMap<string, string>): string[]`, defined in this spec. Keys that do not end in `.ts` or `.tsx`, or that
-// end in `.d.ts`, are ignored. An empty list means the tree passes.
+// TEST CONTRACT: `checkBrand(files: ReadonlyMap<string, string>): string[]`, defined in this spec. It reads what the real scan reads: keys that do
+// not start with `src/`, that do not end in `.ts` or `.tsx`, or that end in `.d.ts`, are ignored. An empty list means the tree passes.
+//
+// Review fixes (Codex review of amendment 5, findings 3 to 5): rule 4 requires the one Set to be a module-level `const` initialiser (a Set moved
+// into isAppReason, or a module-level `let`, failed nothing before); rule 1 finds the callee through parentheses and rule 4 unwraps `satisfies`
+// (both were rejected before, though the plan allows them); checkBrand ignores paths outside src/ (a spec that calls toolReason failed before).
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import ts from 'typescript';
@@ -47,7 +54,8 @@ const APP_REASON = 'src/main/appReason.ts';
 const PROBE = 'src/main/probe.ts';
 const BRANDS = new Set(['AppReason', 'ToolReason']);
 
-const isScanned = (path: string): boolean => (path.endsWith('.ts') || path.endsWith('.tsx')) && !path.endsWith('.d.ts');
+/** A `.ts` or `.tsx` file under src/ (not `.d.ts`): the same scope as the real scan. A path outside src/ (a spec, a script) is never read. */
+const isScanned = (path: string): boolean => path.startsWith('src/') && (path.endsWith('.ts') || path.endsWith('.tsx')) && !path.endsWith('.d.ts');
 
 interface Parsed {
   path: string;
@@ -85,8 +93,11 @@ function ruleToolReason(files: readonly Parsed[], fail: Fail): void {
     const calls: ts.Identifier[] = [];
     for (const id of refs) {
       const p = id.parent;
+      // The callee of a call, through any parentheses: `(toolReason)(reason)` is the same one call.
+      let callee: ts.Node = id;
+      while (ts.isParenthesizedExpression(callee.parent)) callee = callee.parent;
       if (ts.isImportSpecifier(p) && p.name === id && p.propertyName === undefined) imports.push(id);
-      else if (ts.isCallExpression(p) && p.expression === id) calls.push(id);
+      else if (ts.isCallExpression(callee.parent) && callee.parent.expression === callee) calls.push(id);
       else fail(path, lineOf(sf, id), 1, `toolReason is referenced other than by its one import specifier and its one call (${ts.SyntaxKind[p.kind]})`);
     }
     if (imports.length === 0) fail(path, 1, 1, 'toolReason is not imported by one import specifier under its own name');
@@ -144,6 +155,19 @@ function isTextsSet(e: ts.NewExpression): boolean {
   );
 }
 
+/**
+ * Whether `e` is itself the initialiser of a `const` declaration in a variable statement at the top level of `sf`: not inside a function, a
+ * class or a block, and not `let`, `var` or `using`. A set built in a function body would be built again on every call.
+ */
+function isModuleConstInitialiser(e: ts.NewExpression, sf: ts.SourceFile): boolean {
+  const decl = e.parent;
+  if (!ts.isVariableDeclaration(decl) || decl.initializer !== e) return false;
+  const list = decl.parent;
+  if (!ts.isVariableDeclarationList(list) || (list.flags & ts.NodeFlags.BlockScoped) !== ts.NodeFlags.Const) return false;
+  const statement = list.parent;
+  return ts.isVariableStatement(statement) && statement.parent === sf;
+}
+
 /** Rule 4: in appReason.ts, the accepted set is built once from the literal table. */
 function ruleBuiltOnce(files: readonly Parsed[], fail: Fail): void {
   const file = files.find((f) => f.path === APP_REASON);
@@ -157,7 +181,9 @@ function ruleBuiltOnce(files: readonly Parsed[], fail: Fail): void {
   if (texts.length === 0) fail(path, 1, 4, 'there is no TEXTS table');
   if (texts.length > 1) for (const d of texts) fail(path, lineOf(sf, d), 4, `TEXTS is declared ${texts.length} times; exactly one table is allowed`);
   for (const d of texts) {
-    const init = d.initializer;
+    // `} as const satisfies Record<string, string>` is the same `as const` literal: unwrap `satisfies` first.
+    let init = d.initializer;
+    while (init !== undefined && ts.isSatisfiesExpression(init)) init = init.expression;
     if (init === undefined || !ts.isAsExpression(init) || !isConstType(init.type) || !ts.isObjectLiteralExpression(init.expression)) {
       fail(path, lineOf(sf, d), 4, 'TEXTS is not one `as const` object literal');
       continue;
@@ -172,6 +198,7 @@ function ruleBuiltOnce(files: readonly Parsed[], fail: Fail): void {
   if (sets.length === 0) fail(path, 1, 4, 'there is no `new Set(Object.values(TEXTS))`');
   if (sets.length > 1) for (const s of sets) fail(path, lineOf(sf, s), 4, `\`new Set\` appears ${sets.length} times; exactly one is allowed`);
   for (const s of sets) if (!isTextsSet(s)) fail(path, lineOf(sf, s), 4, `the set is not \`new Set(Object.values(TEXTS))\`: ${s.getText(sf).slice(0, 80)}`);
+  for (const s of sets) if (!isModuleConstInitialiser(s, sf)) fail(path, lineOf(sf, s), 4, 'the set is not the initialiser of a module-level `const` declaration (built once, when the module loads)');
   for (const n of all) {
     if (ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression) && ['add', 'delete', 'clear'].includes(n.expression.name.text)) {
       fail(path, lineOf(sf, n), 4, `a call to .${n.expression.name.text}( in appReason.ts`);
@@ -395,9 +422,20 @@ describe('rule 1: toolReason only in probe.ts, one import specifier and one call
     expectRejected(tree({ [PROBE]: intoName }), PROBE, 1, 1);
   });
 
-  it('rejects a reference in probe.ts that is neither the import nor the call: a call through parentheses, `new`, a local function of that name', () => {
-    expectRejected(tree({ [PROBE]: probeWith('  throw new ProbeError(toolReason(reason));', '  throw new ProbeError((toolReason)(reason));') }), PROBE, '(toolReason)(reason)', 1);
+  it('rejects a reference in probe.ts that is neither the import nor the call: `new`, a parenthesised reference that is not called', () => {
     expectRejected(tree({ [PROBE]: `${BASE_PROBE}\nfunction toolReason2(): void { void new toolReason('x'); }` }), PROBE, "new toolReason('x')", 1);
+    const parenAlias = probeWith('  throw new ProbeError(toolReason(reason));', '  const t = (toolReason);\n  throw new ProbeError(toolReason(reason));\n  void t;');
+    expectRejected(tree({ [PROBE]: parenAlias }), PROBE, 'const t = (toolReason)', 1);
+  });
+
+  it('accepts the one call through parentheses: `(toolReason)(reason)` and `((toolReason))(reason)` are the one call (finding 4)', () => {
+    expect(checkBrand(tree({ [PROBE]: probeWith('  throw new ProbeError(toolReason(reason));', '  throw new ProbeError((toolReason)(reason));') }))).toEqual([]);
+    expect(checkBrand(tree({ [PROBE]: probeWith('  throw new ProbeError(toolReason(reason));', '  throw new ProbeError(((toolReason))(reason));') }))).toEqual([]);
+  });
+
+  it('rejects a second call through parentheses, at its line', () => {
+    const probe = probeWith('  throw new ProbeError(toolReason(reason));', "  if (reason === '') throw new ProbeError((toolReason)('second'));\n  throw new ProbeError(toolReason(reason));");
+    expectRejected(tree({ [PROBE]: probe }), PROBE, "(toolReason)('second')", 1);
   });
 
   it('accepts toolReason inside appReason.ts itself, and in a comment, a string, a template and JSDoc anywhere', () => {
@@ -409,6 +447,14 @@ describe('rule 1: toolReason only in probe.ts, one import specifier and one call
       'export const t = `toolReason(w) and x as ToolReason`;',
     );
     expect(checkBrand(tree({ [OTHER]: other, [PROBE]: `// toolReason(again) in probe.ts\n${BASE_PROBE}` }))).toEqual([]);
+  });
+
+  it('accepts toolReason in a file outside src/ (a spec): the check reads only what the real scan reads (finding 5)', () => {
+    const spec = lines("import { toolReason } from '../src/main/appReason';", "export const t = toolReason('x');", "export const u = toolReason('y') as unknown as string;");
+    expect(checkBrand(tree({ 'tests/example.test.ts': spec }))).toEqual([]);
+    expect(checkBrand(tree({ 'scripts/tool.ts': "import { toolReason } from '../src/main/appReason';\nexport const a = toolReason('x') as AppReason;" }))).toEqual([]);
+    // The same text under src/ is read and fails.
+    expectRejected(tree({ 'src/main/example.ts': spec }), 'src/main/example.ts', "toolReason('x')", 1);
   });
 });
 
@@ -516,6 +562,33 @@ describe('rule 4: the accepted set is built once, in appReason.ts', () => {
     expectRejected(tree({ [APP_REASON]: appWith('new Set(Object.values(TEXTS))', 'new Set<string>()') }), APP_REASON, 'new Set<string>()', 4);
   });
 
+  it('rejects the one `new Set(Object.values(TEXTS))` moved into isAppReason (built again on every call), at its line (finding 3)', () => {
+    let app = appWith('const ACCEPTED: ReadonlySet<string> = new Set(Object.values(TEXTS));\n', '');
+    app = app.replace(
+      "export function isAppReason(s: unknown): s is AppReason { return typeof s === 'string' && (ACCEPTED.has(s) || SERVER_ANSWERED.test(s)); }",
+      "export function isAppReason(s: unknown): s is AppReason { const ACCEPTED: ReadonlySet<string> = new Set(Object.values(TEXTS)); return typeof s === 'string' && (ACCEPTED.has(s) || SERVER_ANSWERED.test(s)); }",
+    );
+    expect(app.split('new Set(').length - 1, 'the check of this spec: one Set, inside isAppReason').toBe(1);
+    const failures = expectRejected(tree({ [APP_REASON]: app }), APP_REASON, 'export function isAppReason', 4);
+    expect(failures.some((f) => f.includes('module-level `const`'))).toBe(true);
+  });
+
+  it.each([
+    ['a module-level `let`', 'let ACCEPTED: ReadonlySet<string> = new Set(Object.values(TEXTS));'],
+    ['a module-level `var`', 'var ACCEPTED: ReadonlySet<string> = new Set(Object.values(TEXTS));'],
+    ['a `const` in a block', '{ const ACCEPTED: ReadonlySet<string> = new Set(Object.values(TEXTS)); void ACCEPTED; }'],
+    ['a `const` in an arrow function', 'const build = (): ReadonlySet<string> => { const ACCEPTED: ReadonlySet<string> = new Set(Object.values(TEXTS)); return ACCEPTED; };'],
+    ['a static field of a class', 'class Holder { static readonly ACCEPTED: ReadonlySet<string> = new Set(Object.values(TEXTS)); }'],
+    ['the initialiser wrapped in an assertion', 'const ACCEPTED = new Set(Object.values(TEXTS)) as ReadonlySet<string>;'],
+  ])('rejects the one Set as %s, at its line (finding 3)', (_name, line) => {
+    const app = appWith('const ACCEPTED: ReadonlySet<string> = new Set(Object.values(TEXTS));', line);
+    expectRejected(tree({ [APP_REASON]: app }), APP_REASON, line, 4);
+  });
+
+  it('accepts the one Set with a type argument, still the initialiser of a module-level `const`', () => {
+    expect(checkBrand(tree({ [APP_REASON]: appWith('new Set(Object.values(TEXTS))', 'new Set<string>(Object.values(TEXTS))') }))).toEqual([]);
+  });
+
   it('rejects no `new Set` at all, at line 1', () => {
     expectRejected(tree({ [APP_REASON]: appWith('new Set(Object.values(TEXTS))', "new Map([['a', 'b']]) as unknown as ReadonlySet<string>") }), APP_REASON, 1, 4);
   });
@@ -539,6 +612,17 @@ describe('rule 4: the accepted set is built once, in appReason.ts', () => {
     expectRejected(tree({ [APP_REASON]: twice }), APP_REASON, 'function later', 4);
     const renamed = BASE_APP.split('TEXTS').join('TABLE');
     expectRejected(tree({ [APP_REASON]: renamed }), APP_REASON, 1, 4);
+  });
+
+  it('accepts `} as const satisfies Record<string, string>`: the same `as const` object literal (finding 4)', () => {
+    expect(checkBrand(tree({ [APP_REASON]: appWith('} as const;', '} as const satisfies Record<string, string>;') }))).toEqual([]);
+  });
+
+  it('rejects a non-literal TEXTS value under `as const satisfies`, at its line, and `satisfies` with no `as const`', () => {
+    const entry = '  EXTRA: String(1),';
+    const app = appWith('} as const;', '} as const satisfies Record<string, string>;').replace("  PROTECTED: 'protected',", `  PROTECTED: 'protected',\n${entry}`);
+    expectRejected(tree({ [APP_REASON]: app }), APP_REASON, entry, 4);
+    expectRejected(tree({ [APP_REASON]: appWith('} as const;', '} satisfies Record<string, string>;') }), APP_REASON, 'const TEXTS', 4);
   });
 
   it.each([

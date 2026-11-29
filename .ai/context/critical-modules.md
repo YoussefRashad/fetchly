@@ -103,7 +103,8 @@ own rule file (`extension/AGENTS.md`) does not exist yet (`TODO.md`).
     the click token (`contentModel.ts`). There is no `console.` call in `extension/src`.
   - A page can read what a toast shows (a closed root is not a secrecy boundary): only fixed toast texts and the app's
     `probe_failed` message are shown. That message is one of Fetchly's own fixed reason texts (`isAppReason`,
-    `src/main/appReason.ts`) or `could not read the video information`, so no tool text reaches the page; the one value chosen outside Fetchly is the
+    `src/main/appReason.ts`) or `could not read the video information`, so the page receives only Fetchly's texts (a tool
+    line passes only when it is word for word one of them, and then it is that text); the one value chosen outside Fetchly is the
     status number in `server answered N` (amendment 3, AM3-5). The texts are one `as const` table in `appReason.ts`,
     typed with the branded `AppReason`; `ProbeError` accepts only an `AppReason` or a `ToolReason`, and
     `tests/guards/appReasonBrand.test.ts` (with `tests/types/appReason.types.ts`) keeps a new reason source visible in
