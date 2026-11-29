@@ -96,7 +96,7 @@ own rule file (`extension/AGENTS.md`) does not exist yet (`TODO.md`).
   worker, including null if withheld. Only a missed observation falls back to `reduceReferer(tabUrl)`.
 - The worker observes HTTP(S) headers even while unpaired. It keeps per-tab stream addresses, which can include
   signed queries, in a second extension-origin IndexedDB, `fetchly-candidates` v1 (`tabs`, keyed by tab ID).
-  Limits are 40 entries per tab and 50 tabs. An address-change event can store the tab's origin, path and query.
+  Limits are 40 entries per tab and 50 tabs. An address-change event can store the tab's origin, path and query, only while the record holds a stream entry.
   Worker suspension preserves the database. Tab close removes the record. Browser startup and install events
   clear the store. Clicks exclude entries aged 30 minutes or stamped more than 5 minutes in the future.
   Sweeps run at worker start and on the next observed event when 5 minutes have elapsed or the clock goes back.
@@ -106,8 +106,10 @@ own rule file (`extension/AGENTS.md`) does not exist yet (`TODO.md`).
   transactions in that order. Each tab update reads, validates, changes and writes in one `readwrite` transaction,
   including any eviction. Requests are issued synchronously or in that transaction's request callbacks, with
   no intervening await, timer or browser API. A click uses one `readonly` get. Invalid records read as empty
-  and a subsequent write or sweep deletes them. One 3 s deadline covers open and completion. If a timed-out
-  write cannot abort, the worker clears its recent-request cache because the commit is uncertain.
+  and a subsequent write to that tab or a sweep deletes them; a record under a key that is not a tab ID is
+  deleted by a sweep or as the victim at the 50-tab cap. One 3 s deadline covers open and completion. If a timed-out
+  write cannot abort, the worker clears its recent-request cache because the commit is uncertain. After a
+  forced close the store opens the database again at the next operation.
 - Poll protocol (frame 0, then worker, then app): the content loop sends `fetchly:poll { requestId }` at the `track`,
   then 2 s after each reply; it stops at 120 000 ms with `stillWorking` (also when the wall clock jumps forward), and
   tolerates three failed polls in a row (the fourth stops it). The worker makes one `client.call` per accepted poll and

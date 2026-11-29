@@ -2,7 +2,7 @@
  * IndexedDB for the A2 pairing store and the A4b candidate store. The supported operations are:
  *
  *   factory      open(name, version): a request with onupgradeneeded, onsuccess, onerror, onblocked, result, error
- *   database     objectStoreNames.contains, createObjectStore, transaction(name, mode, options), close, onversionchange
+ *   database     objectStoreNames.contains, createObjectStore, transaction(name, mode, options), close, onversionchange, onclose
  *   transaction  objectStore, oncomplete, onabort, onerror, abort
  *   object store get, put(value, key), delete, clear, count, getAllKeys, getAll, openCursor
  *
@@ -348,6 +348,12 @@ class FakeTx {
     else this.doAbort(this.owner.sw.abortName, 'fake');
   }
 
+  abortForClose(): void {
+    this.committing = false;
+    this.owner.committing = this.owner.committing.filter((tx) => tx !== this);
+    this.doAbort('AbortError', 'fake');
+  }
+
   private doAbort(name: string, by: 'client' | 'fake'): void {
     if (this.finished) return;
     this.finished = true;
@@ -362,6 +368,7 @@ class FakeTx {
 }
 
 class FakeDb {
+  onclose: Handler = null;
   onversionchange: Handler = null;
   closed = false;
   inUpgrade = false;
@@ -530,6 +537,13 @@ export class FakeIdb {
     this.sw.openHang = false;
     for (const deliver of pending) deliver();
     this.sw.openHang = hang;
+  }
+
+  /** A forced close aborts pending transactions before the database's close event. */
+  forceClose(db: FakeDb): void {
+    db.close();
+    for (const tx of [...this.transactions]) if (tx.db === db) tx.abortForClose();
+    queueMicrotask(() => fire(db.onclose, 'close', { target: db }));
   }
 
   /** Fires onversionchange on every open connection, as another tab upgrading the database would. */

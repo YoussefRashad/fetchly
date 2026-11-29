@@ -1813,3 +1813,15 @@ describe('toolFailure', () => {
     expect(toolFailure(v)).toBeNull();
   });
 });
+
+it.each([200, 206])('review-1 #7: a %i file response keeps only safe integer sizes', async (status) => {
+  for (const [total, expected] of [
+    ['9007199254740991', Number.MAX_SAFE_INTEGER],
+    ['9007199254740992', null],
+    ['9'.repeat(309), null],
+  ] as const) {
+    const headers: Record<string, string> = status === 206 ? { 'content-range': 'bytes 0-0/' + total } : { 'content-length': total };
+    const result = await probe('probe-unsupported', stubFetch(status, headers));
+    expect.soft(result, total).toMatchObject({ kind: 'file', size: expected, resumable: status === 206 });
+  }
+});

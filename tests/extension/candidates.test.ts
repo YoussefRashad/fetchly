@@ -7,6 +7,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { registerCandidates } from '../../extension/src/lib/candidates';
 import { createCandidateStore } from '../../extension/src/lib/candidateStore';
+import * as candidateModel from '../../extension/src/lib/candidateModel';
 import type { CandidateRecord } from '../../extension/src/lib/candidateModel';
 import { candidateEvents, createFakeChrome, tabSender, type RequestDetails } from '../fakes/fake-chrome';
 import { FakeIdb } from './fakeIdb';
@@ -513,4 +514,42 @@ it('takes the event fields and reduced Referer at dispatch, before open and requ
       referer: 'https://page.example/watch',
     },
   ]);
+});
+
+it('review-1 #1: a pending refresh cannot hide the last observation of the same URL', async () => {
+  const w = world();
+  await observe(w, { requestId: 'a1' });
+  expect(w.record()?.entries).toMatchObject([{ documentId: 'top' }]);
+  w.idb.sw.holdAt = 'write';
+  await observe(w, { requestId: 'b', frameId: 2, documentId: 'child' });
+  expect(w.idb.held.length).toBeGreaterThan(0);
+  await observe(w, { requestId: 'a2' });
+  w.idb.sw.holdAt = 'none';
+  w.idb.releaseHeld();
+  await flush();
+  expect.soft(w.apply).toHaveBeenCalledTimes(3);
+  expect(w.record()?.entries).toMatchObject([{ documentId: 'top', frameId: 0 }]);
+});
+
+it('review-1 #17: a committed recent hit skips classification and response headers', async () => {
+  const w = world();
+  const response = event({ responseHeaders: [{ name: 'Content-Type', value: 'application/vnd.apple.mpegurl' }] });
+  const readHeaders = vi.fn(() => response.responseHeaders);
+  const repeat = Object.defineProperty(event(), 'responseHeaders', { get: readHeaders });
+  await observe(w);
+  w.apply.mockClear();
+  const classify = vi.spyOn(candidateModel, 'classify');
+  try {
+    w.events.webRequest.onHeadersReceived.dispatch(repeat);
+    expect.soft(classify).not.toHaveBeenCalled();
+    expect.soft(readHeaders).not.toHaveBeenCalled();
+    expect(w.apply).not.toHaveBeenCalled();
+    Object.assign(repeat, { documentId: 'new' });
+    w.events.webRequest.onHeadersReceived.dispatch(repeat);
+    expect(readHeaders).toHaveBeenCalled();
+    expect(w.apply).toHaveBeenCalledTimes(1);
+    await flush();
+  } finally {
+    classify.mockRestore();
+  }
 });

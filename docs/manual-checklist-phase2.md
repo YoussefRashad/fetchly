@@ -145,7 +145,7 @@ For M2's no-video case, use a visible video element with no downloadable source 
 | M3 | A single-page site: play video 1, move to video 2, click before and after it starts. | Before: `no_video`, or video 1 if its player is still loading (R1; note which). After: video 2; note if video 1 is offered instead. |
 | M4 | A DRM site. | `protected` toast. |
 | M5 | A site that prerenders its next page (speculation rules): open it, click before and after its player starts. | Before: `no_video`. After: that page's video. Never the previous page's top-frame video; note any other result (R2). |
-| M6 | Back and forward on a page with a top-frame player, and on one with an iframe player (Chrome and Edge). | Top-frame player: `no_video` until the player loads again in Chrome, the video in Edge once it plays. iframe player: note whether the video is offered or `no_video` until a reload (R5). Never the page that was left. |
+| M6 | Back and forward on a page with a top-frame player, and on one with an iframe player (Chrome and Edge). | Top-frame player: `no_video` until the player loads again in Chrome, the video in Edge once it plays. iframe player: note whether the video is offered or `no_video` until a reload (R5). Never a video from the departed top-frame document. Record any video offered from a departed subframe as R2. |
 | M7 | A player that fetches from a dedicated Worker; one that fetches through its service worker. | Worker: the video is offered (if not, note it: 9.2). Service worker: `no_video`. |
 | M8 | A video in an iframe: click in the frame and in the top page. | The frame's video both times. |
 | M9 | An iframe player, switch episode, click. | The new episode. |

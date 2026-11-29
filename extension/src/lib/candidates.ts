@@ -8,10 +8,11 @@
  * 500 keys) and the time of the last sweep (Y29). The lists themselves are in candidateStore.
  *
  * Y6: the sweep-due check is the first statement of every listener but the two runtime ones. After it, a request Y1 or
- * Y5 excludes, and a repeat with a valid recent-set hit, cause no store access and no map entry.
+ * Y5 excludes, and a repeat with a valid recent-set hit while no store write for its tab is pending, cause no store
+ * access and no map entry. The hit is looked up before the response headers are read.
  */
 import { reduceReferer } from '../../../src/shared/protocol';
-import { classify, isActiveLifecycle, isConsideredRequest, isExcludedPath, isFresh, type ResponseDetails } from './candidateModel';
+import { classify, isActiveLifecycle, isConsideredRequest, isDocumentId, isExcludedPath, isFresh, type ResponseDetails } from './candidateModel';
 import type { CandidateStore, StoreEffect } from './candidateStore';
 
 /** What the listeners read of a webRequest event. */
@@ -82,8 +83,16 @@ export function registerCandidates(deps: CandidateDeps): void {
   const recent = new Map<string, number>();
   /** Y29: when the last sweep started; null until the first. */
   let lastSweep: number | null = null;
+  /**
+   * Store writes handed over and not yet completed: per tab (apply, remove) and for every tab (sweep, clear). While one
+   * is pending for a tab, a recent-set hit for that tab is not used: the observation goes to the store, so it is applied
+   * after the pending write, in listener order (review-1 #1).
+   */
+  const pendingTabs = new Map<number, number>();
+  let pendingAll = 0;
 
   const keyOf = (tabId: number, documentId: string, url: string): string => JSON.stringify([tabId, documentId, url]);
+  const writePending = (tabId: number): boolean => pendingAll > 0 || pendingTabs.has(tabId);
 
   /** Y10: what a completed transaction tells the recent set. */
   function settled(key: string | null): (effect: StoreEffect) => void {
@@ -99,14 +108,36 @@ export function registerCandidates(deps: CandidateDeps): void {
       }
     };
   }
-  const ignore = (): void => undefined;
+
+  /** Hands one store write over: it counts as pending for `tabId` (null: every tab) until it completes, then settles. */
+  function write(tabId: number | null, op: Promise<StoreEffect>, key: string | null): void {
+    if (tabId === null) pendingAll += 1;
+    else pendingTabs.set(tabId, (pendingTabs.get(tabId) ?? 0) + 1);
+    const done = (): void => {
+      if (tabId === null) {
+        pendingAll -= 1;
+        return;
+      }
+      const left = (pendingTabs.get(tabId) ?? 1) - 1;
+      if (left > 0) pendingTabs.set(tabId, left);
+      else pendingTabs.delete(tabId);
+    };
+    const onEffect = settled(key);
+    void op.then(
+      (effect) => {
+        done();
+        onEffect(effect);
+      },
+      done,
+    );
+  }
 
   /** Y29: the first statement of every listener; when due, one sweep starts and the recent set is emptied. */
   function sweepIfDue(now: number): void {
     if (lastSweep !== null && now - lastSweep < SWEEP_MS && now >= lastSweep) return;
     lastSweep = now;
     recent.clear();
-    void store.sweep(now).then(settled(null), ignore);
+    write(null, store.sweep(now), null);
   }
 
   /** Y15 (a), (b): a navigation request at onSendHeaders, any method. */
@@ -114,7 +145,7 @@ export function registerCandidates(deps: CandidateDeps): void {
     if (!isTabId(d.tabId) || !isFrameId(d.frameId) || !isActiveLifecycle(d.documentLifecycle)) return;
     recent.clear();
     const event = d.documentLifecycle === undefined ? { type, frameId: d.frameId } : { type, frameId: d.frameId, documentLifecycle: d.documentLifecycle };
-    void store.apply(d.tabId, event, now).then(settled(null), ignore);
+    write(d.tabId, store.apply(d.tabId, event, now), null);
   }
 
   function onSendHeaders(d: RequestEventDetails): undefined {
@@ -139,16 +170,21 @@ export function registerCandidates(deps: CandidateDeps): void {
     const now = deps.now();
     sweepIfDue(now);
     if (!isObject(d)) return;
+    // Y6, Y10: the recent set is looked up by (tab, document, URL) before the response headers are read or the response
+    // is classified (review-1 #17). The key is the one a stored observation of this event gets: classify keeps the URL
+    // and the document id as given.
+    const { tabId, documentId, url } = d;
+    if (!isTabId(tabId) || !isDocumentId(documentId) || typeof url !== 'string') return;
+    const key = keyOf(tabId, documentId, url);
+    const hit = recent.get(key);
+    if (hit !== undefined) {
+      if (isFresh(hit, now) && !writePending(tabId)) return;
+      if (!isFresh(hit, now)) recent.delete(key);
+    }
     const seen = typeof d.requestId === 'string' ? (referers.get(d.requestId) ?? null) : null;
     const entry = classify(d, seen);
     if (entry === null) return;
-    const key = keyOf(d.tabId, entry.documentId, entry.url);
-    const hit = recent.get(key);
-    if (hit !== undefined) {
-      if (isFresh(hit, now)) return;
-      recent.delete(key);
-    }
-    void store.apply(d.tabId, { type: 'add', entry }, now).then(settled(key), ignore);
+    write(tabId, store.apply(tabId, { type: 'add', entry }, now), keyOf(tabId, entry.documentId, entry.url));
   }
 
   /** Y7: the request is over; its Referer is forgotten. */
@@ -168,19 +204,19 @@ export function registerCandidates(deps: CandidateDeps): void {
     sweepIfDue(now);
     if (!isTabId(tabId) || !isObject(changeInfo) || typeof changeInfo.url !== 'string') return;
     recent.clear();
-    void store.apply(tabId, { type: 'address', url: changeInfo.url }, now).then(settled(null), ignore);
+    write(tabId, store.apply(tabId, { type: 'address', url: changeInfo.url }, now), null);
   });
   // Y14: the tab closed.
   tabs.onRemoved.addListener((tabId) => {
     sweepIfDue(deps.now());
     if (!isTabId(tabId)) return;
     recent.clear();
-    void store.remove(tabId).then(settled(null), ignore);
+    write(tabId, store.remove(tabId), null);
   });
   // Y14: a browser start or an install, update or enable clears every list.
   const clearAll = (): void => {
     recent.clear();
-    void store.clear().then(settled(null), ignore);
+    write(null, store.clear(), null);
   };
   runtime.onStartup.addListener(clearAll);
   runtime.onInstalled.addListener(clearAll);

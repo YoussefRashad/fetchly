@@ -40,6 +40,8 @@
 // AMENDMENT 5 (docs/plans/2026-11-29-phase2-a3-amendment-5.md, section 3): `new ProbeError(x)` takes an AppReason or a ToolReason. An app text here
 // is an exported constant or appText (tests/helpers.ts); a tool or attacker text goes through toolReason. No expectation changed.
 //   unchanged:  every other case; `private` and `protected` are app reasons, so the cases that use them read what they read before.
+import { change, select } from '../../extension/src/lib/candidateModel';
+import { buildHandoff } from '../../extension/src/lib/handoffInput';
 import { controlledResolver, type ResolutionCall as Call } from '../handoffResolver';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { toolReason, type AppReason } from '../../src/main/appReason';
@@ -1045,6 +1047,29 @@ describe('Y27 button candidates on the wire', () => {
     expectError(await sendCandidates([entry], over), 400, 'bad_request');
     expect(e.calls).toHaveLength(previous);
   });
+  it('review-1 #19: a real selected stream reaches the slot over HTTP with five fields and a reduced Referer', async () => {
+    const tabUrl = HOST + '/watch?q=private#section';
+    const observed = {
+      url: HOST + '/video.mpd?version=2', kind: 'dash' as const, contentType: 'application/dash+xml', size: 1024,
+      refererSeen: false, referer: null, frameId: 0, documentId: 'top',
+    };
+    const stored = change(null, { type: 'add', entry: observed }, 10);
+    const list = select(stored, { frameId: 0, documentId: 'top', tabUrl }, 11);
+    const built = buildHandoff({ source: 'button', tabUrl, tabTitle: 'Video' }, GOOD.userAgent, list);
+    if (!built.ok) throw new Error('expected a button hand-off');
+    const before = e.calls.length;
+    try {
+      const reply = await post(e, HANDOFF, built.handoff);
+      expect(reply.status).toBe(200);
+      expect(e.calls).toHaveLength(before + 1);
+      expect(e.calls[before]?.h.candidates).toStrictEqual([{
+        url: observed.url, kind: 'dash', referer: HOST + '/watch', contentType: 'application/dash+xml', size: 1024,
+      }]);
+    } finally {
+      e.slot.quit();
+    }
+  });
+
   const largest: Candidate = { url: urlOfUnits(8192), kind: 'dash', referer: urlOfUnits(2048), contentType: 'a'.repeat(255), size: Number.MAX_SAFE_INTEGER };
   const inputs: [string, Candidate[]][] = [
     ['empty', []], ['one', [entry]], ['twenty, including duplicates', Array<Candidate>(20).fill(entry)],

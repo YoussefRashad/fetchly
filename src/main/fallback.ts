@@ -256,13 +256,14 @@ export function createResolver(deps: ResolverDeps): (h: Handoff, signal: AbortSi
           const index = ended.length;
           const c = considered[index];
           if (c === undefined) return conclude();
-          const avail = BUDGET_MS - (deps.now() - t0);
+          // One clock read gives both the start check and the candidate's absolute deadline, capped at the budget's end.
+          const startedAt = deps.now();
+          const avail = BUDGET_MS - (startedAt - t0);
           if (expired || avail < MIN_START_MS) {
             while (ended.length < considered.length) ended.push('not_reached');
             return conclude();
           }
-          const limit = Math.min(CANDIDATE_MS, avail);
-          const startedAt = deps.now();
+          const deadlineAt = Math.min(startedAt + CANDIDATE_MS, t0 + BUDGET_MS);
           const step = new AbortController();
           running = step;
           let over = false;
@@ -285,7 +286,8 @@ export function createResolver(deps: ResolverDeps): (h: Handoff, signal: AbortSi
           };
           onDeadline = timedOut;
           if (avail > CANDIDATE_MS) own = { handle: deps.setTimer(timedOut, CANDIDATE_MS) };
-          const late = (): boolean => expired || deps.now() - startedAt >= limit;
+          // Both completion paths compare against the absolute deadline, whatever the timers have delivered.
+          const late = (): boolean => expired || deps.now() >= deadlineAt;
           call(deps, c.url, { referer: c.referer, userAgent: h.userAgent }, step.signal, acceptFinalUrl).then(
             (probe) => {
               if (over || done) return;
@@ -295,8 +297,10 @@ export function createResolver(deps: ResolverDeps): (h: Handoff, signal: AbortSi
                 return next();
               }
               close(null);
-              // Y24, Y26: the candidate's href and Referer; a media result takes the page title.
-              const result = probe.kind === 'media' && h.pageTitle !== null ? { ...probe, title: h.pageTitle } : probe;
+              // Y24, Y26: the candidate's href and Referer; a media result takes the page title. Its thumbnail is dropped:
+              // the renderer would load it before Add, from a host the candidate's media chose (review-1 #2).
+              const result =
+                probe.kind === 'media' ? { ...probe, title: h.pageTitle !== null ? h.pageTitle : probe.title, thumbnail: null } : probe;
               finish(() => resolve({ url: c.url, referer: c.referer, probe: result }));
             },
             (e: unknown) => {

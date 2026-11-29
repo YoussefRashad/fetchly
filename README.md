@@ -247,9 +247,10 @@ folder. Open the Fetchly icon's popup, type the pairing string from
   directly at this PC or the local network are skipped, but a server can still
   redirect the download tools there. The extension cannot see streams fetched
   through the page's own service worker. If the site changes videos without
-  loading a new page, the previous video can be offered under the new title.
-  Check the tab's address and the title in the dialog before pressing Add.
-  The dialog does not display the stream address.
+  loading a new page, the previous video can be offered under the new page's title.
+  The add dialog shows the video title or file name. The resolved stream address
+  is hidden, so even if the tab address and dialog title look right, you cannot
+  tell the two videos apart before pressing Add.
 - **The menu item.** Right-click a link, a video or an audio element on an
   http(s) page and choose "Download with Fetchly". The link's address is used;
   a video or audio with no link uses its source. A `blob:` or `data:` source
@@ -283,9 +284,13 @@ folder. Open the Fetchly icon's popup, type the pairing string from
   ASCII, no `"`); otherwise the link is sent without one. Both are stored in
   `jobs.json` and sent as headers when Fetchly reads the link and when the
   download runs. The button sends no Referer for the page itself. A stream
-  uses its own reduced Referer. If the browser withheld it, Fetchly omits it.
-  If the worker missed the request headers, it uses the reduced tab address
-  when available.
+  uses its own reduced Referer. For repeat requests to the same stream address
+  on the same page, the first request headers the extension sees decide whether
+  Fetchly sends that Referer or omits it because the browser withheld it.
+  That decision holds until the entry is refreshed (another page or frame
+  requests it, the page changes address, or it is requested again after
+  30 minutes) or a rotating stream address replaces it. If the extension
+  missed the request headers, it uses the reduced tab address when available.
 - **After the extension reloads.** A page that was already open when you
   reloaded or updated the extension, or turned it off and on, keeps a dead copy
   of the script. Its button stays visible until you click it; that click
@@ -296,9 +301,13 @@ folder. Open the Fetchly icon's popup, type the pairing string from
 - **What the extension stores.** The pairing is kept in the extension's own
   IndexedDB. A separate database keeps the addresses of video streams and the
   tab's address, per tab, in the extension's own storage. Closing the tab
-  removes its record. While the browser is in use and handling requests, a
-  stream address is removed within about 35 minutes of the tab's last request
-  for it. A stream the page keeps requesting, such as a live stream, stays
+  removes its record. The extension removes a stream address within about
+  35 minutes of the tab's last request for it if the browser keeps making
+  requests the extension watches and cleanup succeeds. Media requests, XHR/fetch
+  requests, and page and frame loads count. Images and stylesheets do not.
+  Without that activity, or if cleanup fails, the address can stay until a
+  later watched request triggers a successful cleanup. A stream the page
+  keeps requesting, such as a live stream, stays
   stored for as long as it does. When the last stored stream address ages out,
   the tab's address is removed with it. If navigation removes the last stream,
   the next cleanup removes the empty record. After the browser is closed,

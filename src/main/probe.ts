@@ -431,14 +431,16 @@ async function probeFile(
     throw new ProbeError(WEB_PAGE);
   }
 
-  let size: number | null;
+  let digits: string | null;
   if (res.status === 206) {
-    const total = /\/(\d+)\s*$/u.exec(res.headers.get('content-range') ?? '')?.[1];
-    size = total === undefined ? null : Number(total);
+    digits = /\/(\d+)\s*$/u.exec(res.headers.get('content-range') ?? '')?.[1] ?? null;
   } else {
     const length = res.headers.get('content-length');
-    size = length !== null && /^\d+$/u.test(length) ? Number(length) : null;
+    digits = length !== null && /^\d+$/u.test(length) ? length : null;
   }
+  // A size the Add validator would refuse (not a safe integer) is unknown, on both paths (review-1 #7).
+  const parsed = digits === null ? null : Number(digits);
+  const size = parsed !== null && Number.isSafeInteger(parsed) ? parsed : null;
   return {
     kind: 'file',
     fileName: fileNameFrom(res.headers.get('content-disposition'), res.url || url),

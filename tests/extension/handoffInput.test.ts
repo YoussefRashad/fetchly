@@ -63,6 +63,7 @@ import { describe, expect, it } from 'vitest';
 import { LARGE_BODY_LIMIT, REFERER_MAX, TITLE_MAX, UA_MAX, URL_MAX, reduceReferer } from '../../src/shared/protocol';
 import { CONTROL } from '../../src/shared/text';
 import { a3Routes } from '../../src/main/server/handoffRoutes';
+import { change, select } from '../../extension/src/lib/candidateModel';
 import { buildHandoff, cleanTitle, type HandoffSource } from '../../extension/src/lib/handoffInput';
 import { NAV_CHROME, PAGE_URL, PAGE_URL_REDUCED, RID, units } from './fixtures';
 
@@ -583,6 +584,16 @@ describe('boundary A3b/A3c: every hand-off built here passes A3b\'s real route c
       const r = await post(handoffOf(input, ua));
       expect(r, JSON.stringify(handoffOf(input, ua)).slice(0, 80)).toEqual({ status: 200, body: { requestId: RID } });
     }
+  });
+
+  it('review-1 #19: a selected stream with a withheld Referer builds an accepted route body', async () => {
+    const stream = { url: BASE + 'movie.mp4', kind: 'file' as const, contentType: 'video/mp4', size: 42, referer: null };
+    const stored = change(null, { type: 'add', entry: { ...stream, frameId: 4, documentId: 'child', refererSeen: true } }, 10);
+    const selected = select(stored, { frameId: 4, documentId: 'child', tabUrl: PAGE_URL }, 11);
+    const result = buildHandoff(button(), UA, selected);
+    if (!result.ok) throw new Error('expected a button hand-off');
+    expect(result.handoff.candidates).toStrictEqual([stream]);
+    expect(await post(result.handoff)).toEqual({ status: 200, body: { requestId: RID } });
   });
 
   it('a title of 513 units would be refused by the app, so the extension must never send one', async () => {

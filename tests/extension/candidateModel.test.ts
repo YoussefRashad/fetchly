@@ -330,3 +330,66 @@ it('Y11 compares firstSeen to navAt strictly and only evicts departed top docume
   }
   expect(add(current, { url: base + 'no-victim' }, time + 11)).toEqual(current);
 });
+
+it('review-1 #3: an exact URL refreshed from file to DASH uses the incoming kind', () => {
+  const original = add(null, file);
+  const incoming = { ...file, kind: 'dash' as const, frameId: 2, documentId: 'child', contentType: 'application/dash+xml' };
+  const refreshed = add(original, incoming, time + 1);
+  expect(refreshed.entries).toStrictEqual([{ ...entry(incoming), epoch: 0, firstSeen: time + 1 }]);
+  expect(select(refreshed, { ...click, frameId: 2, documentId: 'child' }, time + 1)).toMatchObject([{ kind: 'dash' }]);
+});
+
+it.each(['hls', 'dash'] as const)('review-1 #3: only a live %s in the destination document and epoch blocks a file refresh', (kind) => {
+  const incoming = { ...file, documentId: 'child', frameId: 2 };
+  const original = add(null, file);
+  const withManifest = (documentId: string, age: number) => add(original, { kind, documentId, frameId: 2 }, time - age);
+  const earlierEpoch = address(withManifest('child', 1), click.tabUrl, time)!;
+  for (const allowed of [original, withManifest('other', 1), earlierEpoch, withManifest('child', 1_800_000), withManifest('child', -300_001)]) {
+    expect(add(allowed, incoming).entries[0]).toMatchObject({ documentId: 'child', epoch: allowed.epoch, firstSeen: time });
+  }
+  for (const age of [1_799_999, -300_000]) {
+    const blocked = withManifest('child', age);
+    const before = structuredClone(blocked);
+    const after = add(blocked, incoming);
+    expect(after).toStrictEqual(before);
+    expect(urls(after, { ...click, documentId: 'child', frameId: 2 })).toEqual([url]);
+  }
+});
+
+it('review-1 #3: a current-epoch manifest blocks an old-epoch file refresh in the same document', () => {
+  const first = add(null, file, time - 3000);
+  const newPage = address(first, click.tabUrl, time);
+  const withManifest = add(newPage, {}, time);
+  expect(withManifest.entries.map(e => e.epoch)).toEqual([0, 1]);
+  const after = add(withManifest, file, time + 1);
+  expect(after).toStrictEqual(withManifest);
+  expect(urls(after, click, time + 1)).toEqual([url]);
+});
+
+it('review-1 #9: only frame-0 observations in the preceding 3000 ms move into the new epoch', () => {
+  for (const [age, moves] of [[0, true], [2999, true], [3000, false], [-2000, false]] as const) {
+    const before = add(null, {}, time - age);
+    expect(urls(before)).toEqual([url]);
+    const after = address(before, click.tabUrl, time);
+    expect(after).toMatchObject({ epoch: 1, epochAt: time, entries: [{ epoch: moves ? 1 : 0 }] });
+    expect(urls(after)).toEqual(moves ? [url] : []);
+  }
+});
+
+it.each(['main_frame', 'sub_frame'] as const)('review-1 #10: %s clears the page key when it removes the last entry', (type) => {
+  const before = address(add(null, { frameId: 2, documentId: 'child' }), click.tabUrl)!;
+  expect(before.pageKey).toBe('https://page.example/watch?q=1');
+  const nav = { type, frameId: type === 'main_frame' ? 0 : 2 };
+  const withSurvivor = add(before, { url: base + 'survives.mpd' });
+  expect(change(withSurvivor, nav, time + 1)).toMatchObject({ pageKey: before.pageKey, entries: [{ documentId: 'top' }] });
+  const empty = change(before, nav, time + 1);
+  expect(empty).toMatchObject({ pageKey: null, entries: [], epoch: before.epoch, deadDocs: ['child'] });
+});
+
+it('review-1 #10: address events advance an empty record without retaining the address', () => {
+  const empty = change(add(null, { frameId: 2, documentId: 'child' }), { type: 'sub_frame', frameId: 2 }, time);
+  expect(empty).toMatchObject({ pageKey: null, entries: [], deadDocs: ['child'] });
+  const next = address(empty, click.tabUrl, time + 1);
+  expect(next).toMatchObject({ epoch: 1, epochAt: time + 1, pageKey: null, entries: [], deadDocs: ['child'] });
+  expect(address(next, click.tabUrl, time + 2)).toMatchObject({ epoch: 2, epochAt: time + 2, pageKey: null, deadDocs: ['child'] });
+});

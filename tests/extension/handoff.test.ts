@@ -2441,6 +2441,20 @@ describe('the real client against A3b\'s answers (boundary A3b/A3c, plan 4.6) an
     }
   });
 
+  it('review-1 #18: a server 413 too_large for a non-empty list sends exactly one hand-off', async () => {
+    const w = makeWorld();
+    w.install(makeRecord());
+    const candidate: Candidate = { url: 'https://cdn.example/a.mpd', kind: 'dash', size: null, contentType: null, referer: null };
+    registerHandoff({
+      runtime: w.chrome.runtime, contextMenus: w.chrome.contextMenus, tabs: w.chrome.tabs, i18n: w.chrome.i18n,
+      client: w.client, nav: NAV_CHROME, now: w.clock.now, selectCandidates: async () => [candidate],
+    });
+    expect(await handoffResult(w, err(413, 'too_large'))).toEqual(toast('mismatch'));
+    const requests = w.server().requests('/v1/handoff');
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.bodyJson).toMatchObject({ candidates: [candidate] });
+  });
+
   it('the A3b values for a poll: pending; done with each of the 8 outcomes and its message; 404 unknown_request', async () => {
     const w = real();
     expect(await pollResult(w, json(200, { state: 'pending' }))).toEqual({ state: 'pending' });
@@ -2716,6 +2730,27 @@ describe('A4b button selection and local body-size retry', () => {
     expect(selectCandidates).not.toHaveBeenCalled();
     expect(r.calls).toMatchObject([{ body: { source: 'menu', candidates: [] } }]);
   });
+  it('review-1 #16: only a button hand-off reads documentId', async () => {
+    const selectCandidates = vi.fn(async () => selected);
+    const r = rig({ selectCandidates });
+    const readId = vi.fn(() => 'clicked-document');
+    const sender = Object.defineProperty(tabSender(r.chrome), 'documentId', { get: readId });
+    await r.send(poll(), sender);
+    expect(r.calls).toMatchObject([{ path: '/v1/handoff/result' }]);
+    expect.soft(readId).not.toHaveBeenCalled();
+    readId.mockClear();
+    const info = Object.defineProperty({ menuItemId: MENU_ID, linkUrl: PAGE_URL }, 'documentId', { get: readId });
+    const tab = Object.defineProperty({ id: 12, title: 'Menu' }, 'documentId', { get: readId });
+    r.chrome.contextMenus.onClicked.dispatch(info, tab);
+    await flush();
+    expect(r.calls[1]).toMatchObject({ path: '/v1/handoff', body: { source: 'menu', candidates: [] } });
+    expect(readId).not.toHaveBeenCalled();
+    expect(selectCandidates).not.toHaveBeenCalled();
+    await r.send(HANDOFF, sender);
+    expect(readId).toHaveBeenCalled();
+    expect(selectCandidates).toHaveBeenCalledWith(7, expect.objectContaining({ documentId: 'clicked-document' }));
+  });
+
   it('a rejected store read still posts the hand-off and tracks its result', async () => {
     const selectCandidates = vi.fn(async () => {
       throw new Error('read failed');
@@ -2727,12 +2762,12 @@ describe('A4b button selection and local body-size retry', () => {
     expect(r.toasts()).toEqual([{ type: 'fetchly:track', requestId: RID }]);
   });
   it.each(['accepted', 'too_large_local', 'refused', 'empty'] as const)(
-    'bounds the retry and reports only its final result (%s)',
+    'review-1 #18: bounds the local-only retry and reports its final result (%s)',
     async (outcome) => {
       const r = rig({ selectCandidates: async () => (outcome === 'empty' ? [] : selected) });
       const large = { ok: false, kind: 'too_large_local' };
       r.state.answer = () =>
-        outcome === 'refused' ? refused(413, 'bad_body') : r.calls.length === 1 || outcome === 'too_large_local' ? large : OK_ACCEPTED;
+        outcome === 'refused' ? refused(413, 'too_large') : r.calls.length === 1 || outcome === 'too_large_local' ? large : OK_ACCEPTED;
       await r.send(HANDOFF, { ...tabSender(r.chrome), documentId: 'doc' });
       const retry = outcome === 'accepted' || outcome === 'too_large_local';
       expect(r.calls).toHaveLength(retry ? 2 : 1);

@@ -15,14 +15,18 @@
   result), `setBusy(false)` and `onProbeEnd(token)` are skipped, so for the latest paste `pastedProbe` stays true and the
   bar refuses another submission. Predates A3. Fix: a `finally` around the await, with a rejected-promise test.
 
-- A4 section 11 asks the user to check the title and address in the dialog. `src/renderer/src/components/AddDialog.tsx:94`
-  displays the title or file name only. The dialog receives the resolved URL and uses it on Add. Confirm how users
-  should identify a stream when the previous video is offered under the new tab title (R1).
+- A4 review #8 (R1). The add dialog shows the title or file name, so a previous video with the new page's title
+  is indistinguishable. Show the resolved address the dialog already receives (`src/renderer/src/components/AddDialog.tsx:94`).
+  A4 ruled out renderer changes. This needs its own small plan and English and Arabic strings if a label is added.
 - A4 storage lifetime (Y29). Navigation can remove the last stream while retaining its tab address
   (`extension/src/lib/candidateModel.ts:353`, `candidateStore.ts:277`). A successful sweep deletes the empty record.
   The 35-minute figure assumes qualifying activity and successful cleanup. A quiet or closed browser can retain it longer.
-- Y20 describes tool processes overlapping for up to 5 s. `src/main/probe.ts:295` bounds the wait for close
-  after requesting a tree kill. Expiry settles the probe even if process exit has not been confirmed.
+- A4 review #4 (accepted for A4). If an older signed manifest address (`?v=1`) is requested again after the newer
+  same-path address (`?v=2`) was stored in the current epoch, Y10 refreshes the exact match before Y31 checks for
+  rotation (`extension/src/lib/candidateModel.ts:283`). Both are offered, newer first. An expired address may be tried after the live one.
+- A4 review #6 (accepted for A4). Y20's 5 s overlap assumes the process tree stops within the A3 kill grace
+  (`src/main/probe.ts:295`). If the tree kill fails, the probe settles when the grace ends and the old process
+  can keep running alongside the next one for longer than 5 s. This behavior predates A4.
 - A4 Y6. The recent-set check runs on the response. An eligible outgoing request can already occupy a bounded
   Referer-map entry even if the response is later excluded or recognised as a repeat
   (`extension/src/lib/candidates.ts`, `onSendHeaders` and `onHeadersReceived`). Confirm the performance expectation in M11.
@@ -199,4 +203,16 @@
   Y13 lists transaction error as a completion event. The store listens for complete or abort, with the deadline
   as its backstop (`extension/src/lib/candidateStore.ts:188`).
   A write whose deadline expires with abort refused reports `invalidate: true` because the commit is uncertain.
+- **A4 review loop 1 (2026-11-29, decided by the orchestrator; drift from the frozen plan's wording).** A recent-set
+  hit is not used for a tab while a store write for that tab is pending, so changes keep listener order (Y10, Y13).
+  A `media` result reached through a candidate carries no thumbnail: the dialog would otherwise load a page-chosen
+  image URL, possibly on an internal host, outside the tools' accepted residual. A Y10 (b) refresh also takes the
+  incoming `kind` (Y10 lists the refreshed fields without it), and Y32 applies to a refresh. Y15 (c)'s slack moves only
+  entries seen at or before the address event. A record left with no entries keeps `pageKey: null` (Y15 (c) would
+  otherwise store a key with no stream; section 6 says the address goes with the last entry). A stored `pageKey` must
+  equal its own reduction, and a record under a key that is not a tab id is a wrong shape (Y13 step 5). The
+  candidate store reopens the database after a forced close. `sender.documentId` is read on the button path only
+  (DR12). A valid recent-set hit is checked before the response headers are read (Y6). In `probe.ts` a
+  `Content-Range` total or `Content-Length` that is not a safe integer gives `size: null`; this also reaches the
+  pasted-link file probe (the plan kept it unchanged), where such a size was refused at Add anyway.
 - A3-Q1 to Q29 are in section 11 of `docs/plans/2026-11-24-phase2-a3-handoff.md` (frozen).

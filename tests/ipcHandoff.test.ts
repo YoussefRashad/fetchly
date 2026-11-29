@@ -24,7 +24,7 @@
 //   it follows the error-code scheme and needs no new code.
 import { mkdtempSync, readdirSync, rmSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { Engine } from '../src/main/engines/engine';
 import { vi } from 'vitest';
@@ -35,7 +35,7 @@ import { createHandlers, type HandlerDeps } from '../src/main/ipc';
 import { Queue } from '../src/main/jobs/queue';
 import { Store } from '../src/main/jobs/store';
 import { parseSnapshotFile } from '../src/main/jobs/validate';
-import { InvalidUrl, ProbeError, validateUrl as realValidateUrl, type ProbeHeaders } from '../src/main/probe';
+import { InvalidUrl, ProbeError, probeUrl, validateUrl as realValidateUrl, type ProbeHeaders } from '../src/main/probe';
 import { parseProbe } from '../src/main/ytdlp/parse';
 import type { Handoff } from '../src/shared/protocol';
 import type { AddRequest, EngineStatus, FetchlyApi, HandoffOffer, Job, ProbeResult } from '../src/shared/types';
@@ -989,4 +989,28 @@ it('the pasted-link IPC handler wired by main calls the page probe directly', as
     vi.doUnmock('../src/main/handoff');
     vi.doUnmock('electron');
   }
+});
+
+it('review-1 #7: a file candidate with an unrepresentable range total passes the real Add validator', async () => {
+  const candidate = { url: 'https://cdn.example/movie.mp4', kind: 'file' as const, size: null, contentType: null, referer: null };
+  expect(slot.accept({ ...STORED, source: 'button', referer: null, candidates: [candidate] }, PAIRING).ok).toBe(true);
+  calls[0]!.reject(new ProbeError(WEB_PAGE));
+  await settle();
+  const attempt = calls[1]!;
+  expect(attempt.url).toBe(candidate.url);
+  const exe = { command: process.execPath, prefixArgs: [resolve('tests/fakes/fake-ytdlp.mjs')] };
+  const headers = { 'content-range': 'bytes 0-0/' + '9'.repeat(309) };
+  vi.stubEnv('FAKE_YTDLP', 'probe-direct');
+  try {
+    attempt.resolve(await probeUrl(attempt.url, exe, async () => new Response(null, { status: 206, headers })));
+  } finally {
+    vi.unstubAllEnvs();
+  }
+  await settle();
+  const ipc = handlers();
+  const offer = await ipc.handoffTake();
+  if (!offer) throw new Error('expected a file candidate offer');
+  expect(await ipc.handoffShown(offer.handoffId)).toBe(true);
+  expect(await ipc.add(request(offer.handoffId))).toEqual(ACCEPTED);
+  expect(added).toMatchObject([{ url: candidate.url, probe: { kind: 'file', size: null, resumable: true } }]);
 });

@@ -37,7 +37,8 @@ export interface CandCursorLike {
 export interface CandObjectStoreLike {
   get(key: number): CandRequestLike;
   put(value: unknown, key: number): CandRequestLike;
-  delete(key: number): CandRequestLike;
+  /** Takes any stored key: a record under a key that is not a tab id is deleted as a wrong shape. */
+  delete(key: unknown): CandRequestLike;
   clear(): CandRequestLike;
   count(): CandRequestLike;
   getAllKeys(): CandRequestLike;
@@ -57,6 +58,7 @@ export interface CandDatabaseLike {
   transaction(storeNames: string, mode: 'readonly' | 'readwrite'): CandTransactionLike;
   close(): void;
   onversionchange: Handler;
+  onclose: Handler;
 }
 export interface CandOpenRequestLike {
   readonly result: CandDatabaseLike;
@@ -97,6 +99,10 @@ const STORE_NAME = 'tabs';
 /** One deadline for the open and the transaction together (Y13, as A2's store). */
 const DEADLINE_MS = 3000;
 
+const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null;
+/** Y13: a stored key is a tab id (a non-negative safe integer); a record under any other key is a wrong shape. */
+const isTabKey = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0;
+
 const NOTHING: StoreEffect = { invalidate: false, recent: null };
 /** The outcome of a commit that could not be stopped nor confirmed: the recent set must be emptied. */
 const UNKNOWN: StoreEffect = { invalidate: true, recent: null };
@@ -135,6 +141,10 @@ export function createCandidateStore(deps: CandidateStoreDeps): CandidateStore {
           if (opening === current) opening = null;
           db.close();
         };
+        // The browser closed the connection (review-1 #15): the next operation opens again.
+        db.onclose = () => {
+          if (opening === current) opening = null;
+        };
         resolve(db);
       };
     });
@@ -172,14 +182,17 @@ export function createCandidateStore(deps: CandidateStoreDeps): CandidateStore {
         if (tx === null || aborted()) finish(failed);
         else finish(unknown);
       }, DEADLINE_MS);
-      database().then(
+      const connection = database();
+      connection.then(
         (db) => {
           // Past the deadline: no transaction is created.
           if (settled) return;
           let created: CandTransactionLike;
           try {
             created = db.transaction(STORE_NAME, mode);
-          } catch {
+          } catch (e) {
+            // A closed connection (no close event seen): this operation fails, the next one opens again.
+            if (isObject(e) && e.name === 'InvalidStateError' && opening === connection) opening = null;
             finish(failed);
             return;
           }
@@ -209,7 +222,10 @@ export function createCandidateStore(deps: CandidateStoreDeps): CandidateStore {
       }
     };
 
-  /** Y11, Y13 step 5: the 51st tab. Every wrong-shape record is the drop; only when there is none, the smallest writtenAt. */
+  /**
+   * Y11, Y13 step 5: the 51st tab. Every wrong-shape record (a value of the wrong shape, or any value under a key that is
+   * not a tab id) is the drop; only when there is none, the smallest writtenAt.
+   */
   function makeRoom(store: CandObjectStoreLike, abort: () => void, then: (dropped: boolean) => void): void {
     const count = store.count();
     count.onsuccess = guarded(abort, () => {
@@ -222,12 +238,11 @@ export function createCandidateStore(deps: CandidateStoreDeps): CandidateStore {
       values.onsuccess = guarded(abort, () => {
         const ks = Array.isArray(keys.result) ? (keys.result as unknown[]) : [];
         const vs = Array.isArray(values.result) ? (values.result as unknown[]) : [];
-        const wrong: number[] = [];
+        const wrong: unknown[] = [];
         let victim: { key: number; writtenAt: number } | null = null;
         ks.forEach((key, i) => {
-          if (typeof key !== 'number') return;
-          const record = parseRecord(vs[i]);
-          if (record === null) {
+          const record = isTabKey(key) ? parseRecord(vs[i]) : null;
+          if (record === null || !isTabKey(key)) {
             wrong.push(key);
             return;
           }
@@ -326,7 +341,8 @@ export function createCandidateStore(deps: CandidateStoreDeps): CandidateStore {
           cursor.onsuccess = guarded(abort, () => {
             const at = cursor.result as CandCursorLike | null;
             if (at === null || at === undefined) return;
-            const verdict = sweepRecord(at.value, now);
+            // A record under a key that is not a tab id is a wrong shape, whatever its value (review-1 #14).
+            const verdict = isTabKey(at.key) ? sweepRecord(at.value, now) : { kind: 'delete' as const };
             if (verdict.kind === 'delete') {
               at.delete();
               removed = true;

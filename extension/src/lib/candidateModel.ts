@@ -279,6 +279,9 @@ function addEntry(record: CandidateRecord | null, o: Observation, now: number): 
   // Y28: a late request of a dead document.
   if (record.deadDocs.includes(o.documentId)) return none;
   const entries = record.entries;
+  // Y32: a live manifest of the observation's document in the current epoch (the epoch a new or refreshed entry gets).
+  const liveManifest = (): boolean =>
+    entries.some((e) => e.kind !== 'file' && e.documentId === o.documentId && e.epoch === record.epoch && isFresh(e.firstSeen, now));
   const at = entries.findIndex((e) => e.url === o.url);
   if (at !== -1) {
     const stored = entries[at] as StoredEntry;
@@ -289,19 +292,13 @@ function addEntry(record: CandidateRecord | null, o: Observation, now: number): 
       next[at] = { ...stored, referer: o.referer, refererSeen: true };
       return { record: { ...record, writtenAt: now, entries: next }, effect: 'fill' };
     }
-    // Y10 (b): another document, an older epoch, or outside the age rules: refreshed into the current epoch.
+    // Y32 applies to a refresh too: a file is not moved into a document and epoch with a live manifest; the stored entry
+    // stays as it was.
+    if (o.kind === 'file' && liveManifest()) return none;
+    // Y10 (b): another document, an older epoch, or outside the age rules: rebuilt from the observation (its kind too)
+    // in the current epoch.
     const next = [...entries];
-    next[at] = {
-      ...stored,
-      documentId: o.documentId,
-      frameId: o.frameId,
-      epoch: record.epoch,
-      firstSeen: now,
-      referer: o.referer,
-      refererSeen: o.refererSeen,
-      contentType: o.contentType,
-      size: o.size,
-    };
+    next[at] = entryOf(o, record.epoch, now);
     return { record: { ...record, writtenAt: now, entries: next }, effect: 'other' };
   }
   if (o.kind !== 'file') {
@@ -324,7 +321,7 @@ function addEntry(record: CandidateRecord | null, o: Observation, now: number): 
       };
       return { record: { ...record, writtenAt: now, entries: next }, effect: 'other' };
     }
-  } else if (entries.some((e) => e.kind !== 'file' && e.documentId === o.documentId && e.epoch === record.epoch && isFresh(e.firstSeen, now))) {
+  } else if (liveManifest()) {
     // Y32: a file after a live manifest of the same document and epoch is not stored.
     return none;
   }
@@ -347,6 +344,7 @@ function navigate(record: CandidateRecord, event: { type: 'main_frame' | 'sub_fr
   const leaving = event.type === 'main_frame' ? (e: StoredEntry) => e.frameId !== 0 : (e: StoredEntry) => e.frameId === event.frameId;
   const gone = record.entries.filter(leaving);
   if (event.type === 'sub_frame' && gone.length === 0) return null;
+  const entries = record.entries.filter((e) => !leaving(e));
   return {
     ...record,
     navAt: event.type === 'main_frame' ? now : record.navAt,
@@ -355,11 +353,16 @@ function navigate(record: CandidateRecord, event: { type: 'main_frame' | 'sub_fr
       record.deadDocs,
       gone.map((e) => e.documentId),
     ),
-    entries: record.entries.filter((e) => !leaving(e)),
+    // The tab address is kept only while the record holds a stream (section 6); deadDocs stay for Y28.
+    pageKey: entries.length === 0 ? null : record.pageKey,
+    entries,
   };
 }
 
-/** Y15 (c): the tab's address changed. A new epoch unless both keys are equal and not null. */
+/**
+ * Y15 (c): the tab's address changed. A new epoch unless both keys are equal and not null. A record with no entries
+ * keeps `pageKey` null (section 6), so each such event starts a new epoch.
+ */
 function readdress(record: CandidateRecord, url: string, now: number): CandidateRecord | null {
   const key = pageKeyOf(url);
   if (key !== null && record.pageKey !== null && key === record.pageKey) return null;
@@ -368,10 +371,10 @@ function readdress(record: CandidateRecord, url: string, now: number): Candidate
     ...record,
     epoch,
     epochAt: now,
-    pageKey: key,
+    pageKey: record.entries.length === 0 ? null : key,
     writtenAt: now,
-    // Only frame-0 entries first seen less than NAV_SLACK_MS before the new epoch move into it.
-    entries: record.entries.map((e) => (e.frameId === 0 && now - e.firstSeen < NAV_SLACK_MS ? { ...e, epoch } : e)),
+    // Only frame-0 entries first seen in the NAV_SLACK_MS before the new epoch (never after it) move into it.
+    entries: record.entries.map((e) => (e.frameId === 0 && now - e.firstSeen >= 0 && now - e.firstSeen < NAV_SLACK_MS ? { ...e, epoch } : e)),
   };
 }
 
@@ -459,7 +462,8 @@ export function parseRecord(raw: unknown): CandidateRecord | null {
   if (!isPlainObject(raw) || !exactKeys(raw, RECORD_KEYS)) return null;
   const { v, epoch, epochAt, pageKey, navAt, writtenAt, deadDocs, entries } = raw;
   if (v !== 1 || !isNonNegativeInteger(epoch) || !isNonNegativeInteger(epochAt) || !isNonNegativeInteger(navAt) || !isNonNegativeInteger(writtenAt)) return null;
-  if (pageKey !== null && (typeof pageKey !== 'string' || pageKey.length < 1 || pageKey.length > PAGE_KEY_MAX)) return null;
+  // A stored page key is its own reduction (origin + path + query, review-1 #13).
+  if (pageKey !== null && (typeof pageKey !== 'string' || pageKey.length < 1 || pageKey.length > PAGE_KEY_MAX || pageKeyOf(pageKey) !== pageKey)) return null;
   if (!Array.isArray(deadDocs) || deadDocs.length > DEAD_DOCS_MAX || !deadDocs.every(isDocumentId)) return null;
   if (!Array.isArray(entries) || entries.length > TAB_ENTRIES_MAX) return null;
   const parsed: StoredEntry[] = [];

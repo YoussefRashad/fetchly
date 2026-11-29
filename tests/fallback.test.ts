@@ -78,7 +78,7 @@ const candidate = (id: number, over: Partial<Candidate> = {}): Candidate => ({
 const button = (candidates: Candidate[], over: Partial<Handoff> = {}): Handoff => ({
   source: 'button', url: 'https://page.example/watch', userAgent: 'Browser/1', referer: null, pageTitle: 'Page title', cookies: null, candidates, ...over,
 });
-const media: ProbeResult = { kind: 'media', heights: [720], title: 'Stream', thumbnail: 'https://cdn.example/thumb' };
+const media: ProbeResult = { kind: 'media', heights: [720], title: 'Stream', thumbnail: null };
 const file: ProbeResult = { kind: 'file', size: 128, resumable: true, fileName: 'original.mp4' };
 const playlist: ProbeResult = {
   kind: 'playlist', title: 'Collection',
@@ -413,4 +413,47 @@ it('keeps DRM parsing, tool text construction and logging out of fallback', () =
   for (const text of [NOT_INSTALLED, TIMED_OUT, STOPPED_EARLY]) {
     for (const quote of ['"', "'", '`']) expect(source).not.toContain(quote + text + quote);
   }
+});
+
+describe('review-1 #2: media thumbnails in browser offers', () => {
+  const thumbnail = 'https://images.example/preview.jpg';
+  it.each(['hls', 'dash', 'file'] as const)('strips the thumbnail from a %s candidate', async (kind) => {
+    for (const pageTitle of [null, 'Page title']) {
+      const h = button([candidate(0, { kind })], { pageTitle });
+      const r = scripted([ordinary, { ...media, thumbnail }]);
+      expect((await r.resolve(h, signal())).probe).toStrictEqual({ ...media, title: pageTitle ?? media.title, thumbnail: null });
+    }
+  });
+
+  it('preserves the thumbnail from the page probe', async () => {
+    const page = { ...media, thumbnail };
+    const r = scripted([page]);
+    expect((await r.resolve(button(candidates(1)), signal())).probe).toStrictEqual(page);
+  });
+});
+
+describe.each([[94_000, 100_000], [10_000, 30_000]] as const)('review-1 #5: candidate starting at %i with absolute deadline %i', (start, deadline) => {
+  it.each(['result', 'error'] as const)('times out a late %s before timer delivery', async (completion) => {
+    const timers = new FakeClock(0);
+    let time = 0;
+    const now = () => {
+      const sampled = time;
+      time += 2;
+      return sampled;
+    };
+    const h = button(candidates(1));
+    const probe = vi.fn<Probe>(async (url) => {
+      if (url === h.url) {
+        time = start - 2; // Page completion check, then candidate budget check at start.
+        throw ordinary;
+      }
+      time = deadline + 1; // The timer queue has not dispatched its due callbacks.
+      if (completion === 'error') throw fail(NOT_INSTALLED);
+      return media;
+    });
+    const resolve = createResolver({ probe, now, setTimer: timers.setTimer, clearTimer: timers.clearTimer });
+    await expect(resolve(h, signal())).rejects.toMatchObject({ reason: TIMED_OUT });
+    expect(probe.mock.calls.map(([url]) => url)).toEqual([h.url, candidate(0).url]);
+    expect(timers.pending()).toEqual([]);
+  });
 });

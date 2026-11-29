@@ -63,8 +63,6 @@ interface FromTab {
   frameId: number;
   url: string;
   title: unknown;
-  /** A4b (DR12): read as given, checked only by the selection; never a reason to refuse. */
-  documentId: unknown;
 }
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -99,7 +97,7 @@ function senderTab(sender: unknown, runtimeId: string): FromTab | null {
   const tab = sender['tab'];
   const frameId = sender['frameId'];
   if (!isRecord(tab) || !Number.isInteger(tab['id']) || !Number.isInteger(frameId) || !isWebUrl(tab['url'])) return null;
-  return { tabId: tab['id'] as number, frameId: frameId as number, url: tab['url'], title: tab['title'], documentId: sender['documentId'] };
+  return { tabId: tab['id'] as number, frameId: frameId as number, url: tab['url'], title: tab['title'] };
 }
 
 /** Y12: the client refused locally, before sending, because the body was over its limit. */
@@ -264,7 +262,9 @@ export function registerHandoff(deps: HandoffDeps): HandoffProbe {
     if (incoming.kind === 'handoff') {
       // R3: answered exactly once, after frame 0 has answered: { shown: true } only when frame 0 said exactly that.
       // Nothing of frame 0's answer is forwarded.
-      const click: Click = { frameId: from.frameId, documentId: from.documentId, tabUrl: from.url };
+      // A4b (DR12): sender.documentId is read here only, on the button path, as given; checked only by the selection and
+      // never a reason to refuse. senderTab accepted `sender` as a record.
+      const click: Click = { frameId: from.frameId, documentId: (sender as Record<string, unknown>)['documentId'], tabUrl: from.url };
       void handOff(from.tabId, { source: 'button', tabUrl: from.url, tabTitle: from.title }, click).then((answer) => {
         try {
           if (clickReply(answer) === 'shown') sendResponse({ shown: true });

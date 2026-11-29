@@ -324,3 +324,71 @@ it('removing an absent tab and clearing an empty store report no committed chang
   expect(await store.remove(7)).toEqual({ invalidate: false, recent: null });
   expect(await store.clear()).toEqual({ invalidate: false, recent: null });
 });
+
+it.each(['invalid', 'https://page.example/watch?q=1#frame', 'https://user@page.example/watch'])(
+  'review-1 #13: a click leaves non-reduced pageKey %s for the next sweep',
+  async (pageKey) => {
+    const { idb, store, disk } = setup();
+    await store.apply(1, add(), time);
+    const valid = { ...record(), pageKey: 'https://page.example/watch?q=1' };
+    disk().set(0, valid);
+    const bad = { ...valid, pageKey };
+    disk().set(1, bad);
+    idb.log.length = 0;
+    expect.soft(await store.read(1, click, time)).toEqual([]);
+    expect(idb.log.filter(e => e.op === 'transaction').map(e => e.mode)).toEqual(['readonly']);
+    expect(disk().get(1)).toEqual(bad);
+    await store.sweep(time);
+    expect([...disk().entries()]).toEqual([[0, valid]]);
+    expect(await store.read(0, click, time)).toHaveLength(1);
+  },
+);
+
+it('review-1 #14: sweep removes fresh records with invalid tab keys', async () => {
+  const { store, disk } = setup();
+  await store.apply(0, add(), time);
+  for (const key of ['1', 1.5, -1]) disk().set(key, record());
+  await store.sweep(time);
+  expect([...disk().keys()]).toEqual([0]);
+});
+
+it.each(['all strings', 'one fractional'] as const)('review-1 #14: at the cap invalid keys are the eviction victims (%s)', async (shape) => {
+  const { idb, store, disk } = setup();
+  await store.apply(0, add(), time);
+  const rows = disk();
+  rows.clear();
+  for (let i = 0; i < 50; i++) {
+    const key = shape === 'all strings' ? String(i) : i === 49 ? 49.5 : i;
+    rows.set(key, record(time - 1));
+  }
+  idb.log.length = 0;
+  await store.apply(50, add(), time);
+  const transactions = idb.log.filter(e => e.op === 'transaction');
+  expect(transactions.map(e => e.mode)).toEqual(['readwrite']);
+  expect(rows.get(50)).toEqual(record());
+  const kept = shape === 'all strings' ? [] : Array.from({ length: 49 }, (_, i) => i);
+  expect([...rows.keys()]).toEqual([...kept, 50]);
+  const writes = idb.log.filter(e => e.op === 'delete' || e.op === 'put');
+  expect(new Set(writes.map(e => e.tx))).toEqual(new Set([transactions[0]!.tx]));
+});
+
+it.each(['close event', 'InvalidStateError'] as const)('review-1 #15: the operation after %s reopens the database', async (fault) => {
+  const { idb, store, disk } = setup();
+  await store.apply(1, add(), time);
+  const db = idb.connections[0]!;
+  if (fault === 'close event') idb.sw.holdAt = 'write';
+  else db.close(); // No close event: transaction() is the first indication.
+  const pending = store.apply(2, add(), time);
+  if (fault === 'close event') {
+    await flush();
+    expect(idb.held.length).toBeGreaterThan(0);
+    idb.forceClose(db);
+    idb.sw.holdAt = 'none';
+  }
+  expect(await pending).toEqual({ invalidate: false, recent: null });
+  expect([...disk().keys()]).toEqual([1]);
+  expect(idb.connections).toHaveLength(1);
+  expect(await store.apply(3, add(), time)).toEqual({ invalidate: false, recent: time });
+  expect(idb.connections).toHaveLength(2);
+  expect([...disk().keys()]).toEqual([1, 3]);
+});
