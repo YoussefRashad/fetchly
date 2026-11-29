@@ -128,7 +128,8 @@ that is not a wire reply. See `critical-modules.md`, section 1.
 ## 2. IPC (renderer-facing)
 
 - Every handler returns `Result<T>` = `{ ok: true, value, warning? }` or `{ ok: false } & ErrorInfo`
-  (`src/shared/types.ts`). `ErrorInfo` is `{ error, code?, detail? }`: `error` is the English text, `code` an
+  (`src/shared/types.ts`), except the four hand-off calls, which answer raw values: `handoffTake` a
+  `HandoffOffer` or `null`, and `handoffShown`, `handoffDeclined` and `handoffClose` a boolean (`ipc.ts`). `ErrorInfo` is `{ error, code?, detail? }`: `error` is the English text, `code` an
   `ErrorCode`, `detail` the raw OS or tool message a detail code puts into its text. `guarded()` in
   `src/main/ipc.ts` turns anything thrown into `{ ok: false }` (`describe`: `invalidLink`, `linkProblem` with the
   probe reason, else `unexpected` with the message as detail). Text without a code is still possible: install
@@ -142,7 +143,8 @@ that is not a wire reply. See `critical-modules.md`, section 1.
   `noticeText`), through `S.errors` in English and Arabic; `reason` codes go through `S.reasons`. A code the
   window does not know, or one missing its detail or port, shows the text as it came (English, inside one isolate
   in Arabic).
-  `tests/renderer/consumers.test.ts` checks that no other window file reads `.error` or `.message`.
+  `tests/renderer/consumers.test.ts` checks that no `.tsx` file under `src/renderer/src`, and not `banners.ts`,
+  reads `.error` or `.message`; a plain `.ts` helper is not scanned.
 - A new user-visible error: add a code and its kind to `ERROR_CODES`, its English text to `ERROR_TEXT` (no
   `ERROR_TEXT` entry for a `reason` code), and its
   Arabic text to `S.errors` in `strings.ar.ts`. The bare save error of the download list keeps its
