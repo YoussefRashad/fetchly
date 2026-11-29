@@ -1,3 +1,8 @@
+import { EventEmitter } from 'node:events';
+import { PassThrough } from 'node:stream';
+import { cookie } from '../logins/fixtures';
+import { testCookieFiles } from '../logins/fileFixture';
+import { GENERIC_FAILURE, SIGN_IN_HIDDEN, WEB_PAGE } from '../../src/main/appReason';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -46,7 +51,7 @@ function start(scenario: string, over: Partial<Job> = {}, context: StartContext 
  * Replaces the engine with one whose kill the test watches and can switch off. `probeOutputCap` (Task D, item 4) is
  * passed through to the engine with the rest of `opts`.
  */
-function makeEngine(opts: { probeTimeoutMs?: number; stopTimeoutMs?: number; probeOutputCap?: number } = {}, exe: Exe = FAKE): MediaEngine {
+function makeEngine(opts: { cookieFiles?: ReturnType<typeof testCookieFiles>; probeTimeoutMs?: number; stopTimeoutMs?: number; probeOutputCap?: number } = {}, exe: Exe = FAKE): MediaEngine {
   engine = new MediaEngine(exe, 'C:\\bin\\ffmpeg.exe', {
     ...opts,
     kill: (child) => {
@@ -201,6 +206,7 @@ afterEach(async () => {
   killWorks = true;
   for (const job of running) await engine.stop(job.id);
   delete process.env['FAKE_YTDLP'];
+  delete process.env['FAKE_YTDLP_COOKIE_LOG'];
   delete process.env['FAKE_YTDLP_ARGS'];
   delete process.env['FAKE_YTDLP_HEIGHTS'];
 });
@@ -1066,7 +1072,7 @@ describe('MediaEngine stop and discard', () => {
 });
 
 // A3 Task T2 (plan 3.3, section 6): the headers of ctx.extras on the two yt-dlp starts, `shell: false`, and the promise
-// that A3's engines never read `cookies`.
+// that headers are independent of the per-process cookie file.
 describe('MediaEngine headers (A3)', () => {
   const REFERER = 'https://a.example/watch';
   const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)';
@@ -1192,30 +1198,27 @@ describe('MediaEngine headers (A3)', () => {
     expect(calls[0]?.[0]).toBe(FAKE.command);
   });
 
-  it('never reads cookies: a source that throws when touched changes nothing, and no cookie argument exists', async () => {
-    const touched = new Proxy(
-      {},
-      {
-        get: () => {
-          throw new Error('cookies was read');
-        },
-        has: () => {
-          throw new Error('cookies was read');
-        },
-        ownKeys: () => {
-          throw new Error('cookies was read');
-        },
-        getOwnPropertyDescriptor: () => {
-          throw new Error('cookies was read');
-        },
-      },
-    );
-    const extras = { referer: REFERER, userAgent: UA, cookies: touched } as unknown as RunExtras;
-    const plain = await runBest(extrasOf(REFERER, UA));
-    const got = await runBest(extras);
-    expect(got).toEqual(plain);
-    expect(events.at(-1)).toMatchObject({ type: 'done' }); // the run with the untouchable source finished as usual
-    for (const a of [...got.check, ...got.download]) expect(/cookie/iu.test(a)).toBe(false);
+  it('C24 reads cookies to write a separate jar for each Best process', async () => {
+    const files = testCookieFiles(dir);
+    const remove = vi.fn(files.remove);
+    makeEngine({ cookieFiles: { ...files, remove } });
+    const log = join(dir,'observed.jsonl');
+    process.env['FAKE_YTDLP_COOKIE_LOG'] = log;
+    const got = await runBest({ referer: REFERER, userAgent: UA, cookies: { origin: 'oneShot', cookies: [{ ...cookie, httpOnly: true }] } });
+    expect(ended()?.type).toBe('done');
+    const rows = readFileSync(log,'utf8').trim().split('\n').map(s => JSON.parse(s) as { path:string; original:string });
+    expect(rows).toHaveLength(2);
+    expect(new Set(rows.map(row => row.path)).size).toBe(2);
+    for (const [i,args] of [got.check, got.download].entries()) {
+      const row = rows[i]!;
+      expect(valueOf(args,'--cookies')).toBe(row.path);
+      for (const marker of [cookie.name, cookie.value]) expect(args.join(' ')).not.toContain(marker);
+      expect(row.original).toContain(cookie.value);
+      expect(row.original).toContain('#HttpOnly_');
+      expect(row.original).not.toContain('\r');
+      expect(remove).toHaveBeenCalledWith(row.path);
+      expect(existsSync(row.path)).toBe(false);
+    }
   });
 
   it('gives each start the headers of its own context: a later job with none gets none, and a restart gets what it is given', async () => {
@@ -1245,5 +1248,153 @@ describe('MediaEngine headers (A3)', () => {
     const { download } = await runBest(extrasOf(REFERER, PA3_6));
     expect(download.filter((a) => a === `User-Agent:${PA3_6}`)).toHaveLength(1);
     expect(download.filter((a) => a.startsWith('--output'))).toEqual([]);
+  });
+});
+
+describe('C24-C28 one-shot media and plain-file runs', () => {
+  const signed: StartContext = { ...ctx, extras: { referer: null, userAgent: null, cookies: { origin: 'oneShot', cookies: [cookie] } } };
+  const plain: Partial<Job> = { kind: 'file', baseName: null, quality: null, fileName: '50%.zip', oneShotLogin: true };
+  it.each(['done', 'missing', 'directory', 'already present', 'unsupported', 'hidden'])('plain-file end %s', async mode => {
+    const files = testCookieFiles(dir);
+    const remove = vi.fn(files.remove);
+    makeEngine({ cookieFiles: { ...files, remove } });
+    if (mode === 'already present') writeFileSync(join(dir, plain.fileName!), 'existing');
+    if (mode === 'directory') mkdirSync(join(dir, plain.fileName!));
+    const scenario = mode === 'done' ? 'plain-ok' : mode === 'unsupported' ? 'probe-unsupported' : mode === 'hidden' ? 'cookie-error' : 'nofile';
+    const job = start(scenario, plain, signed);
+    await waitFor(() => !!ended());
+    if (mode === 'done' || mode === 'already present') expect(ended()).toStrictEqual({ jobId: job.id, type: 'done', fileName: plain.fileName, actualHeight: null });
+    else expect(ended()).toMatchObject({
+      type: 'error', reason: mode === 'hidden' ? SIGN_IN_HIDDEN : mode === 'unsupported' ? WEB_PAGE : 'finished without a file',
+      retryable: mode === 'hidden'
+    });
+    if (mode === 'unsupported') expect(existsSync(join(dir, plain.fileName!))).toBe(false);
+    expect(probedEvents()).toEqual([]);
+    for (const marker of [cookie.name, cookie.value]) expect(JSON.stringify(events)).not.toContain(marker);
+    for (const [path] of remove.mock.calls) expect(existsSync(path)).toBe(false);
+  });
+  it.each(['height', 'download'])('hides the signed-in %s process stderr', async phase => {
+    const files = testCookieFiles(dir);
+    const remove = vi.fn(files.remove);
+    makeEngine({ cookieFiles: { ...files, remove } });
+    process.env['FAKE_YTDLP_HEIGHTS'] = 'cookie-error';
+    start('cookie-error', phase === 'height' ? {} : { sourceHeight: 720 }, signed);
+    await waitFor(() => !!ended());
+    expect(ended()).toMatchObject({ type: 'error', outcome: 'failed', retryable: true, reason: SIGN_IN_HIDDEN });
+    expect(remove).toHaveBeenCalledTimes(1);
+    expect(existsSync(remove.mock.calls[0]![0])).toBe(false);
+    for (const marker of [cookie.name, cookie.value]) expect(JSON.stringify(events)).not.toContain(marker);
+  });
+  it.each(['missing service', 'write failure', 'spawn throw', 'height follow-up throw'])('releases the job on %s', async mode => {
+    const files = testCookieFiles(dir);
+    const remove = vi.fn(files.remove);
+    const write = vi.fn(files.write);
+    makeEngine(mode === 'missing service' ? {} : { cookieFiles: { ...files, write, remove } });
+    vi.mocked(spawn).mockClear();
+    if (mode === 'write failure') write.mockImplementationOnce(() => { throw Error(cookie.value); });
+    if (mode === 'height follow-up throw') {
+      const original = vi.mocked(spawn).getMockImplementation()!;
+      vi.mocked(spawn).mockImplementationOnce(original);
+    }
+    if (mode.includes('throw')) vi.mocked(spawn).mockImplementationOnce(() => { throw Error(cookie.value); });
+    const job = start('ok', {}, signed);
+    await waitFor(() => !!ended());
+    expect(ended()).toMatchObject({ jobId: job.id, type: 'error', reason: GENERIC_FAILURE, outcome: 'failed', retryable: true });
+    if (!mode.includes('throw')) expect(spawn).not.toHaveBeenCalled();
+    for (const result of write.mock.results) if (result.type === 'return') {
+      expect(remove).toHaveBeenCalledWith(result.value);
+      expect(existsSync(result.value)).toBe(false);
+    }
+    await engine.stop(job.id);
+  });
+  it.each(['height', 'download', 'plain'] as const)('C18 the %s file belongs to its child through error and close', kind => {
+    for (const pid of [undefined, 123]) {
+      const files = testCookieFiles(dir);
+      const write = vi.fn(files.write);
+      const remove = vi.fn(files.remove);
+      makeEngine({ cookieFiles: { ...files, write, remove } });
+      const child = Object.assign(new EventEmitter(), { pid, stdout: new PassThrough(), stderr: new PassThrough() });
+      vi.mocked(spawn).mockReturnValueOnce(child as unknown as ChildProcess);
+      start('nofile', kind === 'height' ? {} : kind === 'download' ? { sourceHeight: 720 } : plain, signed);
+      const path = write.mock.results[0]!.value as string;
+      try {
+        expect(existsSync(path)).toBe(true);
+        child.emit('error', Error('failed'));
+        expect(existsSync(path)).toBe(pid !== undefined);
+        expect(remove).toHaveBeenCalledTimes(pid === undefined ? 1 : 0);
+      } finally {
+        child.emit('close', 1);
+        child.stdout.destroy();
+        child.stderr.destroy();
+      }
+      expect(remove).toHaveBeenCalledExactlyOnceWith(path);
+      expect(existsSync(path)).toBe(false);
+    }
+  });
+  it('removes the height jar while the download still owns its own jar', async () => {
+    const files = testCookieFiles(dir);
+    const write = vi.fn(files.write);
+    makeEngine({ cookieFiles: { ...files, write } });
+    const job = start('hang', {}, signed);
+    try {
+      await waitFor(() => write.mock.calls.length === 2 || !!ended());
+      expect(ended()).toBeUndefined();
+      const [height, download] = write.mock.results.map(result => result.value as string);
+      expect(existsSync(height!)).toBe(false);
+      expect(existsSync(download!)).toBe(true);
+    } finally { await engine.stop(job.id); }
+  });
+  it('an immediate stop finds the first child, removes its jar and starts no download', async () => {
+    const files = testCookieFiles(dir);
+    const write = vi.fn(files.write);
+    makeEngine({ cookieFiles: { ...files, write } });
+    vi.mocked(spawn).mockClear();
+    const job = start('ok', {}, signed);
+    await engine.stop(job.id);
+    expect(kills).toHaveLength(1);
+    expect(spawn).toHaveBeenCalledTimes(1);
+    expect(write).toHaveBeenCalledTimes(1);
+    expect(existsSync(write.mock.results[0]!.value as string)).toBe(false);
+  });
+  it.each(['stop', 'discard'] as const)('plain-file %s ends the process and removes its rewritten jar', async action => {
+    const files = testCookieFiles(dir);
+    const write = vi.fn(files.write);
+    const remove = vi.fn(files.remove);
+    makeEngine({ cookieFiles: { ...files, write, remove } });
+    const log = join(dir, 'plain-cookie-log');
+    process.env['FAKE_YTDLP_COOKIE_LOG'] = log;
+    const job = start('plain-hang', plain, signed);
+    await waitFor(() => existsSync(log) || !!ended());
+    expect(ended()).toBeUndefined();
+    const path = write.mock.results[0]!.value as string;
+    expect(readFileSync(path, 'utf8')).toContain('\r\n');
+    if (action === 'stop') await engine.stop(job.id); else await engine.discard(job);
+    expect(remove).toHaveBeenCalledExactlyOnceWith(path);
+    expect(existsSync(path)).toBe(false);
+    expect(ended()).toBeUndefined();
+  });
+  it('plain discard removes only its two partials', async () => {
+    const job = makeJob({ ...plain, dir });
+    const names = ['50%.zip.part', '50%.zip.ytdl', '50%.zip', '50%.zip.part.extra', 'other.part'];
+    for (const name of names) writeFileSync(join(dir, name), 'data');
+    await engine.discard(job);
+    expect(names.map(n => existsSync(join(dir, n)))).toEqual([false, false, true, true, true]);
+  });
+  it('guards the filename and sign-in origin', () => {
+    for (const [job, context] of [
+      [{ ...plain, fileName: null }, signed], [plain, ctx],
+      [plain, { ...ctx, extras: { ...signed.extras, cookies: { origin: 'other', cookies: [cookie] } } }],
+    ] as const) {
+      engine.start(makeJob({ ...job, dir }), context as StartContext);
+      expect(events.at(-1)).toMatchObject({ type: 'error', outcome: 'failed', reason: 'not a media download', retryable: false });
+    }
+  });
+  it('writes no jar for a start with null extras', async () => {
+    const files = testCookieFiles(dir);
+    const write = vi.fn(files.write);
+    makeEngine({ cookieFiles: { ...files, write } });
+    start('ok', {}, ctx);
+    await waitFor(() => !!ended());
+    expect(write).not.toHaveBeenCalled();
   });
 });

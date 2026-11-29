@@ -95,3 +95,11 @@ describe('setLanguage', () => {
     expect([...leaves(AR)].map(([path, leaf]) => [path, text(leaf)])).toEqual(ar);
   });
 });
+
+it.each([
+  ['download failed (details hidden because a sign-in was used)', 'فشل التنزيل (التفاصيل مخفية لأنه تم استخدام تسجيل دخول)'],
+  ['playlists behind a sign-in need Use my login for this site', 'قوائم التشغيل التي تتطلب تسجيل الدخول تحتاج إلى «استخدام تسجيل الدخول لهذا الموقع»'],
+] as const)('C30 translates %s in both dictionaries', (key, ar) => {
+  expect(EN.reasons).toHaveProperty([key], key);
+  expect(AR.reasons).toHaveProperty([key], ar);
+});

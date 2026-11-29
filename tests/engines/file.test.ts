@@ -1,3 +1,4 @@
+import { cookie } from '../logins/fixtures';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
@@ -1614,6 +1615,13 @@ describe('FileEngine headers (A3)', () => {
     await waitFor(() => events.slice(before).some((e) => e.type === 'done' || e.type === 'error'));
     return addUriOptions(rpc.calls.filter((c) => c.method === 'aria2.addUri').length - 1);
   }
+
+  it('C28 excludes the sign-in marker from every aria2 RPC and daemon argument', async () => {
+    await addWith({ referer:REFERER,userAgent:UA,cookies:{ origin:'oneShot',cookies:[cookie] } });
+    expect(rpc.calls.some(c => c.method === 'aria2.addUri')).toBe(true);
+    for (const marker of [cookie.name, cookie.value]) expect(JSON.stringify(rpc.calls)).not.toContain(marker);
+    for (const marker of [cookie.name, cookie.value]) expect(JSON.stringify(aria2DaemonArgs(6800,'fixture-rpc'))).not.toContain(marker);
+  });
 
   it('holds referer and user-agent exactly, beside the options of today, when both are set', async () => {
     const options = await addWith(extrasOf(REFERER, UA));

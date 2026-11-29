@@ -1,3 +1,4 @@
+import { cookie } from './logins/fixtures';
 // A3 Task T7, diff M2 (plan 4.5, 4.6, 6, 10, 12): `add` with a `handoffId`, and the four hand-off handlers of ipc.ts, against the
 // real slot (src/main/handoff.ts) on an injected clock and a probe the spec settles by hand. This file and the additions at the end
 // of tests/ipc.test.ts ("add with a handoffId") are M2 and nothing else: they are reviewed apart from the rest of A3b.
@@ -22,7 +23,7 @@
 //     { ok: false, error: HANDOFF_GONE, code: 'linkProblem' }
 //   with no detail: the text is a reason of src/shared/errors.ts kind 'reason' (the window looks it up in S.reasons, plan 10), so
 //   it follows the error-code scheme and needs no new code.
-import { mkdtempSync, readdirSync, rmSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -184,6 +185,7 @@ function deps(): HandlerDeps {
     confirmOpenRunnable: async () => false,
     showItem: () => undefined,
     startupNotice: () => null,
+    oneShot: { hold: () => undefined },
     handoff: slot,
   };
   return base as unknown as HandlerDeps;
@@ -269,7 +271,7 @@ describe('the API of 4.1 (B1)', () => {
 });
 
 describe('add with a live, shown handoffId uses the stored values (X9, 6)', () => {
-  it('queues the stored url, probe, referer and User-Agent although the request holds others, and passes oneShotLogin false', async () => {
+  it('a pass-1 hand-off queues the stored url, probe, referer and User-Agent although the request holds others, and passes oneShotLogin false', async () => {
     const { handoffId } = await shown();
     const res = await handlers().add(
       request(handoffId, { referer: 'https://evil.example/p', userAgent: 'Evil/1.0', oneShotLogin: true } as Partial<AddRequest>),
@@ -811,7 +813,7 @@ describe('a stored probe is validated before it is queued (M2-B1)', () => {
       }
     }
 
-    function realQueue(): Queue {
+    function realQueue(over: Partial<Pick<ConstructorParameters<typeof Queue>[0], 'initial' | 'extrasFor' | 'media'>> = {}): Queue {
       return new Queue({
         store: new Store(dataDir, DOWNLOADS),
         media: new QuietEngine(),
@@ -821,6 +823,7 @@ describe('a stored probe is validated before it is queued (M2-B1)', () => {
         straysCleared: true,
         extrasFor: () => null,
         setTimer: () => undefined,
+        ...over,
       });
     }
     const realHandlers = (queue: Queue) => createHandlers({ ...deps(), queue: () => queue, validateUrl: realValidateUrl });
@@ -899,6 +902,49 @@ describe('a stored probe is validated before it is queued (M2-B1)', () => {
       slotIsKept(handoffId, requestId);
     });
 
+    it('C19-C20 a pass-2 menu file reaches the first engine start with held cookies', async () => {
+      const { createOneShot } = await import('../src/main/logins/oneShot');
+      const { a5Extras } = await import('../src/main/logins/wiring');
+      const oneShot = createOneShot();
+      const media = new QuietEngine();
+      const firstStart = vi.spyOn(media, 'start');
+      const queue = realQueue({ media, extrasFor: a5Extras(oneShot) });
+      const ipc = createHandlers({ ...deps(), oneShot, queue: () => queue });
+      const cookies = [{ ...cookie, domain: 'stored.example' }];
+      expect(slot.accept({ ...STORED, cookies }, PAIRING).ok).toBe(true);
+      calls[0]?.reject(new ProbeError(appText('login required')));
+      await settle();
+      expect(calls).toHaveLength(2);
+      calls[1]!.resolve({ kind: 'file', fileName: 'report.zip', size: 20, resumable: true });
+      await settle();
+      const offer = await ipc.handoffTake();
+      expect(offer).not.toBeNull();
+      for (const marker of [cookie.name, cookie.value]) expect(JSON.stringify(offer)).not.toContain(marker);
+      expect(await ipc.handoffShown(offer!.handoffId)).toBe(true);
+      expect(await ipc.add(request(offer!.handoffId))).toEqual(ACCEPTED);
+      expect(firstStart).toHaveBeenCalledWith(expect.objectContaining({ kind: 'file', oneShotLogin: true }),
+        expect.objectContaining({ extras: { referer: STORED.referer, userAgent: STORED.userAgent, cookies: { origin: 'oneShot', cookies } } }));
+      const raw = readFileSync(join(dataDir, 'jobs.json'), 'utf8');
+      for (const marker of [cookie.name, cookie.value]) expect(raw).not.toContain(marker);
+      expect(parseSnapshotFile(JSON.parse(raw))?.jobs[0]?.oneShotLogin).toBe(true);
+    });
+
+    it('C19 persists and reloads a public link handed off with cookies as a normal job', async () => {
+      const queue = realQueue();
+      const { handoffId } = await shown({ ...STORED, cookies:[cookie] });
+      expect(slot.peek(handoffId)?.oneShotCookies).toBeNull();
+      expect(await realHandlers(queue).add(request(handoffId))).toEqual(ACCEPTED);
+      await queue.shutdown();
+      const loaded = reloaded();
+      expect(loaded.recoveredCorrupt).toBeNull();
+      expect(loaded.snapshot.jobs[0]).toMatchObject({ oneShotLogin:false, url:STORED.url });
+      const fresh = new QuietEngine();
+      const rebuilt = realQueue({ initial:loaded.snapshot, media:fresh });
+      await rebuilt.job(loaded.snapshot.jobs[0]!.id,'resume');
+      expect(fresh.started).toHaveLength(1);
+      for (const marker of [cookie.name, cookie.value]) expect(readFileSync(join(dataDir,'jobs.json'),'utf8')).not.toContain(marker);
+    });
+
     it('a hand-off whose playlist is fine is queued and loads again, with its Referer and User-Agent (the check refuses nothing it should not)', async () => {
       const queue = realQueue();
       const { handoffId } = await handOff(
@@ -927,12 +973,17 @@ describe('a stored probe is validated before it is queued (M2-B1)', () => {
   });
 });
 
-it('the pasted-link IPC handler wired by main calls the page probe directly', async () => {
+it.each(['absent','stale file','mkdir failure'])('C29 startup with %s still wires the pasted-link probe directly', async mode => {
+  vi.resetModules();
+  const tmp = join(dir,'tmp');
+  const stale = join(tmp,'old.txt');
+  if (mode === 'stale file') { mkdirSync(tmp); writeFileSync(stale,'orphan'); }
+  if (mode === 'mkdir failure') writeFileSync(tmp,'occupied');
   let boot: (() => Promise<void>) | undefined;
   let ipc: ReturnType<typeof createHandlers> | undefined;
   const stop = new Error('captured handlers');
   let browserResolve: Parameters<typeof createHandoff>[0]['resolve'] | undefined;
-  const resolve = vi.fn(async (h: Handoff) => ({ url: h.url, referer: h.referer, probe: MEDIA }));
+  const resolve = vi.fn(async (h: Handoff) => ({ url: h.url, referer: h.referer, probe: MEDIA, pass: 1 as const }));
   const direct = vi.fn<typeof import('../src/main/probe').probeUrl>(async () => MEDIA);
   const factory = vi.fn<(deps: Parameters<typeof createResolver>[0]) => typeof resolve>(() => resolve);
   vi.doMock('electron', () => ({
@@ -948,7 +999,11 @@ it('the pasted-link IPC handler wired by main calls the page probe directly', as
   } }));
   vi.doMock('../src/main/fallback', async (original) => ({ ...await original<typeof import('../src/main/fallback')>(), createResolver: factory }));
   vi.doMock('../src/main/probe', async (original) => ({ ...await original<typeof import('../src/main/probe')>(), probeUrl: direct }));
-  vi.doMock('../src/main/server/server', async (original) => ({ ...await original<typeof import('../src/main/server/server')>(), start: async () => ({}) }));
+  vi.doMock('../src/main/server/server', async (original) => ({ ...await original<typeof import('../src/main/server/server')>(), start: async () => {
+    if (mode !== 'mkdir failure') expect(readdirSync(tmp)).toEqual([]);
+    else expect(existsSync(tmp)).toBe(true);
+    return {};
+  } }));
   vi.doMock('../src/main/ipc', () => ({ createHandlers: (d: HandlerDeps) => {
     ipc = createHandlers(d);
     throw stop;
@@ -966,7 +1021,7 @@ it('the pasted-link IPC handler wired by main calls the page probe directly', as
     // The same main composition forwards the resolver's candidate-only final URL policy to probeUrl.
     if (!browserResolve) throw new Error('main did not wire the hand-off resolver');
     const browserSignal = new AbortController().signal;
-    await browserResolve(STORED, browserSignal);
+    await browserResolve(STORED, browserSignal, () => null);
     expect(resolve).toHaveBeenCalledTimes(1);
     const boundProbe = factory.mock.calls.at(-1)?.[0].probe;
     if (!boundProbe) throw new Error('main did not wire the resolver probe');

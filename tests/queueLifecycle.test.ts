@@ -146,6 +146,7 @@ function run(initialJobs: Job[], settings: Partial<Settings> = {}): Run {
     trayAttached: [],
   };
   const life = createQueueLifecycle({
+    retainOneShot: () => undefined,
     store,
     initial: loaded.snapshot,
     settings: () => current,
@@ -416,6 +417,7 @@ describe('marking finished downloads', () => {
     store.saveSnapshot({ jobs: [queuedJob()], groups: [] });
     const media = new EmittingEngine();
     const life = createQueueLifecycle({
+      retainOneShot: () => undefined,
       store,
       initial: store.load().snapshot,
       settings: () => makeSettings({ downloadDir: downloads }),
@@ -463,6 +465,7 @@ describe('extras for started downloads (A3)', () => {
     store.saveSnapshot({ jobs: [queuedJob()], groups: [] });
     const media = new ContextEngine();
     const life = createQueueLifecycle({
+      retainOneShot: () => undefined,
       store,
       initial: store.load().snapshot,
       settings: () => makeSettings({ downloadDir: downloads }),
@@ -517,4 +520,38 @@ describe('extras for started downloads (A3)', () => {
     expect(media.contexts).toEqual([]);
     expect(calls).toEqual([]);
   });
+});
+
+it('C21 retains during wiring and ignores stale changes across disposal and replacement', async () => {
+  const retained: string[][] = [];
+  const life = createQueueLifecycle({
+    initial: { jobs: [], groups: [] }, store: new Store(dataDir, downloads), settings: () => makeSettings({ autoResumeOnStart: true }),
+    engines: () => ({ media: new FakeEngine(), file: new FakeEngine() }), send: () => undefined,
+    attachTray: () => undefined, onSaveState: () => undefined, extrasFor: () => null,
+    retainOneShot: jobs => retained.push(jobs.map(job => job.id)),
+  });
+  function fake(id: string, failShutdown = false) {
+    const snap = { jobs: [makeJob({ id, oneShotLogin: true })], groups: [] };
+    let changed!: (s: Snapshot) => void;
+    const emit = () => changed(snap);
+    const queue = {
+      onChanged: (fn: typeof changed) => { changed = fn; emit(); },
+      onSaveState: () => undefined,
+      snapshot: () => snap, shutdown: async () => { if (failShutdown) throw Error('shutdown'); }, resumeAllPaused: emit
+    } as unknown as Queue;
+    return { queue, emit };
+  }
+  const first = fake('old');
+  const next = fake('new', true);
+  life.wireQueue(first.queue);
+  expect(retained).toEqual([['old'], ['old']]);
+  const closing = life.disposeQueue(first.queue);
+  life.wireQueue(next.queue);
+  await closing;
+  first.emit();
+  next.emit();
+  expect(retained).toEqual([['old'], ['old'], ['new'], ['new'], ['new']]);
+  await expect(life.disposeQueue(next.queue)).rejects.toThrow('shutdown');
+  next.emit();
+  expect(retained).toHaveLength(5);
 });

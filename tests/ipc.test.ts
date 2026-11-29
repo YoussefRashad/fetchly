@@ -1,3 +1,4 @@
+import { cookie } from './logins/fixtures';
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -117,6 +118,7 @@ function deps(): HandlerDeps {
     },
     showItem: (p) => void shown.push(p),
     startupNotice: () => 'jobs.json.corrupt-1',
+    oneShot: { hold: () => undefined },
     handoff: { take: () => null, shown: () => false, declined: () => false, close: () => false, peek: () => null, added: () => false },
   };
 }
@@ -1996,7 +1998,7 @@ describe('C3: a url with a control character never reaches the queue or a spawn 
  * M1 (A3, plan 3.2): the `add` rebuild in ipc.ts passes referer null, userAgent null and oneShotLogin false.
  * Nothing the window sends can change them (M2 adds the hand-off path later; this is "handoffId absent").
  */
-describe('add passes referer null, userAgent null and oneShotLogin false (A3, M1)', () => {
+describe('a pasted-link add passes referer null, userAgent null and oneShotLogin false (A3, M1)', () => {
   const NEUTRAL = { referer: null, userAgent: null, oneShotLogin: false };
   const NEW_KEYS = ['referer', 'userAgent', 'oneShotLogin'] as const;
   const gone = () => entryOf({ index: 2, url: '', unavailable: true, reason: 'private' });
@@ -2118,7 +2120,7 @@ describe('add with a handoffId (A3, M2)', () => {
   const GONE = failure(HANDOFF_GONE_TEXT, 'linkProblem');
   const LIVE = 'L'.repeat(22);
   const STORED_PROBE: ProbeResult = { kind: 'media', title: 'Stored', thumbnail: null, heights: [720] };
-  const stored = { url: 'https://stored.example/watch', probe: STORED_PROBE, referer: 'https://stored.example/p', userAgent: 'Stored/1.0' };
+  const stored = { oneShotCookies: null, url: 'https://stored.example/watch', probe: STORED_PROBE, referer: 'https://stored.example/p', userAgent: 'Stored/1.0' };
   const NEUTRAL = { referer: null, userAgent: null, oneShotLogin: false };
 
   /** A slot that knows one live shown id and records every call, in order, with how many jobs the queue held at that moment. */
@@ -2153,6 +2155,40 @@ describe('add with a handoffId (A3, M2)', () => {
       },
     };
   }
+  const MISSING_COOKIE_FIELD = Symbol('missing stored field');
+  it.each([MISSING_COOKIE_FIELD, undefined, null, [], { length: 1 }, [cookie]])('C19 derives one-shot only from a nonempty stored array %#', async value => {
+    const d = deps();
+    const q = d.queue()!;
+    const add = vi.fn< typeof q.add >();
+    const hold = vi.fn();
+    const slot = stubSlot();
+    const fromPeek: Record<string, unknown> = { ...stored, oneShotCookies: value };
+    if (value === MISSING_COOKIE_FIELD) delete fromPeek.oneShotCookies;
+    const handlers = createHandlers({
+      ...d, queue: () => ({ ...q, add }), oneShot: { hold },
+      handoff: { ...slot, peek: () => fromPeek as unknown as ReturnType<typeof d.handoff.peek> },
+    });
+    const result = await handlers.add({ ...request(), handoffId: LIVE });
+    expect(result).toEqual({ ok:true,value:null });
+    const signed = Array.isArray(value) && value.length > 0;
+    expect(add.mock.calls[0]?.[0]).toMatchObject({ oneShotLogin:signed });
+    const callback = add.mock.calls[0]?.[1];
+    if (signed) {
+      expect(callback).toBeTypeOf('function');
+      callback!('job1');
+      expect(hold).toHaveBeenCalledExactlyOnceWith('job1',value);
+    } else expect(callback).toBeUndefined();
+  });
+  it('C19 refuses a pass-2 playlist before mkdir and keeps the slot', async () => {
+    const slot = stubSlot();
+    const folder = join(dir,'uncreated');
+    const d = deps();
+    const handlers = createHandlers({ ...d, handoff:{ ...slot, peek:() => ({ ...stored, probe:list, oneShotCookies:[cookie] }) } });
+    expect(await handlers.add({ ...request({dir:folder}), handoffId:LIVE })).toEqual(BAD);
+    expect(existsSync(folder)).toBe(false);
+    expect(added).toEqual([]);
+    expect(slot.calls).toEqual([]);
+  });
   const handlersWith = (slot: ReturnType<typeof stubSlot>) => createHandlers({ ...deps(), handoff: slot } as unknown as HandlerDeps);
   const withId = (handoffId: unknown, over: Partial<AddRequest> = {}): AddRequest => ({ ...request(over), handoffId }) as AddRequest;
 
@@ -2189,7 +2225,7 @@ describe('add with a handoffId (A3, M2)', () => {
     expect(slot.calls).toEqual([]);
   });
 
-  it('a live string id: the slot is asked once with exactly that id, the stored url, probe, referer and User-Agent are queued, and oneShotLogin is false', async () => {
+  it('a pass-1 live string id: the slot is asked once with exactly that id, the stored url, probe, referer and User-Agent are queued, and oneShotLogin is false', async () => {
     const slot = stubSlot();
     const res = await handlersWith(slot).add(
       withId(LIVE, { url: 'https://window.example/other', probe: list, referer: 'https://evil.example/p', userAgent: 'Evil/1.0', oneShotLogin: true } as Partial<AddRequest>),
@@ -2301,7 +2337,7 @@ describe('add with a handoffId (A3, M2)', () => {
     expect(added[0]).toMatchObject({ probe: STORED_PROBE, selectedIndexes: null });
   });
 
-  it('nothing the window sends on a hand-off add reaches referer, userAgent or oneShotLogin (only the slot supplies the first two)', async () => {
+  it('nothing the window sends on a hand-off add reaches referer, userAgent or oneShotLogin (only the slot supplies these values)', async () => {
     const slot = stubSlot();
     await handlersWith(slot).add(withId(LIVE, { referer: 'https://evil.example/p?q=1', userAgent: 'Evil\r\nX: 1', oneShotLogin: true } as Partial<AddRequest>));
     expect(added[0]).toMatchObject({ referer: stored.referer, userAgent: stored.userAgent, oneShotLogin: false });

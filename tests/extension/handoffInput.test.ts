@@ -1,3 +1,5 @@
+import { toWireCookies } from '../../extension/src/lib/handoffInput';
+import { cookie } from '../logins/fixtures';
 /**
  * Task T9 (A3c): extension/src/lib/handoffInput.ts, plan X12 and X11's field rules. Pure: no clock, no chrome.
  *
@@ -795,4 +797,22 @@ it('A4b builds a maximum-sized button selection, preserving wire order and every
   expect(Buffer.byteLength(JSON.stringify(result.handoff), 'utf8')).toBeLessThan(524_288);
   const menuResult = buildHandoff(menu({ linkUrl: PAGE_URL }), ua, candidates);
   expect(menuResult).toMatchObject({ ok: true, handoff: { source: 'menu', candidates: [] } });
+});
+
+describe('C6 toWireCookies', () => {
+  const raw = { ...cookie, domain: 'A.EXAMPLE', session: true, expirationDate: 2.9, extra: 1 };
+  it('maps only wire fields, preserves order and distinguishes session and persistent expiry', () => {
+    expect(toWireCookies([raw, { ...raw, name: 'next', session: false }]))
+      .toStrictEqual([cookie, { ...cookie, name: 'next', expires: 2 }]);
+  });
+  it('drops malformed and partitioned entries before applying the cap', () => {
+    const broken = Object.defineProperty({ ...raw }, 'domain', { get() { throw Error('unreadable'); } });
+    const bad = [null, false, {}, broken, { ...raw, domain: 9 }, { ...raw, name: ';' }, { ...raw, partitionKey: null },
+      { ...raw, partitionKey: {} }, ...[undefined, null, NaN, Infinity, '7', Symbol(), 2n].map(expirationDate => ({ ...raw, session: false, expirationDate }))];
+    const batch = Array.from({ length: 300 }, () => ({ ...raw, partitionKey: undefined }));
+    expect(toWireCookies([...bad, ...batch])).toEqual(batch.map(() => cookie));
+    expect(toWireCookies([...batch, raw])).toBeNull();
+    expect(toWireCookies(bad)).toEqual([]);
+  });
+  it.each([null, undefined, 3, {}, 'raw'])('returns null for non-array %#', value => expect(toWireCookies(value)).toBeNull());
 });

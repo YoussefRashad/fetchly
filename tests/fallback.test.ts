@@ -1,3 +1,4 @@
+import { cookie } from './logins/fixtures';
 import { readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
 import { LOGIN_REQUIRED, NOT_INSTALLED, PRIVATE, PROTECTED, REGION_BLOCKED, REMOVED, STOPPED_EARLY, TIMED_OUT, serverAnswered, toolReason, UNREACHABLE, UNREADABLE, WEB_PAGE } from '../src/main/appReason';
@@ -133,7 +134,7 @@ describe('Y22–Y26 resolver precedence', () => {
   it.each([media, file, playlist])('returns the page $kind without changing it or trying a candidate', async (page) => {
     const h = button(candidates(1), { url: 'http://localhost/page' });
     const r = scripted([page]);
-    expect(await r.resolve(h, signal())).toStrictEqual({ url: h.url, referer: h.referer, probe: page });
+    expect(await r.resolve(h, signal())).toStrictEqual({ pass: 1, url: h.url, referer: h.referer, probe: page });
     expect(r.probe.mock.calls).toHaveLength(1);
     expect(r.probe.mock.calls[0]?.[3]).toBeUndefined();
   });
@@ -149,7 +150,7 @@ describe('Y22–Y26 resolver precedence', () => {
       expectReason(await rejection(r.resolve(button(candidates(tail.length)), signal())), reason);
     }
     const r = scripted([fail(reason), file]);
-    expect(await r.resolve(button(candidates(1)), signal())).toStrictEqual({ url: candidate(0).url, referer: null, probe: file });
+    expect(await r.resolve(button(candidates(1)), signal())).toStrictEqual({ pass: 1, url: candidate(0).url, referer: null, probe: file });
   });
   it.each([1, 2, 3, 4])('only the first three of %i candidates decide all-protected, ahead of private', async (n) => {
     const tried = Math.min(3, n);
@@ -173,7 +174,7 @@ describe('Y22–Y26 resolver precedence', () => {
       const usable = result.kind === 'media' || (result.kind === 'file' && kind === 'file');
       const r = scripted([ordinary, result, media]);
       const resolved = await r.resolve(button(list, { pageTitle: null }), signal());
-      expect(resolved).toStrictEqual({ url: candidate(usable ? 0 : 1).url, referer: null, probe: usable ? result : media });
+      expect(resolved).toStrictEqual({ pass: 1, url: candidate(usable ? 0 : 1).url, referer: null, probe: usable ? result : media });
       expect(r.probe).toHaveBeenCalledTimes(usable ? 2 : 3);
       if (!usable) {
         const alone = scripted([ordinary, result]);
@@ -185,7 +186,7 @@ describe('Y22–Y26 resolver precedence', () => {
     const first = candidate(0, { url: 'https://CDN.example:443/0', referer: 'https://first.example/frame' });
     const second = candidate(0, { kind: 'hls', referer: 'https://second.example/frame' });
     const r = scripted([ordinary, file]);
-    expect(await r.resolve(button([first, second]), signal())).toStrictEqual({ url: second.url, referer: first.referer, probe: file });
+    expect(await r.resolve(button([first, second]), signal())).toStrictEqual({ pass: 1, url: second.url, referer: first.referer, probe: file });
     expect(r.probe.mock.calls[1]?.[1].referer).toBe(first.referer);
     expect(r.probe).toHaveBeenCalledTimes(2);
   });
@@ -193,7 +194,7 @@ describe('Y22–Y26 resolver precedence', () => {
     const h = button([candidate(0, { url: 'HTTPS://CDN.Example:443/a/../video?sig=test', referer })]);
     const r = scripted([ordinary, media]);
     const resolved = await r.resolve(h, signal());
-    expect(resolved).toStrictEqual({ url: 'https://cdn.example/video?sig=test', referer, probe: { ...media, title: h.pageTitle } });
+    expect(resolved).toStrictEqual({ pass: 1, url: 'https://cdn.example/video?sig=test', referer, probe: { ...media, title: h.pageTitle } });
     const [page, attempt] = r.probe.mock.calls;
     expect(page?.[1]).toStrictEqual({ referer: null, userAgent: h.userAgent });
     expect(page?.[3]).toBeUndefined();
@@ -228,7 +229,7 @@ describe('Y22–Y26 resolver precedence', () => {
     const setTimer = vi.fn(clock.setTimer);
     const p = createResolver({ probe, now: clock.now, setTimer, clearTimer: clock.clearTimer })(h, signal());
     if (result instanceof Error) await expect(p).rejects.toBe(result);
-    else expect(await p).toStrictEqual({ url: h.url, referer: h.referer, probe: result });
+    else expect(await p).toStrictEqual({ pass: 1, url: h.url, referer: h.referer, probe: result });
     expect(probe).toHaveBeenCalledTimes(1);
     expect(probe.mock.calls[0]?.[1]).toStrictEqual({ referer: h.referer, userAgent: h.userAgent });
     expect(probe.mock.calls[0]?.[3]).toBeUndefined();
@@ -316,7 +317,7 @@ describe('Y20 monotonic budget and abort', () => {
     await r.advance(99999);
     r.step(0).resolve(playlist);
     await flush();
-    expect(r.outcomes).toStrictEqual([{ url: button([]).url, referer: null, probe: playlist }]);
+    expect(r.outcomes).toStrictEqual([{ pass: 1, url: button([]).url, referer: null, probe: playlist }]);
     expect(r.clock.pending()).toEqual([]);
   });
   it('uses a candidate that settles at 19999 ms without starting the next', async () => {
@@ -329,7 +330,7 @@ describe('Y20 monotonic budget and abort', () => {
     await flush();
     await r.advance(1);
     expect(r.calls).toHaveLength(2);
-    expect(r.outcomes).toStrictEqual([{ url: candidate(0).url, referer: null, probe: file }]);
+    expect(r.outcomes).toStrictEqual([{ pass: 1, url: candidate(0).url, referer: null, probe: file }]);
   });
   it.each([4999, 5000, 19999, 20000, 20001])('with %i ms available arms exactly the applicable limits', async (available) => {
     const r = timed(2);
@@ -362,7 +363,7 @@ describe('Y20 monotonic budget and abort', () => {
     expect(r.outcomes).toEqual([]);
     r.step(2).resolve(file);
     await flush();
-    expect(r.outcomes).toStrictEqual([{ url: candidate(1).url, referer: null, probe: file }]);
+    expect(r.outcomes).toStrictEqual([{ pass: 1, url: candidate(1).url, referer: null, probe: file }]);
   });
   it.each([media, fail(NOT_INSTALLED), fail(PROTECTED), fail(STOPPED_EARLY)])('ignores late candidate outcome %s', async (late) => {
     const r = timed(2);
@@ -387,7 +388,7 @@ describe('Y20 monotonic budget and abort', () => {
     await r.advance(20000);
     r.step(2).resolve(file);
     await flush();
-    expect(r.outcomes).toStrictEqual([{ url: candidate(1).url, referer: null, probe: file }]);
+    expect(r.outcomes).toStrictEqual([{ pass: 1, url: candidate(1).url, referer: null, probe: file }]);
     await r.advance(5000);
     expect(r.clock.pending()).toEqual([]);
     expect(r.outcomes).toHaveLength(1);
@@ -455,5 +456,24 @@ describe.each([[94_000, 100_000], [10_000, 30_000]] as const)('review-1 #5: cand
     await expect(resolve(h, signal())).rejects.toMatchObject({ reason: TIMED_OUT });
     expect(probe.mock.calls.map(([url]) => url)).toEqual([h.url, candidate(0).url]);
     expect(timers.pending()).toEqual([]);
+  });
+});
+
+describe('C11-C14 resolver', () => {
+  it('retries a menu page with cookies and reports pass 2', async () => {
+    const r = scripted([fail(LOGIN_REQUIRED), media]);
+    const h = button([], { source: 'menu' });
+    expect(await r.resolve(h, signal(), () => [cookie])).toStrictEqual({ url: h.url, referer: null, probe: media, pass: 2 });
+    expect(r.probe.mock.calls[1]?.[4]).toStrictEqual({ tools: 'chain', cookies: [cookie] });
+  });
+  it('keeps button login failure final and probes candidates without signIn', async () => {
+    const login = fail(LOGIN_REQUIRED);
+    const blocked = scripted([login, file]);
+    await expect(blocked.resolve(button(candidates(1)), signal(), () => null)).rejects.toBe(login);
+    expect(blocked.probe).toHaveBeenCalledTimes(1);
+    const r = scripted([ordinary, file]);
+    const result = await r.resolve(button(candidates(1)), signal());
+    expect(result.pass).toBe(1);
+    expect(r.probe.mock.calls.map(args => args.length)).toEqual([3, 4]);
   });
 });

@@ -1,3 +1,4 @@
+import { cookie as validCookie } from '../logins/fixtures';
 // A3 Task T6 (plan 4.4, 4.6, 6, 7): POST /v1/handoff and POST /v1/handoff/result on the real A1 server (real node:http on
 // 127.0.0.1:0, the real A1 routes and pairing store from tests/server/rig.ts), with the real slot (src/main/handoff.ts) behind
 // them on an injected clock, injected ids and a resolver the spec settles by hand.
@@ -43,7 +44,7 @@
 import { change, select } from '../../extension/src/lib/candidateModel';
 import { buildHandoff } from '../../extension/src/lib/handoffInput';
 import { controlledResolver, type ResolutionCall as Call } from '../handoffResolver';
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { toolReason, type AppReason } from '../../src/main/appReason';
 import { createHandoff } from '../../src/main/handoff';
 import { ProbeError, serverAnswered, TIMED_OUT, UNREACHABLE, UNREADABLE, WEB_PAGE, type ProbeHeaders } from '../../src/main/probe';
@@ -385,14 +386,13 @@ describe('POST /v1/handoff: every row that is 400 bad_request, and the slot is n
     ['candidates: a string', body({ candidates: '' })],
     ['candidates: zero', body({ candidates: 0 })],
     ['candidates: false', body({ candidates: false })],
-    // --- cookies: null only in A3 (A3-Q7).
-    ['cookies: the empty array', body({ cookies: [] })],
-    ['cookies: one cookie', body({ cookies: [cookie] })],
-    ['cookies: 300 cookies (the cap of A5, still not accepted here)', body({ cookies: Array.from({ length: 300 }, () => cookie) })],
+    // C2 refuses cookie arrays on a button and malformed menu arrays.
+    ['button cookies: the empty array', body({ source: 'button', referer: null, cookies: [] })],
+    ['button cookies: one cookie', body({ source: 'button', referer: null, cookies: [cookie] })],
     ['cookies: 301 cookies', body({ cookies: Array.from({ length: 301 }, () => cookie) })],
     ['cookies: one null', body({ cookies: [null] })],
     ['cookies: an object', body({ cookies: {} })],
-    ['cookies: a cookie holding the marker', body({ cookies: [{ ...cookie, name: M, value: M }] })],
+    ['cookies: a cookie holding the marker', body({ cookies: [cookie, { ...cookie, name: M, value: M + ';' }] })],
     ['cookies: a string', body({ cookies: 'x' })],
     ['cookies: zero', body({ cookies: 0 })],
     ['cookies: false', body({ cookies: false })],
@@ -438,6 +438,42 @@ describe('POST /v1/handoff: what is accepted, and what the slot is given', () =>
     expect(e.calls).toHaveLength(1);
     expect(e.shows.n).toBe(0);
     expect(e.calls[0]?.url).toBe(GOOD.url);
+  });
+
+  it('C4 accepted and malformed cookie requests expose neither field in output or logs', async () => {
+    const e = await setup();
+    const logs = (['log', 'info', 'warn', 'error', 'debug'] as const).map(method => vi.spyOn(console, method).mockImplementation(() => undefined));
+    try {
+      const malformed = await post(e, HANDOFF, body({ cookies: [{ ...validCookie, value: validCookie.value + ';' }] }));
+      expectError(malformed, 400, 'bad_request');
+      const accepted = await post(e, HANDOFF, body({ cookies: [validCookie] }));
+      expect(accepted.status).toBe(200);
+      const observed = [malformed.body, accepted.body, ...logs.flatMap(log => log.mock.calls)];
+      for (const marker of [validCookie.name, validCookie.value]) expect(JSON.stringify(observed)).not.toContain(marker);
+    } finally {
+      for (const log of logs) log.mockRestore();
+    }
+  });
+  it('C2 refuses an oversized cookie body before validating its rows', async () => {
+    const e = await setup();
+    const rows = [{ ...validCookie, value: 'x'.repeat(LARGE_BODY_LIMIT) }];
+    const reply = await post(e,HANDOFF,body({ cookies:rows }));
+    expectError(reply,413,'too_large');
+    expect(e.calls).toEqual([]);
+  });
+  it.each([0, 1, 300])('accepts %i valid menu cookies', async count => {
+    const e = await setup();
+    const cookies = Array.from({ length: count }, () => validCookie);
+    const reply = await post(e, HANDOFF, body({ cookies }));
+    expect(reply.status).toBe(200);
+    expect(reply.body).not.toContain(validCookie.value);
+    expect(e.calls[0]?.getCookies()).toEqual(cookies);
+  });
+  it.each([true, false])('filters at the original link, including an empty result (keep=%s)', async keep => {
+    const e = await setup();
+    const cookies = [{ ...validCookie, domain: 'other.example' }, { ...validCookie, path: '/miss' }, ...(keep ? [validCookie] : [])];
+    await handoff(e, { cookies });
+    expect(e.calls[0]?.getCookies()).toEqual(keep ? [validCookie] : []);
   });
 
   /** [name, overrides, the headers the probe must get]. The title is not used in A3b, so a title row only has to be accepted. */

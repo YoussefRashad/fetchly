@@ -239,3 +239,12 @@ describe('qualityLabel', () => {
     expect(qualityLabel(makeJob({ actualHeight: 1080 }))).toBe('1080p');
   });
 });
+
+it('C30 treats signed-in failures as known reasons in both languages', () => {
+  for (const language of ['en', 'ar'] as const) {
+    setLanguage(language);
+    for (const text of [appReasonModule.SIGN_IN_HIDDEN, appReasonModule.PLAYLIST_SIGN_IN]) {
+      expect(knownReason(text)).toBeTruthy();
+    }
+  }
+});
