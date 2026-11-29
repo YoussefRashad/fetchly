@@ -1072,14 +1072,15 @@ ul {
   scroll-margin-block-start: calc(var(--head-h) + 8px);
 }
 
+/* Both dialogs share this one rule; each panel places itself at an edge with an automatic margin. The veil comes from
+   --chrome, so it is light in light mode and dark in dark mode. Stacking is render order only. */
 .backdrop {
   position: fixed;
   inset: 0;
-  background: rgb(0 0 0 / 45%);
+  background: color-mix(in srgb, var(--chrome) 62%, transparent);
   display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 20px;
+  align-items: stretch;
+  padding: 0;
 }
 
 .dialog {
@@ -1095,9 +1096,88 @@ ul {
   gap: 12px;
 }
 
+/* Edge panels: full height, square, and only the body scrolls, so the error and the buttons stay at the foot. */
+.dialog.drawer,
+.dialog.sheet {
+  overflow: hidden;
+  max-height: none;
+  block-size: 100%;
+  border-radius: 0;
+  border: 0;
+}
+
+/* Settings: from the start side, over the rail. */
+.dialog.drawer {
+  inline-size: min(470px, 100vw - 56px);
+  margin-inline-end: auto;
+  border-inline-end: 1px solid var(--line);
+  animation: drawer-in 180ms ease-out;
+}
+
+[dir='rtl'] .dialog.drawer {
+  animation-name: drawer-in-rtl;
+}
+
+/* Add: from the end side. */
+.dialog.sheet {
+  inline-size: min(560px, 100vw - 56px);
+  margin-inline-start: auto;
+  border-inline-start: 1px solid var(--line);
+  animation: sheet-in 180ms ease-out;
+}
+
+[dir='rtl'] .dialog.sheet {
+  animation-name: sheet-in-rtl;
+}
+
+/* Enter only: a panel leaves the DOM in the commit that closes it. */
+@keyframes drawer-in {
+  from {
+    transform: translateX(-16px);
+    opacity: 0;
+  }
+}
+
+@keyframes drawer-in-rtl {
+  from {
+    transform: translateX(16px);
+    opacity: 0;
+  }
+}
+
+@keyframes sheet-in {
+  from {
+    transform: translateX(16px);
+    opacity: 0;
+  }
+}
+
+@keyframes sheet-in-rtl {
+  from {
+    transform: translateX(-16px);
+    opacity: 0;
+  }
+}
+
+.dialog-body {
+  flex: 1;
+  min-block-size: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
 .dialog h2,
 .dialog h3 {
   margin: 0;
+}
+
+/* A section heading's icon sits before its text. */
+.dialog h3 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 
 .dialog label {
@@ -1125,12 +1205,31 @@ ul {
 .probe-head {
   display: flex;
   gap: 12px;
-  align-items: center;
+  align-items: start;
 }
 
-.probe-head img {
-  width: 120px;
+/* A fixed 16:9 box for every probe kind, so the header height does not depend on the image. */
+.probe-thumb {
+  flex: none;
+  inline-size: 160px;
+  aspect-ratio: 16 / 9;
   border-radius: 6px;
+  background: var(--track);
+  overflow: hidden;
+}
+
+.probe-thumb img {
+  inline-size: 100%;
+  block-size: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.probe-head strong {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
 }
 
 .entries {
@@ -1192,14 +1291,27 @@ ul {
 .install {
   max-width: 560px;
   margin: 0 auto;
-  padding: 50px 20px;
+  padding: 48px 20px;
+}
+
+.install-card {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
 }
 
 .install ul {
   margin: 14px 0;
 }
 
+/* The lane sits on its own line under the tool's name. */
 .install li {
+  display: grid;
+  gap: 4px;
   padding: 4px 0;
 }
 

@@ -193,12 +193,15 @@ export function App() {
 
   const counts = filterCounts(snapshot.jobs);
   const totals = summary(snapshot.jobs);
+  // While a dialog is open the rail and the frame are inert: Tab and clicks cannot reach the list, the strip, the banners
+  // or the rail behind it.
+  const dialogOpen = settingsAt !== null || adding !== null;
 
   return (
     <div className="app" key={lang}>
-      <Rail filter={filter} counts={counts} onFilter={setFilter} onOpenSettings={() => setSettingsAt({ section: null })} />
+      <Rail filter={filter} counts={counts} onFilter={setFilter} onOpenSettings={() => setSettingsAt({ section: null })} inert={dialogOpen} />
 
-      <div className="frame">
+      <div className="frame" inert={dialogOpen}>
         <UrlBar onProbeStart={onProbeStart} onProbeEnd={onProbeEnd} onProbed={onProbed} shortcutEnabled={adding === null && settingsAt === null} />
         <SummaryStrip summary={totals} />
         <Banners
@@ -217,7 +220,15 @@ export function App() {
       </div>
 
       {settingsAt && (
-        <SettingsDialog settings={settings} onSaved={setSettings} onNotice={setMessage} initialSection={settingsAt.section} onClose={() => setSettingsAt(null)} />
+        <SettingsDialog
+          settings={settings}
+          onSaved={setSettings}
+          onNotice={setMessage}
+          initialSection={settingsAt.section}
+          onClose={() => setSettingsAt(null)}
+          // While the Add sheet is open over it, the drawer can take no focus.
+          inert={adding !== null}
+        />
       )}
       {/* After Settings: both are a fixed .backdrop with no z-index, so the later one paints on top, and a hand-off opens above Settings (plan 4.5 row 7). */}
       {adding && (

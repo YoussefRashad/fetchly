@@ -9,6 +9,8 @@ interface Props {
   counts: Record<Filter, number>;
   onFilter(f: Filter): void;
   onOpenSettings(): void;
+  /** True while a dialog is open: the rail can then take no focus and no click. */
+  inert: boolean;
 }
 
 /**
@@ -16,9 +18,9 @@ interface Props {
  * every width; below 900px the CSS shows icons and badges only. Each filter's name is its aria-label at every width,
  * and its exact count is its description.
  */
-export function Rail({ filter, counts, onFilter, onOpenSettings }: Props) {
+export function Rail({ filter, counts, onFilter, onOpenSettings, inert }: Props) {
   return (
-    <nav className="rail" aria-label={S.railLabel}>
+    <nav className="rail" aria-label={S.railLabel} inert={inert}>
       <div className="rail-brand">
         <LogoMark />
         <span className="rail-name">{S.appName}</span>
