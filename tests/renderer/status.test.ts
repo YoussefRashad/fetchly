@@ -5,6 +5,7 @@ import { knownReason, qualityLabel, reasonText, statusParts, statusText } from '
 import { EN, setLanguage } from '../../src/renderer/src/strings';
 import { fsi } from '../../src/shared/i18n';
 import type { EntryReason } from '../../src/shared/types';
+import * as appReasonModule from '../../src/main/appReason';
 import { classifyError } from '../../src/main/ytdlp/parse';
 import { NEW_REASONS } from '../errorTable';
 import { makeJob } from '../helpers';
@@ -198,15 +199,21 @@ describe('the reasons contract', () => {
     expect([...found].filter((r) => !keys.has(r))).toEqual([]);
   });
 
-  // The promise of the JSDoc on EN.reasons: "every fixed reason of the link probe", by its English text.
+  // The promise of the JSDoc on EN.reasons: "every fixed reason of the link probe", by its English text. Amendment 5
+  // (docs/plans/2026-11-29-phase2-a3-amendment-5.md, section 3): the fixed texts are the string exports of src/main/appReason.ts, so the
+  // case reads them from the module and no longer scans probe.ts.
   it('every fixed reason the link probe throws is a key, in both languages', () => {
-    const src = readFileSync(join(__dirname, '../../src/main/probe.ts'), 'utf8');
     const found = new Set<string>();
-    for (const m of src.matchAll(/new ProbeError\('([^']+)'\)/gu)) found.add(m[1] as string);
-    for (const m of src.matchAll(/^(?:export )?const [A-Z_]+ = '([^']+)';$/gmu)) found.add(m[1] as string);
-    // The six fixed reasons of probe.ts: yt-dlp missing, the time limit, unreadable output, stopped early, no server, a web page.
-    expect(found.size).toBeGreaterThanOrEqual(6);
+    for (const [name, value] of Object.entries(appReasonModule)) {
+      if (typeof value !== 'string') continue;
+      expect(value, name).not.toBe('');
+      found.add(value);
+    }
+    // The fifteen texts of the table: the six of the probe, GENERIC_FAILURE and the eight RULES reasons.
+    expect(found.size).toBeGreaterThanOrEqual(15);
     expect([...found].filter((r) => !keys.has(r))).toEqual([]);
+    setLanguage('ar');
+    for (const r of found) expect(reasonText(r), `Arabic for ${r}`).not.toBe(r);
     for (const r of NEW_REASONS.map(([reason]) => reason)) expect(found.has(r), r).toBe(true);
   });
 

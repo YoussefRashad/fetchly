@@ -13,17 +13,32 @@
 //   look-alike character or a full-width letter; one character more or less, at the start, the end or inside; two texts joined; trailing or
 //   leading whitespace; every tool-text form of the amendment.
 //
-// TEST CONTRACT. The amendment names the exports; the specs fix where they live and their types:
-//   src/main/probe.ts       export const STOPPED_EARLY, UNREADABLE, TIMED_OUT, NOT_INSTALLED, UNREACHABLE, WEB_PAGE: string (plain constants, the
-//                           texts of AM3-2); export function serverAnswered(status: number): string, `server answered ${status}`;
-//                           export function isAppReason(s: unknown): boolean (strict equality, true or false, never another value).
-//   src/main/ytdlp/parse.ts export const PROTECTED, LOGIN_REQUIRED, GENERIC_FAILURE: string; export const RULE_REASONS, the RULES texts in order
-//                           (built as RULES.map, so a new row is an app reason by construction). GENERIC_FAILURE lives with classifyError, which uses it.
-//   Every app text is read from its export, never copied here. The exact texts of the new exports are pinned once, in the first block.
-//   RULES is not exported: its reasons are read through classifyError, with one stderr line per row (inputs, not texts), and a row with no
-//   line here fails the spec ("RULES has an entry this spec has no trigger for").
-import { describe, expect, it } from 'vitest';
-import { isAppReason, NOT_INSTALLED, serverAnswered, STOPPED_EARLY, TIMED_OUT, UNREACHABLE, UNREADABLE, WEB_PAGE } from '../src/main/probe';
+// TEST CONTRACT. Amendment 5 (docs/plans/2026-11-29-phase2-a3-amendment-5.md, AM5-1 to AM5-3) moves the texts; the specs fix where they live and
+// their types (tests/types/appReason.types.ts checks the types with tsc):
+//   src/main/appReason.ts   imports nothing from the project. export type AppReason = string & { readonly [brand]: 'app' }; export type ToolReason =
+//                           string & { readonly [brand]: 'tool' }. One `export const NAME: AppReason` per text of its literal table, fifteen today:
+//                           STOPPED_EARLY, UNREADABLE, TIMED_OUT, NOT_INSTALLED, UNREACHABLE, WEB_PAGE, GENERIC_FAILURE, PROTECTED, LOGIN_REQUIRED,
+//                           REGION_BLOCKED, PRIVATE, REMOVED, DISK_FULL, CANNOT_WRITE, UNSUPPORTED_SITE; and three functions, no other:
+//                           serverAnswered(status: number): AppReason, `server answered ${status}` for every number;
+//                           isAppReason(s: unknown): s is AppReason (strict equality, true or false, never another value; the accepted set is built
+//                           once from the table and nothing adds to it); toolReason(text: string): ToolReason, a pure identity (no coercion, no
+//                           check, no throw). TEXTS, ACCEPTED, SERVER_ANSWERED and mint are not exported.
+//   src/main/probe.ts       re-exports STOPPED_EARLY, UNREADABLE, TIMED_OUT, NOT_INSTALLED, UNREACHABLE, WEB_PAGE, serverAnswered and isAppReason
+//                           (the same run-time values); class ProbeError { readonly reason: string; constructor(reason: AppReason | ToolReason) },
+//                           with `reason` and `message` both the argument.
+//   src/main/ytdlp/parse.ts re-exports PROTECTED, LOGIN_REQUIRED, GENERIC_FAILURE; export const RULE_REASONS: readonly AppReason[], the RULES texts
+//                           in order (built as RULES.map; each row names an export of appReason.ts). GENERIC_FAILURE is still what classifyError uses.
+//   Every app text is read from its export, never copied here. The exact texts of the exports are pinned once, in the first block and in the
+//   amendment 5 block. RULES is not exported: its reasons are read through classifyError, with one stderr line per row (inputs, not texts), and a
+//   row with no line here fails the spec ("RULES has an entry this spec has no trigger for").
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { describe, expect, it, vi } from 'vitest';
+import * as appReasonModule from '../src/main/appReason';
+import { toolReason } from '../src/main/appReason';
+import * as probeModule from '../src/main/probe';
+import { isAppReason, NOT_INSTALLED, ProbeError, serverAnswered, STOPPED_EARLY, TIMED_OUT, UNREACHABLE, UNREADABLE, WEB_PAGE } from '../src/main/probe';
+import * as parseModule from '../src/main/ytdlp/parse';
 import { classifyError, GENERIC_FAILURE, LOGIN_REQUIRED, PROTECTED, RULE_REASONS, ruleIndex } from '../src/main/ytdlp/parse';
 
 /** One yt-dlp stderr line for each entry of RULES, in its order. These are inputs; the reason of each is read from classifyError. */
@@ -360,5 +375,155 @@ describe('isAppReason: false for every tool-text form (AM3-2, AM3-5)', () => {
     expect(reason).toBe(GENERIC_FAILURE);
     expect(isAppReason(reason)).toBe(true);
     expect(isAppReason(classifyError(`ERROR: ${UNREACHABLE}`).reason)).toBe(true);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------------------
+// Amendment 5 (docs/plans/2026-11-29-phase2-a3-amendment-5.md, AM5-1 to AM5-3 and section 3).
+
+/** The string exports of src/main/appReason.ts: [name, text]. */
+const stringExports = (): [string, string][] =>
+  Object.entries(appReasonModule as Record<string, unknown>).flatMap(([name, value]): [string, string][] => (typeof value === 'string' ? [[name, value]] : []));
+/** The function exports of src/main/appReason.ts, by name. */
+const functionExports = (): string[] =>
+  Object.entries(appReasonModule)
+    .filter(([, value]) => typeof value === 'function')
+    .map(([name]) => name)
+    .sort();
+
+/** AM5-1: the table's fifteen keys and texts (the six probe constants, GENERIC_FAILURE, PROTECTED, LOGIN_REQUIRED and the six other RULES reasons). */
+const TABLE: Record<string, string> = {
+  STOPPED_EARLY: 'yt-dlp stopped before it could read the link. Try again.',
+  UNREADABLE: 'could not read the video information',
+  TIMED_OUT: 'timed out reading the link',
+  NOT_INSTALLED: 'yt-dlp is not installed',
+  UNREACHABLE: 'could not reach the server',
+  WEB_PAGE: 'this link is a web page, not a file',
+  GENERIC_FAILURE: 'download failed',
+  PROTECTED: 'protected',
+  LOGIN_REQUIRED: 'login required',
+  REGION_BLOCKED: 'unavailable in region',
+  PRIVATE: 'private',
+  REMOVED: 'removed',
+  DISK_FULL: 'disk full',
+  CANNOT_WRITE: 'cannot write to folder',
+  UNSUPPORTED_SITE: 'unsupported site',
+};
+
+describe('appReason.ts: the exports (AM5-1)', () => {
+  it('exports one string per text of the table, each under its name, and no other string', () => {
+    expect(Object.fromEntries(stringExports())).toStrictEqual(TABLE);
+  });
+
+  it('exports exactly three functions: serverAnswered, isAppReason and toolReason (no minting function)', () => {
+    expect(functionExports()).toStrictEqual(['isAppReason', 'serverAnswered', 'toolReason']);
+  });
+
+  it('does not export TEXTS, ACCEPTED, SERVER_ANSWERED or mint', () => {
+    for (const name of ['TEXTS', 'ACCEPTED', 'SERVER_ANSWERED', 'mint', 'APP_REASONS']) expect(Object.keys(appReasonModule), name).not.toContain(name);
+  });
+
+  it('every string export and every RULE_REASONS entry satisfies isAppReason', () => {
+    const all = stringExports();
+    expect(all.length).toBe(15);
+    for (const [name, text] of all) expect(isAppReason(text), name).toBe(true);
+    for (const [i, text] of [...RULE_REASONS].entries()) expect(isAppReason(text), `RULE_REASONS[${i}]`).toBe(true);
+  });
+
+  it('every app text of the older exports (AM3-2) is one of the string exports: the accepted set is the table, text for text', () => {
+    const texts = new Set(stringExports().map(([, text]) => text));
+    for (const [name, text] of appTexts()) expect(texts.has(text), name).toBe(true);
+    expect(new Set(appTexts().map(([, text]) => text))).toStrictEqual(texts);
+  });
+
+  it('RULE_REASONS names the exports of appReason.ts in RULES order (AM5-2)', () => {
+    const m = appReasonModule;
+    expect([...RULE_REASONS]).toStrictEqual([m.PROTECTED, m.LOGIN_REQUIRED, m.REGION_BLOCKED, m.PRIVATE, m.REMOVED, m.DISK_FULL, m.CANNOT_WRITE, m.UNSUPPORTED_SITE]);
+  });
+
+  it('probe.ts and ytdlp/parse.ts re-export the same run-time values (AM5-2; section 1, every name they export today)', () => {
+    for (const name of ['STOPPED_EARLY', 'UNREADABLE', 'TIMED_OUT', 'NOT_INSTALLED', 'UNREACHABLE', 'WEB_PAGE', 'serverAnswered', 'isAppReason'] as const) {
+      expect(probeModule[name], `probe.ts ${name}`).toBe(appReasonModule[name]);
+    }
+    for (const name of ['PROTECTED', 'LOGIN_REQUIRED', 'GENERIC_FAILURE'] as const) expect(parseModule[name], `parse.ts ${name}`).toBe(appReasonModule[name]);
+  });
+
+  it('the regular expression of serverAnswered is the one of AM3-2, word for word, in appReason.ts (AM5-1: its source is unchanged)', () => {
+    const src = readFileSync(join(__dirname, '../src/main/appReason.ts'), 'utf8');
+    expect(src.split('/^server answered [1-9][0-9]{2}$/').length - 1).toBe(1);
+  });
+});
+
+describe('toolReason (AM5-1): a pure identity at run time', () => {
+  it('returns its argument unchanged, the same value, for a string', () => {
+    for (const text of ['', 'x', 'HTTP Error 404: Not Found', UNREADABLE, PROTECTED, serverAnswered(404), 'a'.repeat(5000)]) expect(toolReason(text)).toBe(text);
+  });
+
+  it('returns a non-string unchanged: no coercion, no check, no throw', () => {
+    const object = { toString: () => 'private' };
+    const boxed = new String('private');
+    const symbol = Symbol('private');
+    const fn = (): string => 'private';
+    for (const v of [5, 0, NaN, null, undefined, true, object, boxed, symbol, fn, ['private'], 10n]) {
+      expect(() => toolReason(v as unknown as string), String(typeof v)).not.toThrow();
+      expect(Object.is(toolReason(v as unknown as string), v), String(typeof v)).toBe(true);
+    }
+  });
+
+  it('isAppReason(toolReason("x")) is false, and isAppReason answers the same before and after toolReason calls', () => {
+    const probe = ['x', 'HTTP Error 404: Not Found', 'private ', 'server answered 99', ...Object.values(TABLE)];
+    const before = probe.map((s) => isAppReason(s));
+    expect(isAppReason(toolReason('x'))).toBe(false);
+    for (const s of probe) toolReason(s);
+    for (let i = 0; i < 50; i += 1) toolReason(`tool line ${i}`);
+    expect(probe.map((s) => isAppReason(s))).toStrictEqual(before);
+    expect(isAppReason('x')).toBe(false);
+    expect(isAppReason('tool line 7')).toBe(false);
+    for (const text of Object.values(TABLE)) expect(isAppReason(toolReason(text)), text).toBe(true);
+  });
+});
+
+describe('serverAnswered outside 100 to 999 (AM5-1: typed AppReason, but not an app reason)', () => {
+  it('serverAnswered(99) and serverAnswered(1000) keep their text and are not app reasons', () => {
+    expect(serverAnswered(99)).toBe('server answered 99');
+    expect(serverAnswered(1000)).toBe('server answered 1000');
+    expect(isAppReason(serverAnswered(99))).toBe(false);
+    expect(isAppReason(serverAnswered(1000))).toBe(false);
+  });
+
+  it('keeps its text for every number, and only 100 to 999 is an app reason, before and after the others were built', () => {
+    for (const n of [0, -1, -404, 1, 10, 99, 1000, 4040, 404.5, NaN, Infinity, -Infinity, 1e21]) {
+      expect(serverAnswered(n), String(n)).toBe(`server answered ${n}`);
+      expect(isAppReason(serverAnswered(n)), String(n)).toBe(false);
+    }
+    expect(isAppReason(serverAnswered(100))).toBe(true);
+    expect(isAppReason(serverAnswered(999))).toBe(true);
+  });
+});
+
+describe('ProbeError (AM5-3)', () => {
+  it('new ProbeError(X).reason === X for an app reason and for a tool reason; the message is X and the name is ProbeError', () => {
+    const tool = toolReason('ERROR: [youtube] abc: Video unavailable');
+    for (const x of [UNREADABLE, PROTECTED, serverAnswered(404), appReasonModule.PRIVATE, tool, toolReason('')]) {
+      const e = new ProbeError(x);
+      expect(e.reason, x).toBe(x);
+      expect(e.message, x).toBe(x);
+      expect(e.name).toBe('ProbeError');
+      expect(e).toBeInstanceOf(Error);
+      expect(typeof e.reason).toBe('string');
+    }
+  });
+});
+
+describe('no load-order dependence (AM5-1; section 6)', () => {
+  it('a fresh appReason.ts, imported alone, already accepts UNREADABLE and every text of its table', async () => {
+    vi.resetModules();
+    const fresh = await import('../src/main/appReason');
+    expect(fresh).not.toBe(appReasonModule);
+    expect(fresh.isAppReason(fresh.UNREADABLE)).toBe(true);
+    expect(fresh.isAppReason('could not read the video information')).toBe(true);
+    for (const text of Object.values(TABLE)) expect(fresh.isAppReason(text), text).toBe(true);
+    expect(fresh.isAppReason(fresh.serverAnswered(404))).toBe(true);
+    expect(fresh.isAppReason('x')).toBe(false);
   });
 });

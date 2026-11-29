@@ -27,22 +27,28 @@
 // is the fixed text and holds no marker. That case stays.
 //
 // AMENDMENT 3 (docs/plans/2026-11-25-phase2-a3-amendment-3.md, AM3-1 and AM3-5; it wins over the frozen plan's X19 and T6, and over amendment 2): the slot
-// passes a probe_failed message only when it is an app reason (isAppReason, src/main/probe.ts: RULE_REASONS, GENERIC_FAILURE, the probe.ts texts and
-// `server answered N`); any tool line becomes UNREADABLE. T6's "a probe_failed body holds only the X19 message" stays true.
+// passes a probe_failed message only when it is an app reason (isAppReason; under amendment 5 the texts and isAppReason live in src/main/appReason.ts,
+// re-exported by src/main/probe.ts and src/main/ytdlp/parse.ts: RULE_REASONS, GENERIC_FAILURE, the six probe texts and `server answered N`); any tool
+// line becomes UNREADABLE. T6's "a probe_failed body holds only the X19 message" stays true.
 //   added:      a probe_failed body for tool text (`mailto:`, `javascript:`, `data:`, `C:report.txt`, a host and a port, an address, a host name, Arabic
 //               text, a clean line) holds UNREADABLE and no marker; for an app reason (TIMED_OUT, UNREACHABLE, WEB_PAGE, serverAnswered(503), GENERIC_FAILURE
 //               and each RULE_REASONS text but protected and login required) it holds the reason; each app text is read from its export.
 //   superseded: (1) the OUTCOMES row "probe_failed with a clean reason": `HTTP Error 404: Not Found` was the message and is now UNREADABLE;
 //               (2) the case "a probe_failed body holds the tool's own words when they pass X19 ... (the documented residual)":
 //               `ERROR: [youtube] dQw4w9WgXcQ: Video unavailable` is now UNREADABLE.
+//
+// AMENDMENT 5 (docs/plans/2026-11-29-phase2-a3-amendment-5.md, section 3): `new ProbeError(x)` takes an AppReason or a ToolReason. An app text here
+// is an exported constant or appText (tests/helpers.ts); a tool or attacker text goes through toolReason. No expectation changed.
 //   unchanged:  every other case; `private` and `protected` are app reasons, so the cases that use them read what they read before.
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { toolReason, type AppReason } from '../../src/main/appReason';
 import { createHandoff } from '../../src/main/handoff';
 import { ProbeError, serverAnswered, TIMED_OUT, UNREACHABLE, UNREADABLE, WEB_PAGE, type ProbeHeaders } from '../../src/main/probe';
 import { a3Routes } from '../../src/main/server/handoffRoutes';
 import { GENERIC_FAILURE, RULE_REASONS } from '../../src/main/ytdlp/parse';
 import { BODY_LIMIT, LARGE_BODY_LIMIT, REQUEST_ID_RE, type Handoff } from '../../src/shared/protocol';
 import type { ProbeResult } from '../../src/shared/types';
+import { appText } from '../helpers';
 import { FakeClock, ORIGIN_A, ORIGIN_B } from './fakes';
 import { send, type RawReply } from './rawHttp';
 import { bootServer, stopAll, type Booted } from './rig';
@@ -595,7 +601,7 @@ describe('POST /v1/handoff: not_ready and busy (4.4, 4.6)', () => {
   it('after the slot ended, the same URL is a new hand-off (12: sent twice)', async () => {
     const e = await setup();
     await handoff(e);
-    e.calls[0]?.reject(new ProbeError('private'));
+    e.calls[0]?.reject(new ProbeError(appText('private')));
     await settle();
     const second = await handoff(e);
     expect(e.calls).toHaveLength(2);
@@ -721,7 +727,7 @@ describe('POST /v1/handoff/result: pending, done, and the 404 cases', () => {
     [
       'protected',
       async (e) => {
-        e.calls[0]?.reject(new ProbeError('protected'));
+        e.calls[0]?.reject(new ProbeError(appText('protected')));
         await settle();
       },
       { state: 'done', outcome: 'protected', message: '' },
@@ -729,7 +735,7 @@ describe('POST /v1/handoff/result: pending, done, and the 404 cases', () => {
     [
       'login_required',
       async (e) => {
-        e.calls[0]?.reject(new ProbeError('login required'));
+        e.calls[0]?.reject(new ProbeError(appText('login required')));
         await settle();
       },
       { state: 'done', outcome: 'login_required', message: 'sign in needed' },
@@ -737,7 +743,7 @@ describe('POST /v1/handoff/result: pending, done, and the 404 cases', () => {
     [
       'probe_failed with a tool line (a clean reason): the fixed text (AM3-5, supersedes "a clean reason")',
       async (e) => {
-        e.calls[0]?.reject(new ProbeError('HTTP Error 404: Not Found'));
+        e.calls[0]?.reject(new ProbeError(toolReason('HTTP Error 404: Not Found')));
         await settle();
       },
       { state: 'done', outcome: 'probe_failed', message: UNREADABLE },
@@ -753,7 +759,7 @@ describe('POST /v1/handoff/result: pending, done, and the 404 cases', () => {
     [
       'probe_failed with a reason that holds a link: the fixed text',
       async (e) => {
-        e.calls[0]?.reject(new ProbeError(`failed for ${GOOD.url}?token=1`));
+        e.calls[0]?.reject(new ProbeError(toolReason(`failed for ${GOOD.url}?token=1`)));
         await settle();
       },
       { state: 'done', outcome: 'probe_failed', message: UNREADABLE },
@@ -791,7 +797,7 @@ describe('POST /v1/handoff/result: pending, done, and the 404 cases', () => {
   it('a done result is 200 at 329 999 ms after done and 404 unknown_request at 330 000 ms', async () => {
     const e = await setup();
     const requestId = await handoff(e);
-    e.calls[0]?.reject(new ProbeError('private'));
+    e.calls[0]?.reject(new ProbeError(appText('private')));
     await settle();
     e.slotClock.advance(RETAIN_MS - 1);
     expect(json(await poll(e, requestId))).toEqual({ state: 'done', outcome: 'probe_failed', message: 'private' });
@@ -804,7 +810,7 @@ describe('POST /v1/handoff/result: pending, done, and the 404 cases', () => {
     const requestId = await handoff(e);
     expectError(await poll(e, requestId, asOther(e)), 404, 'unknown_request');
     expect(json(await poll(e, requestId))).toEqual({ state: 'pending' });
-    e.calls[0]?.reject(new ProbeError('protected'));
+    e.calls[0]?.reject(new ProbeError(appText('protected')));
     await settle();
     expectError(await poll(e, requestId, asOther(e)), 404, 'unknown_request');
     expect(json(await poll(e, requestId))).toEqual({ state: 'done', outcome: 'protected', message: '' });
@@ -917,8 +923,8 @@ describe('what the routes answer never holds a request value (6)', () => {
   });
 
   it.each<[string, unknown]>([
-    ['protected', new ProbeError('protected')],
-    ['login required', new ProbeError('login required')],
+    ['protected', new ProbeError(appText('protected'))],
+    ['login required', new ProbeError(appText('login required'))],
   ])('the result of a %s probe holds only its fixed message', async (_name, error) => {
     const e = await setup();
     const requestId = await handoff(e, hostile());
@@ -931,7 +937,7 @@ describe('what the routes answer never holds a request value (6)', () => {
   it('a probe_failed body holds only the X19 message: a reason with a link and the marker gives the fixed text', async () => {
     const e = await setup();
     const requestId = await handoff(e, hostile());
-    e.calls[0]?.reject(new ProbeError(`failed for ${hostile()['url'] as string}`));
+    e.calls[0]?.reject(new ProbeError(toolReason(`failed for ${hostile()['url'] as string}`)));
     await settle();
     const reply = await poll(e, requestId);
     expect(json(reply)).toEqual({ state: 'done', outcome: 'probe_failed', message: UNREADABLE });
@@ -941,7 +947,7 @@ describe('what the routes answer never holds a request value (6)', () => {
   it('a probe_failed body holds no path and no query either (AM2-1): a reason with a path, a query and the marker but no scheme gives the fixed text', async () => {
     const e = await setup();
     const requestId = await handoff(e, hostile());
-    e.calls[0]?.reject(new ProbeError(`failed for a.example/${M}?token=${M}`));
+    e.calls[0]?.reject(new ProbeError(toolReason(`failed for a.example/${M}?token=${M}`)));
     await settle();
     const reply = await poll(e, requestId);
     expect(json(reply)).toEqual({ state: 'done', outcome: 'probe_failed', message: UNREADABLE });
@@ -951,7 +957,7 @@ describe('what the routes answer never holds a request value (6)', () => {
   it('AM3-5 (supersedes the documented residual): a probe_failed body holds the fixed text for the tool\'s own words with a video id, and nothing of the request', async () => {
     const e = await setup();
     const requestId = await handoff(e, hostile());
-    e.calls[0]?.reject(new ProbeError('ERROR: [youtube] dQw4w9WgXcQ: Video unavailable'));
+    e.calls[0]?.reject(new ProbeError(toolReason('ERROR: [youtube] dQw4w9WgXcQ: Video unavailable')));
     await settle();
     const reply = await poll(e, requestId);
     expect(json(reply)).toEqual({ state: 'done', outcome: 'probe_failed', message: UNREADABLE });
@@ -971,7 +977,7 @@ describe('what the routes answer never holds a request value (6)', () => {
   ])('AM3-1: a probe_failed body for the tool text (%s) holds the fixed text and nothing of the request', async (_name, text) => {
     const e = await setup();
     const requestId = await handoff(e, hostile());
-    e.calls[0]?.reject(new ProbeError(text));
+    e.calls[0]?.reject(new ProbeError(toolReason(text)));
     await settle();
     const reply = await poll(e, requestId);
     expect(json(reply)).toEqual({ state: 'done', outcome: 'probe_failed', message: UNREADABLE });
@@ -979,13 +985,13 @@ describe('what the routes answer never holds a request value (6)', () => {
   });
 
   // Each text is read from its export; a thunk, so a missing export fails its own case and not the whole file.
-  it.each<[string, () => string]>([
+  it.each<[string, () => AppReason]>([
     ['UNREACHABLE', () => UNREACHABLE],
     ['WEB_PAGE', () => WEB_PAGE],
     ['GENERIC_FAILURE', () => GENERIC_FAILURE],
     ['serverAnswered(404)', () => serverAnswered(404)],
-    ['RULE_REASONS[2] (past protected and login required)', () => [...RULE_REASONS][2] as string],
-    ['RULE_REASONS[6]', () => [...RULE_REASONS][6] as string],
+    ['RULE_REASONS[2] (past protected and login required)', () => appText([...RULE_REASONS][2] as string)],
+    ['RULE_REASONS[6]', () => appText([...RULE_REASONS][6] as string)],
   ])('AM3-1: a probe_failed body for the app reason %s holds the reason, and nothing of the request', async (_name, text) => {
     const e = await setup();
     const requestId = await handoff(e, hostile());

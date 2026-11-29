@@ -34,7 +34,8 @@ extension --HTTP POST 127.0.0.1:<port>--> main (local server)
 | `engines/file.ts` | aria2 daemon and JSON-RPC client |
 | `engines/engine.ts` | Engine interface shared by both |
 | `ytdlp/args.ts`, `ytdlp/parse.ts` | yt-dlp argument building and output parsing |
-| `probe.ts` | URL validation and "what is this link" probe (takes the hand-off's Referer and User-Agent; a timeout, cap or abort ends it by a tree kill); exports the fixed reason texts and `isAppReason`, the allowlist of the hand-off's `probe_failed` message (X19) |
+| `probe.ts` | URL validation and "what is this link" probe (takes the hand-off's Referer and User-Agent; a timeout, cap or abort ends it by a tree kill); `ProbeError`, built only from an `AppReason` or a `ToolReason`; re-exports the probe's reason texts, `serverAnswered` and `isAppReason`, which live in `appReason.ts` |
+| `appReason.ts` | X19: every fixed reason text (one `as const` table, `TEXTS`), exported as the branded `AppReason`; `isAppReason`, the allowlist of the hand-off's `probe_failed` message, built once from that table; `serverAnswered`; `toolReason`, which marks a text that may be a tool's own line (`ToolReason`). Imports nothing from the project |
 | `handoff.ts` | ⚠ The hand-off slot (one browser hand-off at a time, probe to dialog) and the result table the extension polls |
 | `windowRecovery.ts` | Shows the window; reloads one whose renderer crashed; `closed` and crash callbacks that ignore a replaced window |
 | `extras.ts` | Per-job headers (`headersFor`: Referer and User-Agent) and the sign-in step behind `QueueDeps.extrasFor` |
@@ -79,9 +80,10 @@ extension --HTTP POST 127.0.0.1:<port>--> main (local server)
 |---|---|
 | `tests/` | Vitest specs mirroring `src/main` (`jobs/`, `engines/`, `server/`, `ytdlp/`, `renderer/`), and `extension/` for the extension |
 | `tests/fakes/` | `fake-ytdlp.mjs` (scripted child process) and `fake-aria2.ts` (in-process RPC stand-in) |
-| `tests/helpers.ts`, `tests/wait.ts` | `makeJob`, `makeSettings`, `waitFor`, `sleep` |
-| `tests/appReason.test.ts` | `isAppReason`: only Fetchly's own fixed probe reasons pass (X19); every tool-text form fails |
-| `tests/guards/probeReasons.test.ts` | Guard spec: walks the `.ts` files under `src/main/` with the TypeScript compiler API and fails on a `new ProbeError(...)` or `killOnce(...)` argument that is not an app-reason constant, a `serverAnswered(...)` call (or `?:`/`??` of those) or, in `new ProbeError(...)` only, a named dynamic site; catches honest mistakes, not a security boundary (AM4-1) |
+| `tests/helpers.ts`, `tests/wait.ts` | `makeJob`, `makeSettings`, `appText` (an app text typed `AppReason` for a spec's `ProbeError`; throws on anything `isAppReason` refuses), `waitFor`, `sleep` |
+| `tests/appReason.test.ts` | `isAppReason`: only Fetchly's own fixed reasons pass (X19); every tool-text form fails; `toolReason` and `ProbeError` keep their text |
+| `tests/guards/appReasonBrand.test.ts` | Guard spec (amendment 5): parses every `.ts` and `.tsx` file under `src/` with `ts.createSourceFile` and checks what `tsc` cannot: `toolReason` called once, only in `probe.ts`; no assertion or type predicate naming `AppReason` or `ToolReason` outside `appReason.ts`; no subclass of `ProbeError`; the accepted set built once from `TEXTS`. Catches honest mistakes, not a security boundary |
+| `tests/types/` | Types-only files (`*.types.ts`), checked by `npm run typecheck` and never run by Vitest; `appReason.types.ts` pins what `tsc` rejects and accepts as a `ProbeError` argument |
 | `e2e/real/` | Opt-in Playwright driver for the manual checklist (real sites, real tools) |
 | `.github/workflows/ci.yml` | Typecheck, lint, test, build on Windows, Node 22 and 24 |
 | `docs/` | Manual checklists (living), screenshots, `superpowers/` design spec and frozen plans |

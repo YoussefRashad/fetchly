@@ -62,19 +62,22 @@ within 10 s, the window went away before showing the dialog, or the app quit), `
 (A4, A6). `message` is `''` except for `login_required` and `probe_failed`.
 
 The `probe_failed` `message` takes this path (X19): `safeMessage` (`src/main/handoff.ts`) gives the probe's reason
-(`ProbeError.reason`) only when `isAppReason` (`src/main/probe.ts`) says it is word for word one of Fetchly's own fixed
+(`ProbeError.reason`) only when `isAppReason` (`src/main/appReason.ts`, re-exported by `src/main/probe.ts`) says it is
+word for word one of Fetchly's own fixed
 texts; anything else gives `could not read the video information` (`UNREADABLE`). The test is `===`, with no trim, case
 fold or normalisation, so no tool text leaves the app: yt-dlp's last error line, a host, a video id, a path or a query
 all give `UNREADABLE`. The result entry holds the message, the route returns it as `200 { state: 'done', ... }`, and the
-server writes that JSON. The fixed texts, and where each comes from:
+server writes that JSON. Every fixed text is a key of one `as const` table, `TEXTS` in `src/main/appReason.ts`, and is
+exported from there; `probe.ts` and `ytdlp/parse.ts` re-export the names below with the same values. The fixed texts,
+and where each is used:
 
 | Text | Source |
 |---|---|
-| The reasons of the `RULES` rows: `protected`, `login required`, `unavailable in region`, `private`, `removed`, `disk full`, `cannot write to folder`, `unsupported site` | `RULE_REASONS` (`src/main/ytdlp/parse.ts`, built from `RULES`, so a new row is included); `PROTECTED` and `LOGIN_REQUIRED` name the first two |
-| `download failed` | `GENERIC_FAILURE` (`parse.ts`): `classifyError` when no `ERROR:` line has a message |
-| `yt-dlp stopped before it could read the link. Try again.`, `could not read the video information`, `timed out reading the link`, `yt-dlp is not installed` | `STOPPED_EARLY`, `UNREADABLE`, `TIMED_OUT`, `NOT_INSTALLED` (`src/main/probe.ts`) |
-| `could not reach the server`, `this link is a web page, not a file` | `UNREACHABLE`, `WEB_PAGE` (`probe.ts`): the plain-file request |
-| `server answered N`, N from 100 to 999 | `serverAnswered(status)` (`probe.ts`); `isAppReason` accepts exactly `/^server answered [1-9][0-9]{2}$/`. N is the one value chosen outside Fetchly (the status the site sent) |
+| The reasons of the `RULES` rows: `protected`, `login required`, `unavailable in region`, `private`, `removed`, `disk full`, `cannot write to folder`, `unsupported site` | `PROTECTED`, `LOGIN_REQUIRED`, `REGION_BLOCKED`, `PRIVATE`, `REMOVED`, `DISK_FULL`, `CANNOT_WRITE`, `UNSUPPORTED_SITE` (`appReason.ts`), one per row of `RULES` (`src/main/ytdlp/parse.ts`); `RULE_REASONS` is built from `RULES`. `parse.ts` re-exports the first two |
+| `download failed` | `GENERIC_FAILURE` (`appReason.ts`, re-exported by `parse.ts`): `classifyError` when no `ERROR:` line has a message |
+| `yt-dlp stopped before it could read the link. Try again.`, `could not read the video information`, `timed out reading the link`, `yt-dlp is not installed` | `STOPPED_EARLY`, `UNREADABLE`, `TIMED_OUT`, `NOT_INSTALLED` (`appReason.ts`, re-exported by `src/main/probe.ts`) |
+| `could not reach the server`, `this link is a web page, not a file` | `UNREACHABLE`, `WEB_PAGE` (`appReason.ts`, re-exported by `probe.ts`): the plain-file request |
+| `server answered N`, N from 100 to 999 | `serverAnswered(status)` (`appReason.ts`, re-exported by `probe.ts`); `isAppReason` accepts exactly `/^server answered [1-9][0-9]{2}$/`. N is the one value chosen outside Fetchly (the status the site sent) |
 
 A tool line that is exactly one of these texts passes, since what reaches the page is then Fetchly's own text.
 `unsupported site` is on the list although `probeUrl` never throws it (a link yt-dlp calls unsupported is tried as a
@@ -83,14 +86,21 @@ pass through `safeMessage`: they become their own outcomes. The checks that came
 units, no control or bidi character, no `://`, none of `/ \ ? # & = %`) stay in front of the list as defence in depth.
 
 The app's own add dialog is not filtered: `linkProblem` (`describe`, `src/main/ipc.ts`) still carries the raw
-`ProbeError.reason`, tool text included, to the renderer. The guard spec `tests/guards/probeReasons.test.ts` checks each
-`new ProbeError(...)` and `killOnce(...)` in the `.ts` files under `src/main/`. Its argument must be one of the nine named
-constants (`STOPPED_EARLY`, `UNREADABLE`, `TIMED_OUT`, `NOT_INSTALLED`, `UNREACHABLE`, `WEB_PAGE`, `GENERIC_FAILURE`,
-`PROTECTED`, `LOGIN_REQUIRED`), a `serverAnswered(...)` call, a `?:` or `??` whose branches are such forms, or, for
-`new ProbeError(...)` only, one of three pinned dynamic sites, each declared once and used once. The other `RULES` texts
-reach a `ProbeError` only through `classifyError`'s site. So an
-honest mistake fails the test instead of silently falling to `UNREADABLE`. It need not catch deliberate obfuscation
-(amendment 4, AM4-4; listed in `TODO.md`). It is not a security boundary; `isAppReason` in `safeMessage` is.
+`ProbeError.reason`, tool text included, to the renderer.
+
+How a new reason stays visible (amendment 5). `isAppReason` accepts the texts of `TEXTS` (a set built once from that
+literal when `appReason.ts` loads; nothing adds to it) and the `server answered N` pattern. The exported texts are typed
+`AppReason`, a branded `string`. `ProbeError`'s constructor (`probe.ts`) takes only an `AppReason` or a `ToolReason`,
+and its `reason` is a `readonly` `string`. `toolReason(text)` marks a text that may be a tool's own line; it is an
+identity at run time, and its one use under `src/` is `classifyError`'s site in `probeUrl`. So `npm run typecheck`
+rejects a `ProbeError` (or, inside the probe's `run`, a `killOnce`) built from a literal, a template or any plain
+`string`, and a `RULES` row whose reason is not an export of `appReason.ts`; `tests/types/appReason.types.ts` pins the
+forms that can be written from outside. The guard spec `tests/guards/appReasonBrand.test.ts` checks what `tsc` cannot,
+in every `.ts` and `.tsx` file under `src/`: `toolReason` is imported and called once, only in `probe.ts`; no `as` or
+angle-bracket assertion and no type predicate names `AppReason` or `ToolReason` outside `appReason.ts`; no class
+extends `ProbeError`; the accepted set is built only from `TEXTS`. So an honest mistake fails a gate instead of
+silently falling to `UNREADABLE`. Neither `tsc` nor the guard catches the accepted limits listed in `TODO.md`
+(amendment 5, AM5-6). Neither is a security boundary; `isAppReason` in `safeMessage` is.
 
 The extension turns these answers into toasts (`extension/src/lib/handoff.ts`, by status and token together, never by
 the status alone):

@@ -36,7 +36,7 @@ import { InvalidUrl, ProbeError, validateUrl as realValidateUrl, type ProbeHeade
 import { parseProbe } from '../src/main/ytdlp/parse';
 import type { Handoff } from '../src/shared/protocol';
 import type { AddRequest, EngineStatus, FetchlyApi, HandoffOffer, Job, ProbeResult } from '../src/shared/types';
-import { makeSettings } from './helpers';
+import { appText, makeSettings } from './helpers';
 import { FakeClock, makeIpcServerFixture } from './server/fakes';
 
 /** The text of plan 4.5 and 10 (A3b): sent by main, translated through S.reasons. */
@@ -705,7 +705,7 @@ describe('the handlers hold no hand-off state of their own', () => {
 
   it('a probe that failed leaves nothing for add: its id never existed', async () => {
     slot.accept(STORED, PAIRING);
-    calls[0]?.reject(new ProbeError('private'));
+    calls[0]?.reject(new ProbeError(appText('private')));
     await settle();
     expect(await handlers().add(request('H'.repeat(22)))).toStrictEqual(GONE);
   });

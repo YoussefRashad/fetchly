@@ -5,43 +5,18 @@ import type { Exe } from './engines/media';
 import { killTree } from './killTree';
 import { sanitizeFileName } from './naming';
 import { probeArgs, sendableHeaders } from './ytdlp/args';
-import { classifyError, GENERIC_FAILURE, parseProbe, RULE_REASONS, ruleIndex } from './ytdlp/parse';
+import { NOT_INSTALLED, serverAnswered, STOPPED_EARLY, TIMED_OUT, toolReason, UNREACHABLE, UNREADABLE, WEB_PAGE, type AppReason, type ToolReason } from './appReason';
+import { classifyError, parseProbe, ruleIndex } from './ytdlp/parse';
+
+// The link probe's fixed reason texts, serverAnswered and isAppReason live in appReason.ts (amendment 5, AM5-2); they
+// are re-exported here with the same run-time values.
+export { isAppReason, NOT_INSTALLED, serverAnswered, STOPPED_EARLY, TIMED_OUT, UNREACHABLE, UNREADABLE, WEB_PAGE } from './appReason';
 
 export class InvalidUrl extends Error {
   constructor() {
     super('not an http(s) link');
     this.name = 'InvalidUrl';
   }
-}
-
-/** Why a link cannot be added; `reason` is shown to the user as is. */
-export const STOPPED_EARLY = 'yt-dlp stopped before it could read the link. Try again.';
-/** The fixed text of a result that cannot be read: output that is not usable JSON, or more than the output cap. */
-export const UNREADABLE = 'could not read the video information';
-export const TIMED_OUT = 'timed out reading the link';
-export const NOT_INSTALLED = 'yt-dlp is not installed';
-/** The plain-file request got no answer. */
-export const UNREACHABLE = 'could not reach the server';
-/** The plain-file request answered with an HTML page. */
-export const WEB_PAGE = 'this link is a web page, not a file';
-
-/** The reason for a plain-file request answered with a status other than 200 or 206. */
-export function serverAnswered(status: number): string {
-  return `server answered ${status}`;
-}
-
-/** The fixed app reasons (X19, amendment 3 AM3-2); PROTECTED and LOGIN_REQUIRED are in RULE_REASONS. */
-const APP_REASONS: ReadonlySet<string> = new Set([STOPPED_EARLY, UNREADABLE, TIMED_OUT, NOT_INSTALLED, UNREACHABLE, WEB_PAGE, GENERIC_FAILURE, ...RULE_REASONS]);
-/** What serverAnswered gives for a status of 100 to 999. No `g` flag, so `test` keeps no state between calls. */
-const SERVER_ANSWERED = /^server answered [1-9][0-9]{2}$/;
-
-/**
- * X19 (amendment 3, AM3-3): whether `s` is word for word one of Fetchly's own reason texts: a string equal (`===`, no
- * trim, case fold or normalisation) to one of the AM3-2 constants or a RULES reason, or `server answered N` for N from
- * 100 to 999. Anything else, a tool's own line included, is not.
- */
-export function isAppReason(s: unknown): boolean {
-  return typeof s === 'string' && (APP_REASONS.has(s) || SERVER_ANSWERED.test(s));
 }
 
 /** The most yt-dlp output a link probe reads (bytes of stdout); a long playlist is several MB of JSON. */
@@ -78,9 +53,15 @@ export interface ProbeOptions {
   spawn?: SpawnFn;
 }
 
+/**
+ * Why a link cannot be added. `reason` is a plain string, shown raw in the add dialog; it is built only from an app text
+ * (AppReason) or a text marked as possibly a tool's own line (ToolReason), never from a plain string (amendment 5, AM5-3).
+ */
 export class ProbeError extends Error {
-  constructor(readonly reason: string) {
+  readonly reason: string;
+  constructor(reason: AppReason | ToolReason) {
     super(reason);
+    this.reason = reason;
     this.name = 'ProbeError';
   }
 }
@@ -265,7 +246,7 @@ function run(exe: Exe, args: string[], timeoutMs: number, opts: ProbeOptions): P
     let overCap = false;
     const errKept = new StderrKeeper();
     /** The reason of the one kill; null while no kill was sent. */
-    let killReason: string | null = null;
+    let killReason: AppReason | null = null;
     let exited = false;
     let settled = false;
     let timeout: ReturnType<typeof setTimeout> | null = null;
@@ -302,7 +283,7 @@ function run(exe: Exe, args: string[], timeoutMs: number, opts: ProbeOptions): P
         });
       }, killGraceMs);
     };
-    const killOnce = (reason: string): void => {
+    const killOnce = (reason: AppReason): void => {
       if (killReason !== null || exited || settled) return;
       killReason = reason;
       stopWatching();
@@ -466,7 +447,10 @@ export async function probeUrl(
     if (errorLine !== null) evidence.push(errorLine);
     const { reason } = classifyError(evidence.join('\n'));
     if (reason === 'unsupported site') return probeFile(url, fetchImpl, headers, opts.signal);
-    throw new ProbeError(reason);
+    // This text may be a tool's own line (classifyError's last `ERROR:` message). It reaches the add dialog raw; at the
+    // hand-off, safeMessage lets it through only when it is an app text (isAppReason), so a tool line never reaches the
+    // page.
+    throw new ProbeError(toolReason(reason));
   }
 
   let info: unknown;

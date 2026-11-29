@@ -1,3 +1,7 @@
+import type { AppReason } from '../src/main/appReason';
+// probe.ts re-exports isAppReason with the run-time value of appReason.ts (amendment 5, AM5-2); a type-only import of
+// appReason.ts keeps the specs that use only makeJob or makeSettings from loading it.
+import { isAppReason } from '../src/main/probe';
 import type { Job, Settings } from '../src/shared/types';
 
 let seq = 0;
@@ -44,6 +48,17 @@ export const A3_NEUTRAL = { referer: null, userAgent: null, oneShotLogin: false 
 /** makeJob with referer, userAgent and oneShotLogin set explicitly; `over` wins. Compiles once Job has the fields. */
 export function makeA3Job(over: Partial<Job> = {}): Job {
   return makeJob({ ...A3_NEUTRAL, ...over });
+}
+
+/**
+ * Amendment 5 (docs/plans/2026-11-29-phase2-a3-amendment-5.md, section 3): an app text for a spec that builds a
+ * `ProbeError` from a literal. Returns `s` itself when `isAppReason(s)`; anything else throws an Error that names the
+ * text, so a spec cannot pass a tool line off as an app reason. A tool, attacker or non-string value goes through
+ * `toolReason` instead.
+ */
+export function appText(s: string): AppReason {
+  if (isAppReason(s)) return s;
+  throw new Error(`appText: ${JSON.stringify(s)} is not an app reason`);
 }
 
 export function makeSettings(over: Partial<Settings> = {}): Settings {

@@ -2,6 +2,7 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSy
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { toolReason } from '../src/main/appReason';
 import type { Engine } from '../src/main/engines/engine';
 import { createHandlers, type Handlers, type HandlerDeps } from '../src/main/ipc';
 import { Queue } from '../src/main/jobs/queue';
@@ -10,7 +11,7 @@ import { Store } from '../src/main/jobs/store';
 import { InvalidUrl, ProbeError, validateUrl as realValidateUrl } from '../src/main/probe';
 import { parseProbe } from '../src/main/ytdlp/parse';
 import type { AddRequest, EngineStatus, GroupVerb, Job, JobVerb, ProbeResult, Quality, Result, Settings, Snapshot } from '../src/shared/types';
-import { makeJob, makeSettings } from './helpers';
+import { appText, makeJob, makeSettings } from './helpers';
 import { makeIpcServerFixture, type IpcFixture } from './server/fakes';
 
 let dir: string;
@@ -172,14 +173,14 @@ describe('probe', () => {
 
   it('passes on why a link cannot be downloaded: the reason token, coded linkProblem', async () => {
     probeImpl = async () => {
-      throw new ProbeError('private');
+      throw new ProbeError(appText('private'));
     };
     expect(await createHandlers(deps()).probe('https://x.y')).toEqual({ ok: false, error: 'private', code: 'linkProblem' });
   });
 
   it('linkProblem: the probe throws ProbeError("timed out reading the link")', async () => {
     probeImpl = async () => {
-      throw new ProbeError('timed out reading the link');
+      throw new ProbeError(appText('timed out reading the link'));
     };
     const res = await createHandlers(deps()).probe('https://x.y');
     expect(res).toEqual({ ok: false, error: 'timed out reading the link', code: 'linkProblem' });
@@ -188,13 +189,14 @@ describe('probe', () => {
 
   it('linkProblem: a reason with a number in it ("server answered 503") travels as the token', async () => {
     probeImpl = async () => {
-      throw new ProbeError('server answered 503');
+      throw new ProbeError(appText('server answered 503'));
     };
     expect(await createHandlers(deps()).probe('https://x.y')).toEqual({ ok: false, error: 'server answered 503', code: 'linkProblem' });
   });
 
   // AM3-4 (docs/plans/2026-11-25-phase2-a3-amendment-3.md): only the hand-off message to the page is filtered (safeMessage, X19). The app's own
   // add dialog still shows the raw reason, tool text included, so a ProbeError whose reason is a tool line travels as it is. Regression: nothing here changes.
+  // Amendment 5 (docs/plans/2026-11-29-phase2-a3-amendment-5.md): a tool line is built through toolReason, an app text through appText.
   it.each([
     ['a yt-dlp error line', 'ERROR: [youtube] dQw4w9WgXcQ: Video unavailable'],
     ['a clean HTTP line', 'HTTP Error 404: Not Found'],
@@ -203,7 +205,7 @@ describe('probe', () => {
     ['a host name alone', 'a.example'],
   ])('linkProblem (AM3-4): a reason that is tool text (%s) still travels as the raw reason', async (_name, reason) => {
     probeImpl = async () => {
-      throw new ProbeError(reason);
+      throw new ProbeError(toolReason(reason));
     };
     expect(await createHandlers(deps()).probe('https://x.y')).toEqual({ ok: false, error: reason, code: 'linkProblem' });
   });

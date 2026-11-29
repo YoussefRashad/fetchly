@@ -87,33 +87,27 @@
     negative self-test.
   - `tests/probe.test.ts` and `tests/engines/media.test.ts`: one timeout each in two full-suite runs under load
     (10 084 of 10 086, then 10 237 of 10 239 passed); both files pass alone. Loosen or re-time the load-sensitive cases.
-  - A5: add the `safeReason` texts to the X19 allowlist (the AM3-2 constants in `src/main/probe.ts`, as plain `export const`
-    strings that `isAppReason` knows). Until then `safeMessage` turns each of them into `could not read the video
-    information`. `tests/guards/probeReasons.test.ts` enforces it for every construction in the `.ts` files under `src/main/`.
-  - A4: Y19 uses `UNREACHABLE`, Y23 row 3 uses `PROTECTED`, and Y23 row 4 rethrows the page step's own `ProbeError` (or
-    adds one named dynamic site to the guard, with the reason it is safe). The guard spec enforces it. Rows 2, 5 and 5a
-    use `NOT_INSTALLED`, `TIMED_OUT` and `STOPPED_EARLY` by name. A named site for row 4 is pinned by file, function and
-    a count of one; it is safe because the page reason is `private`, `removed` or `unavailable in region`.
-  - `tests/guards/probeReasons.test.ts` (low priority): accepted limits (amendment 4, AM4-4). The guard need not catch: a
-    quoted or computed destructuring key that yields an `Object` writer; a member key typed as a union of names;
-    `killOnce` captured in an object or array and called through it; a target or writer reached through `any`, `unknown`
-    or another type erasure; `.js` files under `src/main/`. It also does not check a rethrown `ProbeError` (`throw e`,
-    AM3-3). The run-time check in `safeMessage` (`isAppReason`) is the barrier for all of them; the guard only keeps
-    honest mistakes visible.
-  - X19 guard, open pending the owner (run5 review, `.superpowers` is not in the repo, so each gap is described in words):
-    five gaps the guard does not catch today. Two fail loudly on a correct refactor: `.once('close', ...)` instead of
-    `.on` (false failures, and a second reason site registered with `.once` is not seen); an unrelated close listener
-    that declares its own `overCap` (makes the pinned initializer fail). Three are deliberate forms outside amendment 4's
-    AM4-4 list, which the owner may accept as limits: a `Pick<typeof probe, 'serverAnswered'>` object whose member is
-    another function; a default-import alias of `ProbeError`; and `Object.assign` onto an `any` value with a literal
-    source that has no `reason` key, which the guard now accepts though an earlier fixture rejected it (a verdict
-    change amendment 4 section 2 did not list).
-  - X19 guard, follow-up with its own plan (advisor's suggestion): replace the hand-written analyser by a branded
-    `AppReason` type. The constants and `serverAnswered` return it; `ProbeError` and `killOnce` accept only it and
-    `reason` is `readonly`; the dynamic sites go through one `toAppReason()` that applies `isAppReason` or returns
-    `UNREADABLE`. `tsc` then rejects literals and tool text, and the guard shrinks to one rule: no `as AppReason`
-    outside `probe.ts`. Check first that the three pinned sites fit. Until then the guard is frozen: no more review
-    loops; edit it only when a real production change trips it.
+  - A5: add the `safeReason` texts as keys of `TEXTS` in `src/main/appReason.ts` and export them from there;
+    `src/main/logins/safeReason.ts` imports them (amendment 5, section 4; see "Provisional decisions"). Until then
+    `safeMessage` turns each of them into `could not read the video information`. A `ProbeError` takes only an
+    `AppReason` (an export of `appReason.ts`) or a `ToolReason`, so a plain string does not compile; a second
+    `toolReason` use under `src/` needs an amendment (`tests/guards/appReasonBrand.test.ts`, rule 1). The marker A4 asks
+    A5 and A6 to keep when `safeReason` rewrites a reason is a field or a further constructor parameter of `ProbeError`
+    itself, with the branded first parameter kept, not a subclass (rule 3).
+  - A4 (its frozen plan is not changed by amendment 5): Y19 throws `ProbeError(UNREACHABLE)`, Y20's page-step rejection
+    `ProbeError(TIMED_OUT)`, Y23 row 3 `ProbeError(PROTECTED)`, and rows 2, 5 and 5a `NOT_INSTALLED`, `TIMED_OUT` and
+    `STOPPED_EARLY` by name; a literal there no longer compiles. `toolFailure(e)` compares `e.reason` with the exported
+    constants. Y23 row 4 (the page reason: `private`, `removed` or `unavailable in region`) rethrows the page step's
+    error or narrows the reason with `isAppReason`, never `toolReason`. A4's specs build a `ProbeError` from a constant,
+    `appText` (`tests/helpers.ts`) or `toolReason`.
+  - Branded reason types and `tests/guards/appReasonBrand.test.ts` (amendment 5, AM5-6), accepted limits: neither `tsc`
+    nor the guard catches an `any` value as a `ProbeError` or `killOnce` argument; an assertion that reaches the brand
+    without naming it (`as typeof UNREADABLE`, a type alias of `AppReason`, `as never`); a write to `reason` through
+    `Object.assign`, `Object.defineProperty` or `Reflect.set`; a value narrowed by `isAppReason` and changed before use;
+    a write through a wider view of a branded container (a `string[]` view of an `AppReason[]`); an overload that
+    declares `AppReason` over an implementation returning `string`; a subclass of an alias of `ProbeError`; `.js` files.
+    The guard and the types are not a security boundary: the run-time barrier is `safeMessage` (`src/main/handoff.ts`,
+    `isAppReason`), which covers each of these. No review loop is spent on bypass forms.
 
 ## Provisional decisions
 <!-- Owner questions with a default that is not confirmed. -->
@@ -123,4 +117,7 @@
   (a) in `docs/plans/2026-11-25-phase2-a3-amendment-1.md`. The alternative, not chosen: cap the waiting at about 20 s
   (the worker's 18 s call limit, plus 1 s, plus a margin) and end with `tryAgain`. A real run of only `wait` replies is
   theoretical, because the client's call is bounded at 18 s.
+- **A5 fixed texts (amendment 5, section 4; PROVISIONAL).** A5 adds its fixed texts as keys of `TEXTS` in
+  `src/main/appReason.ts` and exports them from there; `src/main/logins/safeReason.ts` imports them. Decided by the
+  orchestrator on 2026-11-29, not confirmed by the owner.
 - A3-Q1 to Q29 are in section 11 of `docs/plans/2026-11-24-phase2-a3-handoff.md` (frozen).

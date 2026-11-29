@@ -1,4 +1,16 @@
 import type { EntryReason, PlaylistEntry, ProbeResult } from '../../shared/types';
+import {
+  CANNOT_WRITE,
+  DISK_FULL,
+  GENERIC_FAILURE,
+  LOGIN_REQUIRED,
+  PRIVATE,
+  PROTECTED,
+  REGION_BLOCKED,
+  REMOVED,
+  UNSUPPORTED_SITE,
+  type AppReason,
+} from '../appReason';
 import { FILE_PREFIX, PROGRESS_PREFIX } from './args';
 
 export type MediaProbe = Extract<ProbeResult, { kind: 'media' | 'playlist' }>;
@@ -97,32 +109,31 @@ export interface Classified {
   retryable: boolean;
 }
 
-/** The reason of the DRM rule; X3 maps it to its own `protected` outcome. */
-export const PROTECTED = 'protected';
-/** The reason of the sign-in rule; X3 maps it to its own `login_required` outcome. */
-export const LOGIN_REQUIRED = 'login required';
-/** classifyError's reason when no rule matches and no `ERROR:` line has a message. */
-export const GENERIC_FAILURE = 'download failed';
+// PROTECTED (the DRM rule), LOGIN_REQUIRED (the sign-in rule) and GENERIC_FAILURE (classifyError's reason when no rule
+// matches and no `ERROR:` line has a message) live in appReason.ts with every other fixed reason text (amendment 5,
+// AM5-2); they are re-exported here with the same run-time values.
+export { GENERIC_FAILURE, LOGIN_REQUIRED, PROTECTED } from '../appReason';
 
 /**
  * First match wins, so the order is part of the rule. Any sign-in hint wins over
  * private, region and removed: a login may fix it, so it stays a retryable failure
  * once logins exist. Region is checked before the generic "video unavailable" (yt-dlp also
  * writes it "This video is unavailable").
+ * Each reason is an export of appReason.ts (AppReason), so a row cannot carry a text that is not an app reason.
  */
-const RULES: [RegExp, 'failed' | 'skipped', string][] = [
+const RULES: [RegExp, 'failed' | 'skipped', AppReason][] = [
   [/\bDRM\b/i, 'skipped', PROTECTED],
   [/sign in|log in|login required|cookies|members-only|confirm your age|age[- ]restricted/i, 'failed', LOGIN_REQUIRED],
-  [/not (made this video )?available in your country|geo.?restrict/i, 'skipped', 'unavailable in region'],
-  [/private video/i, 'skipped', 'private'],
-  [/video (?:is )?unavailable|has been removed|account .*terminated|does not exist/i, 'skipped', 'removed'],
-  [/no space left|ENOSPC|not enough space/i, 'failed', 'disk full'],
-  [/permission denied|EACCES|EPERM|unable to open for writing/i, 'failed', 'cannot write to folder'],
-  [/unsupported url/i, 'failed', 'unsupported site'],
+  [/not (made this video )?available in your country|geo.?restrict/i, 'skipped', REGION_BLOCKED],
+  [/private video/i, 'skipped', PRIVATE],
+  [/video (?:is )?unavailable|has been removed|account .*terminated|does not exist/i, 'skipped', REMOVED],
+  [/no space left|ENOSPC|not enough space/i, 'failed', DISK_FULL],
+  [/permission denied|EACCES|EPERM|unable to open for writing/i, 'failed', CANNOT_WRITE],
+  [/unsupported url/i, 'failed', UNSUPPORTED_SITE],
 ];
 
-/** The reason text of every RULES row, in RULES order: a new row is an app reason by construction (X19, amendment 3). */
-export const RULE_REASONS: readonly string[] = RULES.map(([, , reason]) => reason);
+/** The reason text of every RULES row, in RULES order: each is an app reason by its type (X19, amendment 5). */
+export const RULE_REASONS: readonly AppReason[] = RULES.map(([, , reason]) => reason);
 
 const MAX_REASON = 200;
 

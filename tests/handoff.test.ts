@@ -27,8 +27,8 @@
 // app reason (UNREACHABLE) and not of a host name.
 //
 // AMENDMENT 3 (docs/plans/2026-11-25-phase2-a3-amendment-3.md, AM3-1 to AM3-5; it wins over the frozen plan's X19, 6 and T5, and over amendment 2).
-// The X19 block holds the rule: the probe_failed message is the reason only when isAppReason(reason) is true (src/main/probe.ts; tested directly in
-// tests/appReason.test.ts and guarded in tests/guards/probeReasons.test.ts); otherwise it is UNREADABLE. An app reason is one of the AM3-2 texts:
+// The X19 block holds the rule: the probe_failed message is the reason only when isAppReason(reason) is true (src/main/appReason.ts, re-exported by
+// src/main/probe.ts; tested directly in tests/appReason.test.ts); otherwise it is UNREADABLE. An app reason is one of the AM3-2 texts:
 // RULE_REASONS, GENERIC_FAILURE, STOPPED_EARLY, UNREADABLE, TIMED_OUT, NOT_INSTALLED, UNREACHABLE, WEB_PAGE, and `server answered N` for N from 100 to
 // 999 (serverAnswered); PROTECTED and LOGIN_REQUIRED are RULE_REASONS rows that X3 maps to their own outcomes before X19. Every app text is read here
 // from its export, never from a copy or from the source text. The checks in front of the allowlist (length, control, bidi, `://`, the seven characters)
@@ -56,12 +56,20 @@
 //               13. "AM2-1: the answer for a reason does not depend on the calls before it": its `a.example` assertion passed; it asks UNREACHABLE instead.
 //   unchanged:  the `://` cases, the control, bidi and seven-character cases, the AM2-3 cases, the non-string and request-value cases, X3's two own
 //               outcomes, a throw that is not a ProbeError, and every case outside the X19 block.
+//
+// AMENDMENT 5 (docs/plans/2026-11-29-phase2-a3-amendment-5.md, section 3). The texts live in src/main/appReason.ts as the branded type AppReason;
+// `new ProbeError(x)` takes an AppReason or a ToolReason, so `tsc` checks every construction (AM5-7), and tests/guards/appReasonBrand.test.ts
+// replaces the old hand-written guard. This spec builds each ProbeError from an exported constant or appText (tests/helpers.ts) for an app text,
+// and through toolReason for a tool, attacker or non-string value (`toolReason(reason as string)`). messageFor injects any value as a tool text;
+// appMessageFor takes an AppReason. A table that mixes both kinds carries the kind in its value. No expectation changed.
 import { describe, expect, it } from 'vitest';
+import { toolReason, type AppReason, type ToolReason } from '../src/main/appReason';
 import { createHandoff } from '../src/main/handoff';
 import { InvalidUrl, NOT_INSTALLED, ProbeError, serverAnswered, STOPPED_EARLY, TIMED_OUT, UNREACHABLE, UNREADABLE, WEB_PAGE, type ProbeHeaders } from '../src/main/probe';
 import { classifyError, GENERIC_FAILURE, LOGIN_REQUIRED, PROTECTED, RULE_REASONS } from '../src/main/ytdlp/parse';
 import { BIDI, MESSAGE_MAX, type Handoff, type HandoffResult, type Outcome } from '../src/shared/protocol';
 import type { HandoffOffer, ProbeResult } from '../src/shared/types';
+import { appText } from './helpers';
 import { FakeClock } from './server/fakes';
 
 type Slot = ReturnType<typeof createHandoff>;
@@ -289,11 +297,11 @@ describe('accept (X1)', () => {
 
   it('makes no result entry for a not_ready or a busy answer (70 of each leave the older done entries readable)', async () => {
     const r = makeRig();
-    const ids = [await failWith(r, new ProbeError('private'))];
+    const ids = [await failWith(r, new ProbeError(appText('private')))];
     r.flags.hasQueue = false;
     for (let i = 0; i < 70; i += 1) expect(r.slot.accept(H, PAIRING)).toEqual({ ok: false, error: 'not_ready' });
     r.flags.hasQueue = true;
-    for (let i = 0; i < MAX_ENTRIES - 1; i += 1) ids.push(await failWith(r, new ProbeError('private')));
+    for (let i = 0; i < MAX_ENTRIES - 1; i += 1) ids.push(await failWith(r, new ProbeError(appText('private'))));
     // 64 done entries now. A not_ready answer that made an entry would already have dropped the first.
     expect(ids).toHaveLength(MAX_ENTRIES);
     for (const id of ids) expect(resultOf(r, id)?.state, id).toBe('done');
@@ -433,19 +441,20 @@ describe('the end of the probe (X3)', () => {
     expect(r.slot.shown((offer as HandoffOffer).handoffId)).toBe(true);
   });
 
-  it.each<{ reason: string; outcome: Outcome; message: string }>([
-    { reason: 'protected', outcome: 'protected', message: '' },
-    { reason: 'login required', outcome: 'login_required', message: 'sign in needed' },
-    { reason: 'private', outcome: 'probe_failed', message: 'private' },
-    { reason: 'removed', outcome: 'probe_failed', message: 'removed' },
-    { reason: 'unavailable in region', outcome: 'probe_failed', message: 'unavailable in region' },
-    { reason: 'timed out reading the link', outcome: 'probe_failed', message: 'timed out reading the link' },
-    { reason: 'yt-dlp is not installed', outcome: 'probe_failed', message: 'yt-dlp is not installed' },
-    { reason: 'yt-dlp stopped before it could read the link. Try again.', outcome: 'probe_failed', message: 'yt-dlp stopped before it could read the link. Try again.' },
-    { reason: 'this link is a web page, not a file', outcome: 'probe_failed', message: 'this link is a web page, not a file' },
+  // Amendment 5: each reason carries its kind, an app text (appText, a constant) or a tool text (toolReason).
+  it.each<{ reason: AppReason | ToolReason; outcome: Outcome; message: string }>([
+    { reason: appText('protected'), outcome: 'protected', message: '' },
+    { reason: appText('login required'), outcome: 'login_required', message: 'sign in needed' },
+    { reason: appText('private'), outcome: 'probe_failed', message: 'private' },
+    { reason: appText('removed'), outcome: 'probe_failed', message: 'removed' },
+    { reason: appText('unavailable in region'), outcome: 'probe_failed', message: 'unavailable in region' },
+    { reason: appText('timed out reading the link'), outcome: 'probe_failed', message: 'timed out reading the link' },
+    { reason: appText('yt-dlp is not installed'), outcome: 'probe_failed', message: 'yt-dlp is not installed' },
+    { reason: appText('yt-dlp stopped before it could read the link. Try again.'), outcome: 'probe_failed', message: 'yt-dlp stopped before it could read the link. Try again.' },
+    { reason: appText('this link is a web page, not a file'), outcome: 'probe_failed', message: 'this link is a web page, not a file' },
     { reason: UNREADABLE, outcome: 'probe_failed', message: UNREADABLE },
-    { reason: 'download failed', outcome: 'probe_failed', message: 'download failed' },
-    { reason: '', outcome: 'probe_failed', message: UNREADABLE }, // AM3-5 (supersedes "passed on as it is", X19, 4.6): an empty reason is not "protected" and is not an app reason
+    { reason: appText('download failed'), outcome: 'probe_failed', message: 'download failed' },
+    { reason: toolReason(''), outcome: 'probe_failed', message: UNREADABLE }, // AM3-5 (supersedes "passed on as it is", X19, 4.6): an empty reason is not "protected" and is not an app reason
   ])('a ProbeError with the reason "$reason" gives $outcome: the slot is cleared, the window is not shown, no ack timer', async ({ reason, outcome, message }) => {
     const r = makeRig();
     const requestId = await failWith(r, new ProbeError(reason));
@@ -466,7 +475,7 @@ describe('the end of the probe (X3)', () => {
     ['a login text with a full stop', 'login required.'],
   ])('only the exact reason counts as protected or login required: %s is a probe_failed with the fixed text (AM3-5: it is not an app reason either)', async (_name, reason) => {
     const r = makeRig();
-    const requestId = await failWith(r, new ProbeError(reason));
+    const requestId = await failWith(r, new ProbeError(toolReason(reason)));
     expect(resultOf(r, requestId)).toStrictEqual(doneResult('probe_failed', UNREADABLE));
   });
 
@@ -514,7 +523,7 @@ describe('the end of the probe (X3)', () => {
     const r = makeRig();
     const url = 'https://a.example/MARKER_URL?token=MARKER_TOKEN';
     const ua = 'MARKER_UA';
-    for (const e of [new ProbeError('protected'), new ProbeError('login required')]) {
+    for (const e of [new ProbeError(appText('protected')), new ProbeError(appText('login required'))]) {
       const requestId = await failWith(r, e, hand({ url, userAgent: ua, referer: 'https://a.example/MARKER_REF' }));
       expect(JSON.stringify(resultOf(r, requestId))).not.toContain('MARKER');
     }
@@ -522,9 +531,13 @@ describe('the end of the probe (X3)', () => {
 });
 
 describe('the probe_failed message (X19, B2, DV8)', () => {
-  const messageFor = async (reason: unknown): Promise<unknown> => {
+  /** The message for a ProbeError built from a tool, attacker or non-string value (amendment 5: through toolReason). */
+  const messageFor = async (reason: unknown): Promise<unknown> => messageOf(new ProbeError(toolReason(reason as string)));
+  /** The message for a ProbeError built from an app text. */
+  const appMessageFor = async (reason: AppReason): Promise<unknown> => messageOf(new ProbeError(reason));
+  const messageOf = async (error: ProbeError): Promise<unknown> => {
     const r = makeRig();
-    const requestId = await failWith(r, new ProbeError(reason as string));
+    const requestId = await failWith(r, error);
     const res = resultOf(r, requestId);
     expect(res).toMatchObject({ state: 'done', outcome: 'probe_failed' });
     return (res as { message: unknown }).message;
@@ -655,7 +668,7 @@ describe('the probe_failed message (X19, B2, DV8)', () => {
       for (let call = 1; call <= 4; call += 1) expect(await messageFor(reason), `${reason}, call ${call}`).toBe(UNREADABLE);
     }
     // AM3-5: 'a.example' is no longer an app reason; an app reason is the answer that a shared /g pattern would flip, and the answer is not cached either.
-    for (let call = 1; call <= 4; call += 1) expect(await messageFor(UNREACHABLE), `call ${call}`).toBe(UNREACHABLE);
+    for (let call = 1; call <= 4; call += 1) expect(await appMessageFor(UNREACHABLE), `call ${call}`).toBe(UNREACHABLE);
     for (let call = 1; call <= 4; call += 1) expect(await messageFor('a.example'), `call ${call}`).toBe(UNREADABLE);
   });
 
@@ -713,17 +726,17 @@ describe('the probe_failed message (X19, B2, DV8)', () => {
 
   describe('every app reason passes unchanged (AM3-1, AM3-2; plan section 8, row X19); protected and login required keep their own outcome', () => {
     /** The two RULES reasons the slot gives their own outcome (X3); they never reach the message. */
-    const ownOutcome = (): Map<string, HandoffResult> =>
-      new Map<string, HandoffResult>([
+    const ownOutcome = (): Map<AppReason, HandoffResult> =>
+      new Map<AppReason, HandoffResult>([
         [PROTECTED, doneResult('protected')],
         [LOGIN_REQUIRED, doneResult('login_required', 'sign in needed')],
       ]);
 
     /** Every app text that reaches the message, each read from its export (AM3-2): all but protected and login required. */
-    const passing = (): [string, string][] => [
+    const passing = (): [string, AppReason][] => [
       ...[...RULE_REASONS]
         .filter((text) => text !== PROTECTED && text !== LOGIN_REQUIRED)
-        .map((text): [string, string] => [`RULE_REASONS: ${text}`, text]),
+        .map((text): [string, AppReason] => [`RULE_REASONS: ${text}`, text]),
       ['GENERIC_FAILURE', GENERIC_FAILURE],
       ['STOPPED_EARLY', STOPPED_EARLY],
       ['UNREADABLE', UNREADABLE],
@@ -731,13 +744,13 @@ describe('the probe_failed message (X19, B2, DV8)', () => {
       ['NOT_INSTALLED', NOT_INSTALLED],
       ['UNREACHABLE', UNREACHABLE],
       ['WEB_PAGE', WEB_PAGE],
-      ...[100, 301, 403, 404, 500, 503, 599, 999].map((n): [string, string] => [`serverAnswered(${n})`, serverAnswered(n)]),
+      ...[100, 301, 403, 404, 500, 503, 599, 999].map((n): [string, AppReason] => [`serverAnswered(${n})`, serverAnswered(n)]),
     ];
 
     it('passes each of them through the slot unchanged: six RULES texts, the generic text, the six probe texts and the statuses', async () => {
       const all = passing();
       expect(all.length).toBe(6 + 1 + 6 + 8);
-      for (const [name, text] of all) expect(await messageFor(text), name).toBe(text);
+      for (const [name, text] of all) expect(await appMessageFor(text), name).toBe(text);
     });
 
     it('protected and login required keep their own outcome before X19, read from PROTECTED and LOGIN_REQUIRED (X3 regression)', async () => {
@@ -807,7 +820,7 @@ describe('the probe_failed message (X19, B2, DV8)', () => {
 
   it('gives only this message and nothing of the request: a reason that names the link never reaches the result', async () => {
     const r = makeRig();
-    const requestId = await failWith(r, new ProbeError('failed for https://a.example/MARKER_URL?token=MARKER_TOKEN'), hand({ url: 'https://a.example/MARKER_URL?token=MARKER_TOKEN' }));
+    const requestId = await failWith(r, new ProbeError(toolReason('failed for https://a.example/MARKER_URL?token=MARKER_TOKEN')), hand({ url: 'https://a.example/MARKER_URL?token=MARKER_TOKEN' }));
     expect(resultOf(r, requestId)).toStrictEqual(doneResult('probe_failed', UNREADABLE));
     expect(JSON.stringify(resultOf(r, requestId))).not.toContain('MARKER');
   });
@@ -1136,7 +1149,7 @@ describe('delivery errors stay inside the slot (N1, X3, X4)', () => {
       'notify throws a ProbeError (it is still no probe outcome)',
       {
         notify: () => {
-          throw new ProbeError('protected');
+          throw new ProbeError(appText('protected'));
         },
       },
     ],
@@ -1144,7 +1157,7 @@ describe('delivery errors stay inside the slot (N1, X3, X4)', () => {
       'showWindow throws a ProbeError (it is still no probe outcome)',
       {
         showWindow: () => {
-          throw new ProbeError('login required');
+          throw new ProbeError(appText('login required'));
         },
       },
     ],
@@ -1501,7 +1514,7 @@ describe('another id, and no slot (the last column of 4.2)', () => {
 
 describe('every way out of a slot leaves a done result and frees the slot (N1)', () => {
   const EXITS: [string, (r: Rig) => Promise<{ requestId: string; outcome: Outcome; message: string }>][] = [
-    ['the probe fails', async (r) => ({ requestId: await failWith(r, new ProbeError('private')), outcome: 'probe_failed', message: 'private' })],
+    ['the probe fails', async (r) => ({ requestId: await failWith(r, new ProbeError(appText('private'))), outcome: 'probe_failed', message: 'private' })],
     ['declined', async (r) => {
       const { requestId, handoffId } = await toReady(r);
       r.slot.declined(handoffId);
@@ -1577,8 +1590,8 @@ describe('quit (4.2, 4.3, G12)', () => {
 
   it.each<[string, (c: Call) => void]>([
     ['a usable result', (c) => c.resolve(MEDIA)],
-    ['a ProbeError', (c) => c.reject(new ProbeError('private'))],
-    ['a protected ProbeError', (c) => c.reject(new ProbeError('protected'))],
+    ['a ProbeError', (c) => c.reject(new ProbeError(appText('private')))],
+    ['a protected ProbeError', (c) => c.reject(new ProbeError(appText('protected')))],
     ['a plain throw', (c) => c.reject(new Error('aborted'))],
   ])('a late probe result after quit changes nothing: %s', async (_name, finish) => {
     const r = makeRig();
@@ -1597,8 +1610,8 @@ describe('quit (4.2, 4.3, G12)', () => {
   // The old probe may end after quit() in any of the ways a probe ends; none of them may touch the hand-off accepted since (D3 pin 3).
   it.each<[string, (c: Call) => void]>([
     ['a usable result', (c) => c.resolve(MEDIA)],
-    ['a ProbeError', (c) => c.reject(new ProbeError('private'))],
-    ['a protected ProbeError', (c) => c.reject(new ProbeError('protected'))],
+    ['a ProbeError', (c) => c.reject(new ProbeError(appText('private')))],
+    ['a protected ProbeError', (c) => c.reject(new ProbeError(appText('protected')))],
     ['a plain throw', (c) => c.reject(new Error('aborted'))],
   ])('a late end of the old probe does not touch the next hand-off, whose probe has its own signal: %s', async (_name, finish) => {
     const r = makeRig();
@@ -1650,7 +1663,7 @@ describe('windowGone while probing (DV5): nothing ends, the window is made when 
     const r = makeRig();
     const requestId = accept(r);
     r.slot.windowGone();
-    r.last().reject(new ProbeError('protected'));
+    r.last().reject(new ProbeError(appText('protected')));
     await settle();
     expect(resultOf(r, requestId)).toStrictEqual(doneResult('protected'));
   });
@@ -1673,14 +1686,14 @@ describe('the results (X7, Q5)', () => {
     const r = makeRig();
     const requestId = accept(r);
     expect(Object.keys(resultOf(r, requestId) ?? {})).toEqual(['state']);
-    r.last().reject(new ProbeError('private'));
+    r.last().reject(new ProbeError(appText('private')));
     await settle();
     expect(Object.keys(resultOf(r, requestId) ?? {}).sort()).toEqual(['message', 'outcome', 'state']);
   });
 
   it('a done result is readable at 329 999 ms after done and gone at 330 000 ms (probe failure)', async () => {
     const r = makeRig();
-    const requestId = await failWith(r, new ProbeError('private'));
+    const requestId = await failWith(r, new ProbeError(appText('private')));
     r.clock.advance(RETAIN_MS - 1);
     expect(resultOf(r, requestId)).toStrictEqual(doneResult('probe_failed', 'private'));
     r.clock.advance(1);
@@ -1750,7 +1763,7 @@ describe('the results (X7, Q5)', () => {
     const r = makeRig();
     const ids: string[] = [];
     for (let i = 0; i < MAX_ENTRIES; i += 1) {
-      ids.push(await failWith(r, new ProbeError(`reason ${i}`)));
+      ids.push(await failWith(r, new ProbeError(toolReason(`reason ${i}`))));
       r.clock.advance(1);
     }
     expect(ids).toHaveLength(MAX_ENTRIES);
@@ -1761,7 +1774,7 @@ describe('the results (X7, Q5)', () => {
     for (const id of ids.slice(1)) expect(resultOf(r, id)?.state, id).toBe('done');
     expect(resultOf(r, open)).toStrictEqual(pendingResult);
 
-    r.last().reject(new ProbeError('reason 64'));
+    r.last().reject(new ProbeError(toolReason('reason 64')));
     await settle();
     expect(resultOf(r, open)).toStrictEqual(doneResult('probe_failed', UNREADABLE)); // AM3-5: 'reason 64' is tool-like text, not an app reason
     const next = accept(r); // the 66th: the oldest is now ids[1]
@@ -1778,11 +1791,11 @@ describe('the results (X7, Q5)', () => {
     r.flags.hasQueue = false;
     for (let i = 0; i < 5; i += 1) expect(r.slot.accept(hand(), PAIRING)).toStrictEqual({ ok: false, error: 'not_ready' });
     r.flags.hasQueue = true;
-    r.last().reject(new ProbeError('private'));
+    r.last().reject(new ProbeError(appText('private')));
     await settle();
     const ids = [first];
     for (let i = 1; i < MAX_ENTRIES; i += 1) {
-      ids.push(await failWith(r, new ProbeError('private')));
+      ids.push(await failWith(r, new ProbeError(appText('private'))));
       r.clock.advance(1);
     }
     expect(ids).toHaveLength(MAX_ENTRIES);
@@ -1791,7 +1804,7 @@ describe('the results (X7, Q5)', () => {
 
   it('a caller that changes a result it was given changes nothing in the table', async () => {
     const r = makeRig();
-    const done = await failWith(r, new ProbeError('private'));
+    const done = await failWith(r, new ProbeError(appText('private')));
     const gotDone = resultOf(r, done) as { outcome: string; message: string };
     try {
       gotDone.outcome = 'opened';
@@ -1814,7 +1827,7 @@ describe('the results (X7, Q5)', () => {
     const r = makeRig();
     const ids: string[] = [];
     for (let i = 0; i < MAX_ENTRIES - 1; i += 1) {
-      ids.push(await failWith(r, new ProbeError('private')));
+      ids.push(await failWith(r, new ProbeError(appText('private'))));
       r.clock.advance(1);
     }
     const open = accept(r);
@@ -1824,9 +1837,9 @@ describe('the results (X7, Q5)', () => {
 
   it('drops entries by age as well as by count: an entry past 330 000 ms is gone whatever the count', async () => {
     const r = makeRig();
-    const old = await failWith(r, new ProbeError('private'));
+    const old = await failWith(r, new ProbeError(appText('private')));
     r.clock.advance(RETAIN_MS);
-    const fresh = await failWith(r, new ProbeError('removed'));
+    const fresh = await failWith(r, new ProbeError(appText('removed')));
     expect(resultOf(r, old)).toBeNull();
     expect(resultOf(r, fresh)).toStrictEqual(doneResult('probe_failed', 'removed'));
   });
@@ -1840,10 +1853,10 @@ describe('what leaves the slot never holds a request value (6)', () => {
     const seenTexts: string[] = [];
     const take = (id: string): void => void seenTexts.push(JSON.stringify(resultOf(r, id)));
 
-    take(await failWith(r, new ProbeError('protected'), h));
-    take(await failWith(r, new ProbeError('login required'), h));
+    take(await failWith(r, new ProbeError(appText('protected')), h));
+    take(await failWith(r, new ProbeError(appText('login required')), h));
     take(await failWith(r, new Error(`broke on ${h.url}`), h));
-    take(await failWith(r, new ProbeError(`broke on ${h.url}`), h));
+    take(await failWith(r, new ProbeError(toolReason(`broke on ${h.url}`)), h));
     const a = await toReady(r, h);
     r.slot.declined(a.handoffId);
     take(a.requestId);
