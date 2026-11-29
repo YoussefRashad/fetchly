@@ -112,6 +112,10 @@
     reject a `serverAnswered(...)` result as a `RULES` reason; `tests/appReason.test.ts` catches it at run time. A
     narrower type for the table's values (returned by `mint`, required by the `RULES` column) would close it and needs
     an amendment.
+  - `tests/guards/appReasonBrand.test.ts`, rule 4 (low priority; the last review pass, non-blocking): a table written
+    `const TEXTS = ({ ... } as const) satisfies Record<string, string>` is correct but the guard rejects it, because its
+    table check unwraps `satisfies` and stops at the parentheses. Unwrap both, and add the accepted fixture, when a real
+    change needs that form.
 
 ## Provisional decisions
 <!-- Owner questions with a default that is not confirmed. -->
