@@ -23,6 +23,16 @@
 - Lanes C5 review NB: the install text check would still pass if every lane were drawn before the first progress event
   (the `progress[name] !== undefined` guard in `InstallScreen.tsx`). Add a pure "which lanes are drawn" helper with a
   first-event-0% row if this regresses.
+- Lanes C5 review pass 3 (rated BLOCKING by Codex, classed pre-existing by the orchestrator after the two fix loops):
+  `SettingsDialog.tsx` `save()`: if `window.fetchly.setSettings` rejects (not a failure result), the drawer re-enables
+  Save and Close but shows no error, and the rejection escapes `void save()`. Predates C5 (no catch before either); the
+  main handler answers with result objects. Fix: catch, show a generic save error, with a rejected-promise test.
+- Lanes C5 review pass 3 NB: edits typed in the drawer while a Save is pending are not in that request and are lost when
+  it succeeds and the drawer closes. Fix: make the fields read-only while saving, or keep the drawer open if the draft
+  changed.
+- Lanes C5 review pass 3 NB: a keyboard Save that fails leaves focus on the body (the Save button was disabled while
+  saving), against the plan's "focus unchanged". Esc still closes. Fix: guard re-entry with the saving ref instead of
+  `disabled` on Save, or return focus to Save after a failure.
 
 ## Missing Information
 <!-- Could not be inferred from code. -->
