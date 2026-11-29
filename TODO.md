@@ -46,6 +46,10 @@
 ## Security Concerns
 <!-- Found during setup. Never include secret values. -->
 
+- `.ai/tools/review-diff.mjs` (project-setup tooling, PR #12): a hard-linked file can pass the protected-path check,
+  because the check looks at the path, not the file it points to (flagged by the automated security review on
+  2026-11-29). Fix upstream in project-setup: refuse any file with more than one hard link before reading it. Diffs for
+  review are made with `.ai/tools/git-safe.mjs diff` (commit ranges), which this does not affect.
 - `src/main/binaries.ts`, `get()`: tool downloads have no fetch timeout and no retry, so a stalled connection can
   leave the setup screen waiting indefinitely. (Availability, not integrity: checksums still gate every install.)
 - Not defended by design (stated in `README.md`): same-user programs can read `pairing.json` and the extension's
