@@ -193,6 +193,8 @@ export function registerCandidates(deps: CandidateDeps): void {
     if (!cheaplyEligible(d)) return;
     const { tabId, documentId, url } = d;
     if (!isTabId(tabId) || !isDocumentId(documentId)) return;
+    // Y5, Y6: a segment, subtitle or key path is rejected before any key is built or header read (review-3 #1).
+    if (isExcludedPath(url)) return;
     // Review-2 B: the connection was lost or replaced since the recent set was filled; its entries may be gone.
     if (store.connectionGeneration !== generation) {
       generation = store.connectionGeneration;

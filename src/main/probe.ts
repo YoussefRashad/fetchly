@@ -439,7 +439,7 @@ async function probeFile(
     digits = length !== null && /^\d+$/u.test(length) ? length : null;
   }
   // A size that is not a safe integer is unknown, on both paths: Add refuses an infinite one, and a larger finite one
-  // is not exact (review-1 #7).
+  // may be inexact: distinct header values can round to the same number (review-1 #7).
   const parsed = digits === null ? null : Number(digits);
   const size = parsed !== null && Number.isSafeInteger(parsed) ? parsed : null;
   return {

@@ -216,10 +216,16 @@
   (DR12). A valid recent-set hit is checked before the response headers are read (Y6). In `probe.ts` a
   `Content-Range` total or `Content-Length` that is not a safe integer gives `size: null`; this also reaches the
   pasted-link file probe (the plan kept it unchanged): an infinite size was refused at Add, and a finite size above
-  `Number.MAX_SAFE_INTEGER` is now shown as unknown instead of an inexact number.
+  `Number.MAX_SAFE_INTEGER` is now shown as unknown, because distinct header values can round to the same number.
 - **A4 review loop 2 (2026-11-29, decided by the orchestrator).** A recent-set hit is not used while any store write is
-  pending, for any tab (an add can evict another tab's record, Y11), and the recent set is emptied when the candidate
-  store loses or replaces its database connection. Excluded requests are rejected before a recent-set key is built
-  (Y6). Declined: review pass 2 finding C (an empty record that still carries a page address, written by the code
+  pending, for any tab (an add can evict another tab's record, Y11). When the candidate store loses or replaces its
+  database connection, the recent set's entries stop counting at once and the collector clears them (stream addresses
+  held in worker memory) before its next eligible lookup, unless another clear or a worker stop comes first. Requests
+  excluded by Y1, Y5 or Y9 are rejected before a recent-set key is built or a response header is read (Y6). Declined: review pass 2 finding C (an empty record that still carries a page address, written by the code
   before the loop-1 fix): no released build ever wrote such a record, since A4 was unreleased before that fix.
+  Review pass 3 closed with the Y5 segment path moved before the key (orchestrator fix, spec added to `review-2 D`).
+  Open, non-blocking: `tests/extension/candidates.test.ts` has no case for the in-flight generation guard in
+  `extension/src/lib/candidates.ts` (a write that completes after the connection was replaced must not add a recent-set
+  hit); add the ordering from review pass 3, finding 3 (hold an add, force a version change, deliver a response, release
+  the old add, empty the store, repeat, click).
 - A3-Q1 to Q29 are in section 11 of `docs/plans/2026-11-24-phase2-a3-handoff.md` (frozen).

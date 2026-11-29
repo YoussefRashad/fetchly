@@ -612,6 +612,7 @@ it.each([
   ['304', { statusCode: 304 }],
   ['4097-unit URL', { url: base.padEnd(4097, 'x') }],
   ['URL containing a space', { url: base + 'live stream.m3u8' }],
+  ['segment path (Y5, review-3 #1)', { url: base + 'chunk.ts?x=1' }],
 ] as const)('review-2 D: %s skips URL serialization and response headers', async (_reason, over) => {
   const w = world();
   await flush();
