@@ -132,7 +132,7 @@ const RULES: [RegExp, 'failed' | 'skipped', AppReason][] = [
   [/unsupported url/i, 'failed', UNSUPPORTED_SITE],
 ];
 
-/** The reason text of every RULES row, in RULES order: each is an app reason by its type (X19, amendment 5). */
+/** The reason text of every RULES row, in RULES order. tests/appReason.test.ts checks that isAppReason accepts each (X19, amendment 5). */
 export const RULE_REASONS: readonly AppReason[] = RULES.map(([, , reason]) => reason);
 
 const MAX_REASON = 200;

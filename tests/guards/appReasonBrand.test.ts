@@ -23,9 +23,10 @@
 //   3. No subclass. No class (declaration or expression) under src/ has ProbeError (at any depth of the expression) in its `extends` clause.
 //   4. The accepted set is built once. In src/main/appReason.ts: no import declaration; TEXTS is one `as const` object literal whose property
 //      values are all string literals (no spread, no computed key), with any `satisfies` around it unwrapped first (`} as const satisfies
-//      Record<string, string>` passes); exactly one `new Set(...)`, it is `new Set(Object.values(TEXTS))`, and it is itself the initialiser of
-//      a module-level `const` declaration (not in a function, a class or a block; not `let` or `var`), so it is built once when the module
-//      loads; no call whose callee is a property access named `add`, `delete` or `clear`.
+//      Record<string, string>` passes); exactly one `new Set(...)`, it is `new Set(Object.values(TEXTS))`, and it is the initialiser of a
+//      module-level `const` declaration (not in a function, a class or a block; not `let` or `var`), through any parentheses, `as` and
+//      `satisfies` around it, so it is built once when the module loads; no call whose callee is a property access named `add`, `delete` or
+//      `clear`.
 //   5. Not vacuous. The scan fails when it has no file, or no src/main/appReason.ts, or no src/main/probe.ts; anchored to src/main/appReason.ts:1
 //      (to src/main/probe.ts:1 when only probe.ts is missing).
 //
@@ -45,6 +46,8 @@
 // Review fixes (Codex review of amendment 5, findings 3 to 5): rule 4 requires the one Set to be a module-level `const` initialiser (a Set moved
 // into isAppReason, or a module-level `let`, failed nothing before); rule 1 finds the callee through parentheses and rule 4 unwraps `satisfies`
 // (both were rejected before, though the plan allows them); checkBrand ignores paths outside src/ (a spec that calls toolReason failed before).
+// Codex closure review (NON-BLOCKING): rule 4 walks up through parentheses, `as` and `satisfies` before it asks whether the one Set initialises a
+// module-level `const` (`const ACCEPTED = (new Set(Object.values(TEXTS)));` failed before).
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import ts from 'typescript';
@@ -156,12 +159,16 @@ function isTextsSet(e: ts.NewExpression): boolean {
 }
 
 /**
- * Whether `e` is itself the initialiser of a `const` declaration in a variable statement at the top level of `sf`: not inside a function, a
- * class or a block, and not `let`, `var` or `using`. A set built in a function body would be built again on every call.
+ * Whether `e` is the initialiser of a `const` declaration in a variable statement at the top level of `sf`: not inside a function, a class or a
+ * block, and not `let`, `var` or `using`. A set built in a function body would be built again on every call. Parentheses, `as` and `satisfies`
+ * around `e` are walked up first: `(new Set(...))`, `new Set(...) as ReadonlySet<string>` and `... satisfies ReadonlySet<string>` still build the
+ * one set once, when the module loads.
  */
 function isModuleConstInitialiser(e: ts.NewExpression, sf: ts.SourceFile): boolean {
-  const decl = e.parent;
-  if (!ts.isVariableDeclaration(decl) || decl.initializer !== e) return false;
+  let init: ts.Expression = e;
+  while (ts.isParenthesizedExpression(init.parent) || ts.isAsExpression(init.parent) || ts.isSatisfiesExpression(init.parent)) init = init.parent;
+  const decl = init.parent;
+  if (!ts.isVariableDeclaration(decl) || decl.initializer !== init) return false;
   const list = decl.parent;
   if (!ts.isVariableDeclarationList(list) || (list.flags & ts.NodeFlags.BlockScoped) !== ts.NodeFlags.Const) return false;
   const statement = list.parent;
@@ -579,7 +586,8 @@ describe('rule 4: the accepted set is built once, in appReason.ts', () => {
     ['a `const` in a block', '{ const ACCEPTED: ReadonlySet<string> = new Set(Object.values(TEXTS)); void ACCEPTED; }'],
     ['a `const` in an arrow function', 'const build = (): ReadonlySet<string> => { const ACCEPTED: ReadonlySet<string> = new Set(Object.values(TEXTS)); return ACCEPTED; };'],
     ['a static field of a class', 'class Holder { static readonly ACCEPTED: ReadonlySet<string> = new Set(Object.values(TEXTS)); }'],
-    ['the initialiser wrapped in an assertion', 'const ACCEPTED = new Set(Object.values(TEXTS)) as ReadonlySet<string>;'],
+    ['a parenthesised initialiser of a module-level `let`', 'let ACCEPTED = (new Set(Object.values(TEXTS)));'],
+    ['a parenthesised `const` in a function', 'function build(): ReadonlySet<string> { const ACCEPTED = (new Set(Object.values(TEXTS))) satisfies ReadonlySet<string>; return ACCEPTED; }'],
   ])('rejects the one Set as %s, at its line (finding 3)', (_name, line) => {
     const app = appWith('const ACCEPTED: ReadonlySet<string> = new Set(Object.values(TEXTS));', line);
     expectRejected(tree({ [APP_REASON]: app }), APP_REASON, line, 4);
@@ -587,6 +595,17 @@ describe('rule 4: the accepted set is built once, in appReason.ts', () => {
 
   it('accepts the one Set with a type argument, still the initialiser of a module-level `const`', () => {
     expect(checkBrand(tree({ [APP_REASON]: appWith('new Set(Object.values(TEXTS))', 'new Set<string>(Object.values(TEXTS))') }))).toEqual([]);
+  });
+
+  // Codex closure review of amendment 5 (NON-BLOCKING): parentheses, `as` and `satisfies` around the one Set are walked up before the check;
+  // the set is still built once, when the module loads. (Until this fix the `as` form was a rejected fixture.)
+  it.each([
+    ['in parentheses', 'const ACCEPTED = (new Set(Object.values(TEXTS)));'],
+    ['in parentheses, then `satisfies`', 'const ACCEPTED = (new Set(Object.values(TEXTS))) satisfies ReadonlySet<string>;'],
+    ['wrapped in an assertion', 'const ACCEPTED = new Set(Object.values(TEXTS)) as ReadonlySet<string>;'],
+    ['in nested parentheses, `as` and `satisfies`', 'const ACCEPTED = ((new Set(Object.values(TEXTS)) as ReadonlySet<string>)) satisfies ReadonlySet<string>;'],
+  ])('accepts the one Set as the initialiser of a module-level `const` %s', (_name, line) => {
+    expect(checkBrand(tree({ [APP_REASON]: appWith('const ACCEPTED: ReadonlySet<string> = new Set(Object.values(TEXTS));', line) }))).toEqual([]);
   });
 
   it('rejects no `new Set` at all, at line 1', () => {

@@ -1,6 +1,6 @@
 // Fetchly's own reason texts (X19; amendment 5, docs/plans/2026-11-29-phase2-a3-amendment-5.md, AM5-1). Every fixed text a
 // link probe or the yt-dlp classifier gives is a value of TEXTS below, and only here: probe.ts and ytdlp/parse.ts re-export
-// these constants. The texts are typed AppReason, so a ProbeError (and a RULES row) cannot be built from a plain string;
+// the constants they exported before. The texts are typed AppReason, so a ProbeError (and a RULES row) cannot be built from a plain string;
 // a text that may be a tool's own line is typed ToolReason instead (toolReason). This is not a security boundary: at
 // the hand-off, safeMessage in handoff.ts lets a reason through only when isAppReason is true for it.
 // This module imports nothing from the project.

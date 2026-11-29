@@ -1,5 +1,7 @@
 // A3 amendment 3 (docs/plans/2026-11-25-phase2-a3-amendment-3.md, AM3-1 to AM3-3; section 2, "isAppReason, tested directly"): the allowlist
-// that decides which probe reason may reach the page. Only Fetchly's own fixed texts pass; every tool line does not.
+// that decides which probe reason may reach the page. Only Fetchly's own fixed texts pass: the VALUES of TEXTS in src/main/appReason.ts (`PRIVATE`
+// is a key, `private` its value) and `server answered N`. A tool line passes only when it is word for word one of those texts, because then it is
+// that text (`ERROR: download failed` gives `download failed`, below); every other tool line does not.
 //
 // Enumeration (AM3-2, the app reasons; there are no others):
 //   RULES texts, as RULE_REASONS (src/main/ytdlp/parse.ts), eight today: protected, login required, unavailable in region, private,
@@ -16,11 +18,16 @@
 // TEST CONTRACT. Amendment 5 (docs/plans/2026-11-29-phase2-a3-amendment-5.md, AM5-1 to AM5-3) moves the texts; the specs fix where they live and
 // their types (tests/types/appReason.types.ts checks the types with tsc):
 //   src/main/appReason.ts   imports nothing from the project. export type AppReason = string & { readonly [brand]: 'app' }; export type ToolReason =
-//                           string & { readonly [brand]: 'tool' }. One `export const NAME: AppReason` per text of its literal table. The original
-//                           fifteen are pinned by name and text, as a subset that must be present and unchanged: STOPPED_EARLY, UNREADABLE,
-//                           TIMED_OUT, NOT_INSTALLED, UNREACHABLE, WEB_PAGE, GENERIC_FAILURE, PROTECTED, LOGIN_REQUIRED, REGION_BLOCKED, PRIVATE,
-//                           REMOVED, DISK_FULL, CANNOT_WRITE, UNSUPPORTED_SITE. Section 4 lets A5 add its fixed texts as keys of TEXTS and export
-//                           them, so further string exports are allowed; every string export satisfies isAppReason. Three functions, no other:
+//                           string & { readonly [brand]: 'tool' }. One `export const NAME: AppReason` per key of its literal table TEXTS, NAME
+//                           the key and the export's text the value under that key (read from the source of appReason.ts with
+//                           ts.createSourceFile, since TEXTS is not exported); a string export with another text, or a key with no export, fails.
+//                           The original fifteen are pinned by name and text, as a subset that must be present and unchanged: STOPPED_EARLY,
+//                           UNREADABLE, TIMED_OUT, NOT_INSTALLED, UNREACHABLE, WEB_PAGE, GENERIC_FAILURE, PROTECTED, LOGIN_REQUIRED, REGION_BLOCKED,
+//                           PRIVATE, REMOVED, DISK_FULL, CANNOT_WRITE, UNSUPPORTED_SITE. Section 4 lets A5 add its fixed texts to TEXTS (each the
+//                           value under a new key) and export them, so further string exports are allowed; every string export satisfies
+//                           isAppReason. Of the fifteen, only appReason.ts exports REGION_BLOCKED, PRIVATE, REMOVED, DISK_FULL, CANNOT_WRITE and
+//                           UNSUPPORTED_SITE (named for the first time here); probe.ts and parse.ts re-export only the constants they exported
+//                           before (below). Three functions, no other:
 //                           serverAnswered(status: number): AppReason, `server answered ${status}` for every number;
 //                           isAppReason(s: unknown): s is AppReason (strict equality, true or false, never another value; the accepted set is built
 //                           once from the table and nothing adds to it); toolReason(text: string): ToolReason, a pure identity (no coercion, no
@@ -35,8 +42,11 @@
 //   row with no line here fails the spec ("RULES has an entry this spec has no trigger for").
 //   Review fix (Codex review of amendment 5, finding 2): the export checks no longer require exactly fifteen string exports, which would reject the
 //   A5 extension that section 4 describes; the fifteen are a pinned subset instead.
+//   Codex closure review of amendment 5 (NON-BLOCKING): a wrong `mint` argument passed every check (a key LOGIN_EXAMPLE with its own text, exported
+//   as `mint('LOGIN_REQUIRED')`, is still an app text); each string export is now held to the TEXTS value under its own name, read from the source.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
 import * as appReasonModule from '../src/main/appReason';
 import { toolReason } from '../src/main/appReason';
@@ -397,8 +407,11 @@ const functionExports = (): string[] =>
 
 /**
  * AM5-1: the table's original fifteen keys and texts (the six probe constants, GENERIC_FAILURE, PROTECTED, LOGIN_REQUIRED and the six other RULES
- * reasons). A subset: section 4 lets A5 add its own fixed texts as keys of TEXTS and export them, so further string exports are allowed; these
- * fifteen must stay, each under its name with its text.
+ * reasons). A key is the name of an export (`PRIVATE`); the text is the value under it (`private`), and only the values are accepted texts. A
+ * subset: section 4 lets A5 add its own fixed texts to TEXTS (each the value under a new key) and export them, so further string exports are
+ * allowed; these fifteen must stay, each under its name with its text. probe.ts and ytdlp/parse.ts re-export the constants they exported before;
+ * the six other RULES reasons (REGION_BLOCKED, PRIVATE, REMOVED, DISK_FULL, CANNOT_WRITE, UNSUPPORTED_SITE) are newly named and exported by
+ * appReason.ts only.
  */
 const TABLE: Record<string, string> = {
   STOPPED_EARLY: 'yt-dlp stopped before it could read the link. Try again.',
@@ -417,6 +430,116 @@ const TABLE: Record<string, string> = {
   CANNOT_WRITE: 'cannot write to folder',
   UNSUPPORTED_SITE: 'unsupported site',
 };
+
+/** The source of src/main/appReason.ts, as text. */
+const APP_REASON_SOURCE = (): string => readFileSync(join(__dirname, '../src/main/appReason.ts'), 'utf8');
+
+/**
+ * The TEXTS table of an appReason.ts source as written, key to text: parsed with `ts.createSourceFile` alone (no Program), parentheses, `as` and
+ * `satisfies` around the object literal unwrapped. TEXTS is not exported, so this is the only way to read it. Throws when there is not exactly
+ * one TEXTS object literal, or an entry is not `KEY: 'text'` (the guard's rule 4 rejects those too), or a key appears twice.
+ */
+function textsTable(source: string): Record<string, string> {
+  const sf = ts.createSourceFile('appReason.ts', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+  const tables: ts.ObjectLiteralExpression[] = [];
+  const visit = (n: ts.Node): void => {
+    if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name) && n.name.text === 'TEXTS' && n.initializer !== undefined) {
+      let init: ts.Expression = n.initializer;
+      while (ts.isParenthesizedExpression(init) || ts.isAsExpression(init) || ts.isSatisfiesExpression(init)) init = init.expression;
+      if (!ts.isObjectLiteralExpression(init)) throw new Error('TEXTS is not an object literal');
+      tables.push(init);
+    }
+    ts.forEachChild(n, visit);
+  };
+  visit(sf);
+  const [only, ...more] = tables;
+  if (only === undefined || more.length > 0) throw new Error(`appReason.ts has ${tables.length} TEXTS tables; the spec reads exactly one`);
+  const table: Record<string, string> = {};
+  for (const p of only.properties) {
+    if (!ts.isPropertyAssignment(p) || !(ts.isIdentifier(p.name) || ts.isStringLiteral(p.name)) || !ts.isStringLiteralLike(p.initializer)) {
+      throw new Error(`a TEXTS entry this spec cannot read: ${p.getText(sf)}`);
+    }
+    if (Object.hasOwn(table, p.name.text)) throw new Error(`TEXTS has the key ${p.name.text} twice`);
+    table[p.name.text] = p.initializer.text;
+  }
+  return table;
+}
+
+/**
+ * Where the string exports and the table differ: a string export whose text is not the table's value under its own name (a wrong `mint`
+ * argument), a string export with no key of its name, and a key with no string export of its name. Empty when they agree, whatever the count.
+ */
+function tableMismatches(table: Readonly<Record<string, string>>, exports: Readonly<Record<string, unknown>>): string[] {
+  const out: string[] = [];
+  for (const [name, value] of Object.entries(exports)) {
+    if (typeof value !== 'string') continue;
+    if (!Object.hasOwn(table, name)) out.push(`${name}: a string export with no TEXTS key of its name`);
+    else if (value !== table[name]) out.push(`${name}: exports ${JSON.stringify(value)}, but TEXTS.${name} is ${JSON.stringify(table[name])}`);
+  }
+  for (const key of Object.keys(table)) if (typeof exports[key] !== 'string') out.push(`TEXTS.${key}: no string export of its name`);
+  return out;
+}
+
+describe('appReason.ts: each string export is the TEXTS value under its own name (Codex closure review of amendment 5)', () => {
+  it('the real table and the real exports agree: every string export equals TEXTS under its name, and every key has its export', () => {
+    const table = textsTable(APP_REASON_SOURCE());
+    expect(table).toMatchObject(TABLE);
+    expect(tableMismatches(table, { ...(appReasonModule as Record<string, unknown>) })).toEqual([]);
+    expect(stringExports().map(([name]) => name).sort()).toStrictEqual(Object.keys(table).sort());
+  });
+
+  // The fixtures below use a synthetic table and synthetic exports, so a real A5 addition to appReason.ts never changes what they expect.
+  /** A synthetic appReason.ts table: three of the real entries, then `extra` lines. */
+  const fixtureSource = (...extra: string[]): string =>
+    ['const TEXTS = {', "  PRIVATE: 'private',", "  REMOVED: 'removed',", "  LOGIN_REQUIRED: 'login required',", ...extra, '} as const;'].join('\n');
+  /** The synthetic exports that match fixtureSource(): one string per key, and a function (skipped). */
+  const fixtureExports = (): Record<string, unknown> => ({ PRIVATE: 'private', REMOVED: 'removed', LOGIN_REQUIRED: 'login required', isAppReason: (): boolean => true });
+
+  it('passes the synthetic table with its matching exports (the check of the fixtures)', () => {
+    expect(tableMismatches(textsTable(fixtureSource()), fixtureExports())).toEqual([]);
+  });
+
+  it('fails the reviewer\'s counterexample: a key LOGIN_EXAMPLE with its own text, exported as mint(\'LOGIN_REQUIRED\')', () => {
+    const table = textsTable(fixtureSource("  LOGIN_EXAMPLE: 'login example',"));
+    const exports = { ...fixtureExports(), LOGIN_EXAMPLE: table.LOGIN_REQUIRED };
+    expect(isAppReason(exports.LOGIN_EXAMPLE), 'the check of this spec: the wrong text is still an app text').toBe(true);
+    expect(tableMismatches(table, exports)).toEqual(['LOGIN_EXAMPLE: exports "login required", but TEXTS.LOGIN_EXAMPLE is "login example"']);
+  });
+
+  it('fails a swap of two exports (each a text of the table, under the other\'s name)', () => {
+    const exports = { ...fixtureExports(), PRIVATE: 'removed', REMOVED: 'private' };
+    expect(tableMismatches(textsTable(fixtureSource()), exports).map((m) => m.split(':')[0]).sort()).toStrictEqual(['PRIVATE', 'REMOVED']);
+  });
+
+  it('passes a further key with its own correct export (section 4: A5 adds keys)', () => {
+    const table = textsTable(fixtureSource("  A5_EXAMPLE: 'an example text of A5',"));
+    expect(Object.keys(table)).toHaveLength(4);
+    expect(tableMismatches(table, { ...fixtureExports(), A5_EXAMPLE: 'an example text of A5' })).toEqual([]);
+  });
+
+  it('fails a table key with no export, a key whose export is not a string, and a string export with no key', () => {
+    expect(tableMismatches(textsTable(fixtureSource("  A5_EXAMPLE: 'an example text of A5',")), fixtureExports())).toEqual(['TEXTS.A5_EXAMPLE: no string export of its name']);
+    expect(tableMismatches(textsTable(fixtureSource()), { ...fixtureExports(), PRIVATE: (): string => 'private' })).toEqual(['TEXTS.PRIVATE: no string export of its name']);
+    expect(tableMismatches(textsTable(fixtureSource()), { ...fixtureExports(), STRAY: 'private' })).toEqual(['STRAY: a string export with no TEXTS key of its name']);
+  });
+
+  it('reads the table through `as const satisfies`, parentheses and quoted keys, and only the TEXTS declaration', () => {
+    const src = [
+      "const OTHER = { PRIVATE: 'not this one' } as const;",
+      "const TEXTS = ({ PRIVATE: 'private', 'REMOVED': 'removed' } as const) satisfies Record<string, string>;",
+      'void OTHER;',
+    ].join('\n');
+    expect(textsTable(src)).toStrictEqual({ PRIVATE: 'private', REMOVED: 'removed' });
+  });
+
+  it('throws on a table it cannot read: none, two, a spread, a non-literal value, a repeated key', () => {
+    expect(() => textsTable('const TABLE = {} as const;')).toThrow(/0 TEXTS tables/u);
+    expect(() => textsTable("const TEXTS = { A: 'a' } as const;\nfunction f(): void { const TEXTS = { B: 'b' } as const; void TEXTS; }")).toThrow(/2 TEXTS tables/u);
+    expect(() => textsTable("const TEXTS = { ...{ A: 'a' } } as const;")).toThrow(/cannot read/u);
+    expect(() => textsTable('const TEXTS = { A: String(1) } as const;')).toThrow(/cannot read/u);
+    expect(() => textsTable("const TEXTS = { A: 'a', A: 'b' } as const;")).toThrow(/twice/u);
+  });
+});
 
 describe('appReason.ts: the exports (AM5-1)', () => {
   it('exports the original fifteen texts, each under its name and unchanged (a subset: section 4 lets A5 add string exports)', () => {
