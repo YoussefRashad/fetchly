@@ -1114,14 +1114,14 @@ describe('styles.css, motion (6.9, D4)', () => {
     expect(read(SRC + 'styles.css').match(/animation-play-state/g) ?? []).toHaveLength(1);
   });
 
-  it('the @keyframes names are exactly lane-zip, lane-zip-rtl, lane-sheen, lane-sheen-rtl and job-flash, each once', () => {
+  it('the drawer, sheet, job and lane @keyframes names occur exactly once each', () => {
     const names = keyframeBlocks(css()).map((block) => block.head);
-    expect([...names].sort()).toEqual(['job-flash', 'lane-sheen', 'lane-sheen-rtl', 'lane-zip', 'lane-zip-rtl']);
+    expect([...names].sort()).toEqual(['drawer-in', 'drawer-in-rtl', 'job-flash', 'lane-sheen', 'lane-sheen-rtl', 'lane-zip', 'lane-zip-rtl', 'sheet-in', 'sheet-in-rtl']);
   });
 
   it('every declaration inside a @keyframes block is transform or opacity', () => {
     const found = keyframeBlocks(css());
-    expect(found.length).toBe(5);
+    expect(found.length).toBe(9);
     for (const block of found) {
       const stops = [...block.body.matchAll(/([^{}]+)\{([^{}]*)\}/g)];
       expect(stops.length, `${block.head} has stops`).toBeGreaterThanOrEqual(1);

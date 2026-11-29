@@ -448,25 +448,23 @@ describe('components/SettingsDialog.tsx (beyond 6.8: 4.7): every heading, the mo
     return text.slice(text.lastIndexOf('<', at), text.indexOf('>', at) + 1);
   };
 
-  it.each(['appearance', 'browser', 'tools'])('the %s heading is an h3 with data-section and tabIndex={-1}', (section) => {
+  it.each(['appearance', 'downloads', 'browser', 'tools'])('the %s heading is an h3 with data-section and tabIndex={-1}', (section) => {
     const tag = tagWith(`data-section="${section}"`);
     expect(tag.startsWith('<h3')).toBe(true);
     expect(tag).toContain('tabIndex={-1}');
   });
 
-  it('has a heading for every settings section but downloads, which has none until C5', () => {
-    const wanted = SETTINGS_SECTIONS.filter((section) => section !== 'downloads');
-    expect([...wanted].sort()).toEqual(['appearance', 'browser', 'tools']);
-    for (const section of SETTINGS_SECTIONS) expect(source().includes(`data-section="${section}"`), section).toBe(section !== 'downloads');
+  it('has a heading for every settings section', () => {
+    for (const section of SETTINGS_SECTIONS) expect(source()).toContain(`data-section="${section}"`);
   });
 
-  it('has exactly three h3 headings with data-section and three with tabIndex={-1}', () => {
-    expect(source().match(/<h3\b[^>]*\bdata-section=/g) ?? []).toHaveLength(3);
-    expect(source().match(/<h3\b[^>]*\btabIndex=\{-1\}/g) ?? []).toHaveLength(3);
+  it('has exactly four h3 headings with data-section and four with tabIndex={-1}', () => {
+    expect(source().match(/<h3\b[^>]*\bdata-section=/g) ?? []).toHaveLength(4);
+    expect(source().match(/<h3\b[^>]*\btabIndex=\{-1\}/g) ?? []).toHaveLength(4);
   });
 
   it('takes initialSection as an optional prop that may be null', () => {
-    expect(propNames(SRC + 'components/SettingsDialog.tsx').sort()).toEqual(['initialSection', 'onClose', 'onNotice', 'onSaved', 'settings']);
+    expect(propNames(SRC + 'components/SettingsDialog.tsx').sort()).toEqual(['inert', 'initialSection', 'onClose', 'onNotice', 'onSaved', 'settings']);
     expect(source()).toMatch(/initialSection\?\s*:\s*SettingsSection\s*\|\s*null/);
   });
 
@@ -504,8 +502,8 @@ describe('components/Rail.tsx (beyond 6.8: 4.2)', () => {
     expect(code(SRC + 'components/Rail.tsx')).toContain(needle);
   });
 
-  it('takes exactly filter, counts, onFilter and onOpenSettings', () => {
-    expect(propNames(SRC + 'components/Rail.tsx').sort()).toEqual(['counts', 'filter', 'onFilter', 'onOpenSettings']);
+  it('takes exactly filter, counts, inert, onFilter and onOpenSettings', () => {
+    expect(propNames(SRC + 'components/Rail.tsx').sort()).toEqual(['counts', 'filter', 'inert', 'onFilter', 'onOpenSettings']);
   });
 
   it('hides the visible count badge from assistive technology (section 7) and gives the exact count as a sr-only description', () => {
