@@ -660,3 +660,9 @@ describe('no load-order dependence (AM5-1; section 6)', () => {
     expect(fresh.isAppReason('x')).toBe(false);
   });
 });
+
+it('C30 publishes both fixed reasons', () => {
+  expect(appReasonModule.SIGN_IN_HIDDEN).toBe('download failed (details hidden because a sign-in was used)');
+  expect(appReasonModule.PLAYLIST_SIGN_IN).toBe('playlists behind a sign-in need Use my login for this site');
+  for (const reason of [appReasonModule.SIGN_IN_HIDDEN, appReasonModule.PLAYLIST_SIGN_IN]) expect(isAppReason(reason)).toBe(true);
+});

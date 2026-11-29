@@ -1,5 +1,5 @@
-import { existsSync, mkdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, mkdirSync, realpathSync } from 'node:fs';
+import { join, win32 } from 'node:path';
 import { ERROR_TEXT, type CodeOfKind } from '../shared/errors';
 import { isLanguageSetting, isThemeSetting } from '../shared/i18n';
 import {
@@ -21,14 +21,15 @@ import {
   type Settings,
   type Snapshot,
 } from '../shared/types';
-import { formatPairingString, isServerPort } from '../shared/protocol';
+import { formatPairingString, isServerPort, type WireCookie } from '../shared/protocol';
 import { CONTROL } from '../shared/text';
 import { isRunnableFile } from './fileSafety';
 import type { createHandoff } from './handoff';
 import type { QueueAdd } from './jobs/queue';
 import { normalizeSettings } from './jobs/store';
+import type { OneShot } from './logins/oneShot';
 import { copyQuality, everyPosition, isAbsoluteDir, isLangList, isQuality } from './jobs/validate';
-import { sanitizeFileName } from './naming';
+import { dirKey, sanitizeFileName } from './naming';
 import { InvalidUrl, ProbeError } from './probe';
 import { FOUR_PAIRED_TEXT, NOT_LISTENING_TEXT, type PairingStore } from './server/pairing';
 import type { RunningServer } from './server/server';
@@ -36,7 +37,8 @@ import { MAX_HEIGHTS } from './ytdlp/parse';
 
 /** The part of the queue the window can reach. */
 export interface QueueLike {
-  add(req: QueueAdd): void;
+  /** `onLoneJob`: see Queue.add (A5 C20). */
+  add(req: QueueAdd, onLoneJob?: (id: string) => void): void;
   job(id: string, verb: JobVerb): Promise<Result<null>>;
   group(id: string, verb: GroupVerb): Promise<Result<null>>;
   /** The user ended the leftover tool processes by hand. */
@@ -78,6 +80,13 @@ export interface HandlerDeps {
   confirmPortChange(count: number): Promise<boolean>;
   /** The browser hand-off slot (A3): the window takes, acknowledges, declines and closes a hand-off; `add` reads it. */
   handoff: Pick<ReturnType<typeof createHandoff>, 'take' | 'shown' | 'declined' | 'close' | 'peek' | 'added'>;
+  /** A5 C19: holds a hand-off's one-shot cookies for the job `add` makes from it (main memory only). */
+  oneShot: Pick<OneShot, 'hold'>;
+  /**
+   * A5 review A5-09: the folder of the cookie files (`tmp/`), which the sweep empties of jar-named files; `add` refuses it
+   * as a download folder (`chooseFolder`), so no download lands there. Absent: nothing is reserved.
+   */
+  reservedDir?: string;
 }
 
 /** An `add` for a hand-off that is not open and shown any more (A3, plan 10); a reason the window translates. */
@@ -211,6 +220,34 @@ function validProbe(probe: unknown, validateUrl: (raw: string) => string): probe
   return false;
 }
 
+/**
+ * The folder `dir` names on disk: the nearest existing ancestor resolved (links and junctions followed), then the
+ * missing parts appended; the spelling alone when nothing can be resolved.
+ */
+function canonicalDir(dir: string): string {
+  const full = win32.resolve(dir);
+  const rest: string[] = [];
+  let at = full;
+  for (;;) {
+    try {
+      return dirKey(win32.join(realpathSync.native(at), ...rest));
+    } catch {
+      const parent = win32.dirname(at);
+      if (parent === at) return dirKey(full);
+      rest.unshift(win32.basename(at));
+      at = parent;
+    }
+  }
+}
+
+/**
+ * Review A5-09: whether `dir` is the reserved cookie folder, by its spelling (dirKey) or by the folder it names on disk,
+ * so a junction or link to the reserved folder, or to a parent of it while it is missing, is refused too.
+ */
+function isReservedDir(dir: string, reserved: string): boolean {
+  return dirKey(dir) === dirKey(reserved) || canonicalDir(dir) === canonicalDir(reserved);
+}
+
 export function createHandlers(deps: HandlerDeps) {
   /** The answer of a handler that needs the queue while there is none. */
   const noQueue = (): Result<never> => fail(statusText(deps.status().engine));
@@ -247,6 +284,10 @@ export function createHandlers(deps: HandlerDeps) {
         if (!queue) return noQueue();
         const stored = handoffId === null ? null : deps.handoff.peek(handoffId);
         if (handoffId !== null && stored === null) return fail({ error: HANDOFF_GONE, code: 'linkProblem' });
+        // A5 C19: one-shot = the slot holds a non-empty cookie list for this hand-off (pass 2 made its probe). Anything
+        // else (null, an empty list, a missing field, a non-array) is not one-shot.
+        const held: unknown = stored?.oneShotCookies;
+        const oneShot = Array.isArray(held) && held.length > 0 ? (held as readonly WireCookie[]) : null;
 
         let url: string;
         let probe: ProbeResult;
@@ -254,6 +295,8 @@ export function createHandlers(deps: HandlerDeps) {
           // The stored probe came from the tool, not from a check: it meets the same check a window-sent one does, or a
           // bad entry link would reach jobs.json and make the whole list unloadable. A refusal keeps the slot.
           if (!validProbe(stored.probe, deps.validateUrl)) return fail('badRequest');
+          // A5 C19: a group job never carries a one-shot sign-in. Refused before any folder is made; the slot is kept.
+          if (oneShot !== null && stored.probe.kind === 'playlist') return fail('badRequest');
           ({ url, probe } = stored);
         } else {
           url = linkOf(req.url);
@@ -261,6 +304,8 @@ export function createHandlers(deps: HandlerDeps) {
           probe = req.probe;
         }
         if (!isAbsoluteDir(req.dir)) return fail('chooseFolder');
+        // The cookie folder is Fetchly's own: a download there could be swept (review A5-09).
+        if (deps.reservedDir !== undefined && isReservedDir(req.dir, deps.reservedDir)) return fail('chooseFolder');
         if (!isLangList(req.subtitleLangs)) return fail('subtitleLangs');
         let quality: Quality | null = null;
         if (probe.kind !== 'file') {
@@ -284,7 +329,7 @@ export function createHandlers(deps: HandlerDeps) {
         } catch {
           return fail('cannotWriteFolder');
         }
-        queue.add({
+        const queued: QueueAdd = {
           url,
           probe,
           quality,
@@ -294,8 +339,11 @@ export function createHandlers(deps: HandlerDeps) {
           // Only main supplies these; nothing the window sends reaches them.
           referer: stored?.referer ?? null,
           userAgent: stored?.userAgent ?? null,
-          oneShotLogin: false,
-        });
+          oneShotLogin: oneShot !== null,
+        };
+        // A5 C20: the cookies are held under the new job's id before the queue can start it.
+        if (oneShot === null) queue.add(queued);
+        else queue.add(queued, (id) => deps.oneShot.hold(id, oneShot));
         if (handoffId !== null) deps.handoff.added(handoffId);
         return ok(null);
       }),

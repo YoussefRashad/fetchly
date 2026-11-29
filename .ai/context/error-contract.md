@@ -31,7 +31,7 @@ Fetchly has three error surfaces. Each has one shape; do not invent a fourth.
 - A handler that throws gets no answer: the socket is destroyed with zero bytes. Node's own parser errors give a
   bare 400, 408, 413 or 431 with no body.
 
-### Hand-off routes (A3 and A4)
+### Hand-off routes (A3 to A5)
 
 `src/main/server/handoffRoutes.ts`; both are token routes, registered after the A1 routes. A route's own body check
 runs after the server's checks and before the slot (`src/main/handoff.ts`) is asked. No error body names a field or
@@ -43,7 +43,7 @@ echoes a value.
 | Answer | When |
 |---|---|
 | `200 { requestId }` | Accepted; the link is being read. `requestId` is 22 base64url characters |
-| `400 bad_request` | A key missing or extra; `source` not `button` or `menu`; `url` empty, over 8192 UTF-16 units, not http(s), with userinfo or a control character; `referer` non-null for `button`, or not reducible (a query or fragment is dropped, not refused); `userAgent` not 1 to 512 printable ASCII characters; `pageTitle` empty, over 512 units or with a control character; invalid `candidates` (below); `cookies` not `null`. `null` is accepted for `pageTitle`, `referer` and `userAgent` |
+| `400 bad_request` | A key missing or extra; `source` not `button` or `menu`; `url` empty, over 8192 UTF-16 units, not http(s), with userinfo or a control character; `referer` non-null for `button`, or not reducible (a query or fragment is dropped, not refused); `userAgent` not 1 to 512 printable ASCII characters; `pageTitle` empty, over 512 units or with a control character; invalid `candidates` or `cookies` (below). `null` is accepted for `pageTitle`, `referer` and `userAgent` |
 | `429 busy` | The slot is taken; the app window is shown |
 | `503 not_ready` | No queue yet |
 
@@ -52,6 +52,10 @@ A menu requires an empty candidate array. A button accepts 0 to 20 objects, each
 2048 UTF-16 units before and after reduction), `contentType` (null or 1 to 255 printable ASCII characters)
 and `size` (null or a nonnegative safe integer). Any violation makes `checkedCandidates` fail. The hand-off
 route returns `BAD_REQUEST` and `server.ts` writes `400 { error: 'bad_request' }` via `sendJson`.
+
+A button requires `cookies: null`. A menu accepts null or at most 300 array elements, all passing
+`isWireCookie`. An invalid list makes `checkedCookies` return `undefined`, and the route returns the
+same `BAD_REQUEST` through `sendJson`. A valid list is filtered for the clicked URL before acceptance.
 
 `POST /v1/handoff/result` (limit 64 KiB). Body: exactly `{ requestId }` (else `400 bad_request`).
 
@@ -64,8 +68,14 @@ route returns `BAD_REQUEST` and `server.ts` writes `400 { error: 'bad_request' }
 Outcomes the app produces (`OUTCOMES`, `src/shared/protocol.ts`): `opened` (the dialog was shown, not that a job was
 added), `app_busy` (the window declined: the app's own add dialog, or the install screen, was showing), `app_unresponsive` (no acknowledgement
 within 10 s, the window went away before showing the dialog, or the app quit), `protected`, `login_required`
-(`message` is `sign in needed`), `no_video` and `probe_failed`. Only `login_expired` is still reserved (A6).
+(messages below), `no_video` and `probe_failed`. Only `login_expired` is still reserved (A6).
 `opened`, `app_busy`, `app_unresponsive` and `protected` carry an empty message.
+
+For `LOGIN_REQUIRED`, `onFailed` in `handoff.ts` uses the message `sign in needed`. When the signed-in
+probe returns a playlist, `runPasses` throws `ProbeError(PLAYLIST_SIGN_IN)`. For that reason `onFailed`
+uses the exact `PLAYLIST_SIGN_IN` text below. Both go through `end` and `setDone` to the result route,
+where `server.ts` writes `200 { state: 'done', outcome: 'login_required', message }` via `sendJson`.
+The extension shows the same localised `loginRequired` toast for both.
 
 For a button, the page result wins immediately on success, protection, login required, a tool failure or an
 unexpected exception. After an ordinary page probe failure, `fallback.ts` tries up to three ranked candidates.
@@ -99,6 +109,8 @@ its own key (`PRIVATE` is a key, `private` its value), and is exported from ther
 | Text | Source |
 |---|---|
 | The reasons of the `RULES` rows: `protected`, `login required`, `unavailable in region`, `private`, `removed`, `disk full`, `cannot write to folder`, `unsupported site` | `PROTECTED`, `LOGIN_REQUIRED`, `REGION_BLOCKED`, `PRIVATE`, `REMOVED`, `DISK_FULL`, `CANNOT_WRITE`, `UNSUPPORTED_SITE` (`appReason.ts`), one per row of `RULES` (`src/main/ytdlp/parse.ts`); `RULE_REASONS` is built from `RULES`. `parse.ts` re-exports the first two |
+| `download failed (details hidden because a sign-in was used)` | `SIGN_IN_HIDDEN` in `appReason.ts`. For a cookie run, `safeReason` (probe) and `safeClassify` (engine) use it when no classifier rule supplies an allowed app text. A menu probe reaches `probe_failed` through `safeMessage`. The engine emits a retryable failure with this reason. |
+| `playlists behind a sign-in need Use my login for this site` | `PLAYLIST_SIGN_IN` in `appReason.ts`. A pass-2 playlist produces the `login_required` result described above. |
 | `download failed` | `GENERIC_FAILURE` (`appReason.ts`, re-exported by `parse.ts`): `classifyError` when no `ERROR:` line has a message |
 | `yt-dlp stopped before it could read the link. Try again.`, `could not read the video information`, `timed out reading the link`, `yt-dlp is not installed` | `STOPPED_EARLY`, `UNREADABLE`, `TIMED_OUT`, `NOT_INSTALLED` (`appReason.ts`, re-exported by `src/main/probe.ts`) |
 | `could not reach the server`, `this link is a web page, not a file` | `UNREACHABLE`, `WEB_PAGE` (`appReason.ts`, re-exported by `probe.ts`): the plain-file request. `menu` can return `WEB_PAGE` through `safeMessage`. For `button`, HTML on the page step goes through fallback and an ordinary miss ends as `no_video` |
@@ -143,7 +155,9 @@ the status alone):
 | `done` outcomes `opened`, `app_busy`, `app_unresponsive`, `no_video`, `protected`, `login_required`, `login_expired`, `probe_failed` | `opened`, `appBusy`, `appUnresponsive`, `noVideo`, `protectedLink`, `loginRequired`, `loginExpired`, `probeFailed` |
 
 For a button with candidates, a local `too_large_local` means the client sent nothing. The worker calls once
-with an empty list and maps that final answer to the toast. An HTTP 413 from the app is final.
+with an empty candidate list. For a menu with a cookie array, the worker calls once with `cookies: null`.
+`runPasses` then uses the cookie-free probe result. For example, a file probe ending in `WEB_PAGE` reaches
+`probe_failed` through `onFailed` and `safeMessage`, even for a gated link. An HTTP 413 from the app is final.
 
 A `probe_failed` toast shows `message` under its title only when it is 1 to 300 units with no control or bidi
 character; an outcome outside `OUTCOMES` is `mismatch`.

@@ -26,8 +26,8 @@ and lists such items as `skipped: protected`.
 - **Videos and playlists.** Probe a link, pick a quality (by height, or audio
   only), choose which playlist items to keep, and download them into one
   folder, numbered in playlist order.
-- **Direct files.** Any HTTP(S) file link goes to aria2 with several
-  connections per download.
+- **Direct files.** Ordinary HTTP(S) files download over several connections with aria2.
+  Files that need the sign-in from a browser hand-off download on one connection with yt-dlp.
 - **Pause, resume, cancel and retry** for a single download or a whole
   playlist. Partial data is kept, and an interrupted download continues
   after a crash or a reboot.
@@ -219,7 +219,7 @@ Then open `chrome://extensions` (or `edge://extensions`), turn on
 folder. Open the Fetchly icon's popup, type the pairing string from
 **Settings → Browser → Pair a browser**, and press **Pair**.
 
-- The extension asks for website access and two browser permissions.
+- The extension asks for website access and three browser permissions.
   - **Website access** to `http://*/*` and `https://*/*` (and to
     `http://127.0.0.1/*`, where Fetchly listens). It lets a small script run in
     the pages you open, to draw the "Download with Fetchly" button over a
@@ -233,7 +233,9 @@ folder. Open the Fetchly icon's popup, type the pairing string from
   - **Read network requests** (`webRequest`) lets the background worker recognise
     video streams from their addresses and headers, even before pairing. It
     observes requests without changing them. The button sends stream addresses
-    to Fetchly only when you click it. The extension sends no cookies.
+    to Fetchly only when you click it.
+  - **Cookies** (`cookies`) lets the worker read the clicked link's cookies when you choose
+    the right-click menu item. The video button and its stream candidates carry no cookies.
 - **The video button.** On a page with a video at least 200 × 120 px and in
   view, a "Download with Fetchly" button sits 8 px inside the video's top
   corner (the right corner, or the left one in a right-to-left page). It
@@ -256,7 +258,11 @@ folder. Open the Fetchly icon's popup, type the pairing string from
   a video or audio with no link uses its source. A `blob:` or `data:` source
   cannot be sent, and the message says so. The menu item needs no script in
   the page, so it also works on a page that was open before the extension was
-  reloaded.
+  reloaded. Choosing the menu item sends the link's eligible cookies to Fetchly for this
+  one download. Fetchly tries the link without them first. If the site requires sign-in,
+  Fetchly can use them for a single video or file. A site that requires partitioned cookies
+  cannot use this sign-in. If you quit Fetchly before the download finishes, send the link
+  again from the browser.
 - **A hand-off opens Fetchly's normal add dialog.** Fetchly reads the link,
   then brings its window forward (also from the tray) and opens the same dialog
   as for a pasted link, with the same quality and folder choices. Nothing is
@@ -332,6 +338,25 @@ folder. Open the Fetchly icon's popup, type the pairing string from
 - If the popup keeps saying "Another operation is running" (بالعربي: «عملية أخرى قيد التنفيذ»),
   an earlier step is stuck. Turn the extension off and on in the
   browser's extensions page, then open the popup again.
+
+### Privacy of a right-click sign-in
+
+- **R1.** A redirect can take the download to a second host covered by the same domain cookie.
+  yt-dlp may also send a host-only cookie to a subdomain, even though the browser restricts it
+  to the original host.
+- **R2.** If yt-dlp hands a signed-in stream to ffmpeg, as can happen with live video, cookies
+  may appear on ffmpeg's command line. Programs running as your Windows user can read them,
+  and Windows command-line auditing can retain them when enabled.
+- **R3.** The page can read the status message. The difference between "Opened in Fetchly" and
+  "This link needs a sign-in" can reveal whether you are signed in at the clicked link's site.
+- **R4.** Each yt-dlp process that uses the sign-in gets a temporary cookie file under
+  `%APPDATA%\fetchly\tmp`. If Fetchly crashes, profile roaming or backups can copy a
+  leftover file before Fetchly next cleans the folder.
+
+**Downgrading.** Keep Fetchly at A3 or later while your download list contains jobs that used
+a browser sign-in. Earlier builds drop the sign-in flag when saving and can try a signed-in
+file through aria2 without its cookies. A3 can load the list and will ask you to send the link
+again if you try to start one of those jobs.
 
 ## Develop
 

@@ -14,6 +14,18 @@ backend project.
 | `bin\*.exe` | `src/main/binaries.ts` | yt-dlp, ffmpeg, aria2c | staged as `.download` / `.exe.new`, then renamed | checked by `-version` |
 | `aria2\` | `src/main/engines/file.ts` | aria2's working directory | aria2 | |
 
+For a one-shot sign-in, each yt-dlp process that needs cookies (including a probe or height check)
+gets its own Netscape file in `%APPDATA%\fetchly\tmp`. Fetchly passes the file path to the process
+and removes the file on close, or immediately if spawning fails before a process starts. If cleanup
+fails, the app crashes, or the app quits while a signed-in probe is still closing, a file can remain
+in the roaming profile. Fetchly sweeps regular files named `c-<32 hex digits>.txt` (the only names it
+writes) directly in `tmp/` before the server starts and again after stray-process cleanup succeeds.
+Any other file there is never deleted, and Add refuses `tmp/` itself as a download folder. The sweep skips
+directories and links, and does nothing, like a cookie write, when `tmp/` itself is a link or junction.
+
+One-shot sign-in uses the existing `oneShotLogin` job flag. The shapes and versions of `jobs.json`,
+`settings.json` and `pairing.json` stay the same. None of these JSON files contains the cookies.
+
 Next to the downloads themselves: yt-dlp `.part` / `.ytdl` files and aria2 `.aria2` control files hold the
 partial data that resume uses; a `:Zone.Identifier` stream marks every finished file.
 
@@ -51,4 +63,4 @@ migration:
 3. Document the new shape here.
 4. Stop for the owner's review of the diff before commit.
 
-Never write a non-finite number or a secret (token, cookie, pairing code) into any of these files.
+Never write a non-finite number or a secret (token, cookie, pairing code) into any of these JSON files.

@@ -1,4 +1,5 @@
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cookie } from './logins/fixtures';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -13,6 +14,12 @@ import { parseProbe } from '../src/main/ytdlp/parse';
 import type { AddRequest, EngineStatus, GroupVerb, Job, JobVerb, ProbeResult, Quality, Result, Settings, Snapshot } from '../src/shared/types';
 import { appText, makeJob, makeSettings } from './helpers';
 import { makeIpcServerFixture, type IpcFixture } from './server/fakes';
+
+// A recursive mkdir on an existing junction leaves no directory entry to observe.
+vi.mock('node:fs', async importOriginal => {
+  const fs = await importOriginal<typeof import('node:fs')>();
+  return { ...fs, mkdirSync: vi.fn(fs.mkdirSync) };
+});
 
 let dir: string;
 /** A1 fixture: the pairing store, the server and the port-change dialog that HandlerDeps now needs. */
@@ -117,6 +124,7 @@ function deps(): HandlerDeps {
     },
     showItem: (p) => void shown.push(p),
     startupNotice: () => 'jobs.json.corrupt-1',
+    oneShot: { hold: () => undefined },
     handoff: { take: () => null, shown: () => false, declined: () => false, close: () => false, peek: () => null, added: () => false },
   };
 }
@@ -1996,7 +2004,7 @@ describe('C3: a url with a control character never reaches the queue or a spawn 
  * M1 (A3, plan 3.2): the `add` rebuild in ipc.ts passes referer null, userAgent null and oneShotLogin false.
  * Nothing the window sends can change them (M2 adds the hand-off path later; this is "handoffId absent").
  */
-describe('add passes referer null, userAgent null and oneShotLogin false (A3, M1)', () => {
+describe('a pasted-link add passes referer null, userAgent null and oneShotLogin false (A3, M1)', () => {
   const NEUTRAL = { referer: null, userAgent: null, oneShotLogin: false };
   const NEW_KEYS = ['referer', 'userAgent', 'oneShotLogin'] as const;
   const gone = () => entryOf({ index: 2, url: '', unavailable: true, reason: 'private' });
@@ -2118,18 +2126,18 @@ describe('add with a handoffId (A3, M2)', () => {
   const GONE = failure(HANDOFF_GONE_TEXT, 'linkProblem');
   const LIVE = 'L'.repeat(22);
   const STORED_PROBE: ProbeResult = { kind: 'media', title: 'Stored', thumbnail: null, heights: [720] };
-  const stored = { url: 'https://stored.example/watch', probe: STORED_PROBE, referer: 'https://stored.example/p', userAgent: 'Stored/1.0' };
+  const stored = { oneShotCookies: null, url: 'https://stored.example/watch', probe: STORED_PROBE, referer: 'https://stored.example/p', userAgent: 'Stored/1.0' };
   const NEUTRAL = { referer: null, userAgent: null, oneShotLogin: false };
 
   /** A slot that knows one live shown id and records every call, in order, with how many jobs the queue held at that moment. */
-  function stubSlot(live: string | null = LIVE) {
+  function stubSlot(live: string | null = LIVE, oneShotCookies: (typeof cookie)[] | null = null) {
     const calls: { name: string; arg: unknown; queued: number }[] = [];
     const note = (name: string, arg: unknown): void => void calls.push({ name, arg, queued: added.length });
     return {
       calls,
       peek: (id: unknown) => {
         note('peek', id);
-        return live !== null && id === live ? { ...stored } : null;
+        return live !== null && id === live ? { ...stored, oneShotCookies } : null;
       },
       added: (id: unknown) => {
         note('added', id);
@@ -2153,8 +2161,147 @@ describe('add with a handoffId (A3, M2)', () => {
       },
     };
   }
+  const MISSING_COOKIE_FIELD = Symbol('missing stored field');
+  it.each([MISSING_COOKIE_FIELD, undefined, null, [], { length: 1 }, [cookie]])('C19 derives one-shot only from a nonempty stored array %#', async value => {
+    const d = deps();
+    const q = d.queue()!;
+    const add = vi.fn< typeof q.add >();
+    const hold = vi.fn();
+    const slot = stubSlot();
+    const fromPeek: Record<string, unknown> = { ...stored, oneShotCookies: value };
+    if (value === MISSING_COOKIE_FIELD) delete fromPeek.oneShotCookies;
+    const handlers = createHandlers({
+      ...d, queue: () => ({ ...q, add }), oneShot: { hold },
+      handoff: { ...slot, peek: () => fromPeek as unknown as ReturnType<typeof d.handoff.peek> },
+    });
+    const result = await handlers.add({ ...request(), handoffId: LIVE });
+    expect(result).toEqual({ ok:true,value:null });
+    const signed = Array.isArray(value) && value.length > 0;
+    expect(add.mock.calls[0]?.[0]).toMatchObject({ oneShotLogin:signed });
+    const callback = add.mock.calls[0]?.[1];
+    if (signed) {
+      expect(callback).toBeTypeOf('function');
+      callback!('job1');
+      expect(hold).toHaveBeenCalledExactlyOnceWith('job1',value);
+    } else expect(callback).toBeUndefined();
+  });
+  it('C19 refuses a pass-2 playlist before mkdir and keeps the slot', async () => {
+    const slot = stubSlot();
+    const folder = join(dir,'uncreated');
+    const d = deps();
+    const handlers = createHandlers({ ...d, handoff:{ ...slot, peek:() => ({ ...stored, probe:list, oneShotCookies:[cookie] }) } });
+    expect(await handlers.add({ ...request({dir:folder}), handoffId:LIVE })).toEqual(BAD);
+    expect(existsSync(folder)).toBe(false);
+    expect(added).toEqual([]);
+    expect(slot.calls).toEqual([]);
+  });
   const handlersWith = (slot: ReturnType<typeof stubSlot>) => createHandlers({ ...deps(), handoff: slot } as unknown as HandlerDeps);
   const withId = (handoffId: unknown, over: Partial<AddRequest> = {}): AddRequest => ({ ...request(over), handoffId }) as AddRequest;
+
+  describe('A5-09 reserved download folder', () => {
+    afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+    function junctionTo(name: string) {
+      // A junction must name the long path: os.tmpdir() can be an 8.3 short path (CI runners too), and a junction to a
+      // short path cannot be written through.
+      const base = realpathSync.native(dir);
+      const target = join(base, name);
+      const junction = join(base, 'junction');
+      mkdirSync(target);
+      symlinkSync(target, junction, 'junction');
+      return { target, junction };
+    }
+
+    it.each(['pasted link', 'one-shot hand-off'])('refuses a junction to the reserved folder for a %s', async origin => {
+      const { target, junction } = junctionTo('tmp');
+      const slot = stubSlot(LIVE, [cookie]);
+      const handlers = createHandlers({ ...deps(), reservedDir: target, handoff: slot });
+      const req = request({ dir: junction });
+      if (origin === 'one-shot hand-off') req.handoffId = LIVE;
+      vi.mocked(mkdirSync).mockClear();
+
+      expect(await handlers.add(req)).toEqual(failure('Choose a download folder', 'chooseFolder'));
+      expect(mkdirSync).not.toHaveBeenCalled();
+      expect(readdirSync(dir).sort()).toEqual(['junction', 'tmp']);
+      expect(readdirSync(target)).toEqual([]);
+      expect(added).toEqual([]);
+      expect(slot.calls).toEqual(origin === 'pasted link' ? [] : [{ name: 'peek', arg: LIVE, queued: 0 }]);
+    });
+
+    it('refuses the missing reserved folder named through a junction to its parent (closure review A5-09)', async () => {
+      const { target: data, junction } = junctionTo('data');
+      const reservedDir = join(data, 'tmp');
+      const handlers = createHandlers({ ...deps(), reservedDir });
+      vi.mocked(mkdirSync).mockClear();
+
+      expect(existsSync(reservedDir)).toBe(false);
+      expect(await handlers.add(request({ dir: join(junction, 'tmp') }))).toEqual(failure('Choose a download folder', 'chooseFolder'));
+      expect(await handlers.add(request({ dir: join(junction, 'TMP', '.') }))).toEqual(failure('Choose a download folder', 'chooseFolder'));
+      expect(mkdirSync).not.toHaveBeenCalled();
+      expect(existsSync(reservedDir)).toBe(false);
+      expect(added).toEqual([]);
+    });
+
+    it('accepts a junction to a different folder', async () => {
+      const reservedDir = join(dir, 'tmp');
+      mkdirSync(reservedDir);
+      const { junction } = junctionTo('downloads');
+      const handlers = createHandlers({ ...deps(), reservedDir });
+
+      expect(await handlers.add(request({ dir: junction }))).toEqual(ACCEPTED);
+      expect(added.map(job => job.dir)).toEqual([junction]);
+    });
+
+    it('queues a subfolder under a junction to the reserved folder', async () => {
+      const { target, junction } = junctionTo('tmp');
+      const folder = join(junction, 'downloads');
+      const handlers = createHandlers({ ...deps(), reservedDir: target });
+      // Made through its real path: some Windows temp folders refuse a write through a junction, which is not under test.
+      mkdirSync(join(target, 'downloads'));
+
+      expect(existsSync(folder)).toBe(true);
+      expect(await handlers.add(request({ dir: folder }))).toEqual(ACCEPTED);
+      expect(readdirSync(target)).toEqual(['downloads']);
+      expect(added.map(job => job.dir)).toEqual([folder]);
+    });
+
+    describe.each(['pasted link', 'hand-off', 'one-shot hand-off'])('%s', origin => {
+      it.each([
+        ['different case', () => join(dir, 'TMP')],
+        ['trailing backslash', () => join(dir, 'tmp') + '\\'],
+        ['forward slashes', () => join(dir, 'tmp').replaceAll('\\', '/')],
+        ['parent segment', () => join(dir, 'unused') + '/../tmp'],
+      ] as const)('refuses the reserved folder with %s before mkdir or queue.add', async (_name, spelling) => {
+        const slot = stubSlot(LIVE, origin === 'one-shot hand-off' ? [cookie] : null);
+        const handlers = createHandlers({ ...deps(), reservedDir: join(dir, 'tmp'), handoff: slot });
+        const req = request({ dir: spelling() });
+        if (origin !== 'pasted link') req.handoffId = LIVE;
+
+        expect(await handlers.add(req)).toEqual(failure('Choose a download folder', 'chooseFolder'));
+        expect(readdirSync(dir)).toEqual([]);
+        expect(added).toEqual([]);
+        expect(slot.calls).toEqual(origin === 'pasted link' ? [] : [{ name: 'peek', arg: LIVE, queued: 0 }]);
+      });
+    });
+
+    it.each([
+      ['a subfolder', () => join(dir, 'tmp', 'downloads')],
+      ['a sibling', () => join(dir, 'tmp-downloads')],
+    ] as const)('accepts %s of the reserved folder', async (_name, destination) => {
+      const folder = destination();
+      const handlers = createHandlers({ ...deps(), reservedDir: join(dir, 'tmp') });
+      expect(await handlers.add(request({ dir: folder }))).toEqual(ACCEPTED);
+      expect(existsSync(folder)).toBe(true);
+      expect(added.map(job => job.dir)).toEqual([folder]);
+    });
+
+    it('accepts the same folder when reservedDir is absent', async () => {
+      const folder = join(dir, 'tmp');
+      expect(await createHandlers(deps()).add(request({ dir: folder }))).toEqual(ACCEPTED);
+      expect(existsSync(folder)).toBe(true);
+      expect(added.map(job => job.dir)).toEqual([folder]);
+    });
+  });
 
   it.each([
     ['absent', undefined, true],
@@ -2189,7 +2336,7 @@ describe('add with a handoffId (A3, M2)', () => {
     expect(slot.calls).toEqual([]);
   });
 
-  it('a live string id: the slot is asked once with exactly that id, the stored url, probe, referer and User-Agent are queued, and oneShotLogin is false', async () => {
+  it('a pass-1 live string id: the slot is asked once with exactly that id, the stored url, probe, referer and User-Agent are queued, and oneShotLogin is false', async () => {
     const slot = stubSlot();
     const res = await handlersWith(slot).add(
       withId(LIVE, { url: 'https://window.example/other', probe: list, referer: 'https://evil.example/p', userAgent: 'Evil/1.0', oneShotLogin: true } as Partial<AddRequest>),
@@ -2301,7 +2448,7 @@ describe('add with a handoffId (A3, M2)', () => {
     expect(added[0]).toMatchObject({ probe: STORED_PROBE, selectedIndexes: null });
   });
 
-  it('nothing the window sends on a hand-off add reaches referer, userAgent or oneShotLogin (only the slot supplies the first two)', async () => {
+  it('nothing the window sends on a hand-off add reaches referer, userAgent or oneShotLogin (only the slot supplies these values)', async () => {
     const slot = stubSlot();
     await handlersWith(slot).add(withId(LIVE, { referer: 'https://evil.example/p?q=1', userAgent: 'Evil\r\nX: 1', oneShotLogin: true } as Partial<AddRequest>));
     expect(added[0]).toMatchObject({ referer: stored.referer, userAgent: stored.userAgent, oneShotLogin: false });

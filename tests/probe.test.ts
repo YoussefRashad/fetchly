@@ -1,3 +1,10 @@
+import { cookie } from './logins/fixtures';
+import { testCookieFiles } from './logins/fileFixture';
+import { SIGN_IN_HIDDEN, WEB_PAGE } from '../src/main/appReason';
+import { createHandoff } from '../src/main/handoff';
+import { createResolver } from '../src/main/fallback';
+import { FakeClock } from './server/fakes';
+import { rmSync } from 'node:fs';
 import type { ChildProcess } from 'node:child_process';
 import { EventEmitter, getEventListeners } from 'node:events';
 import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
@@ -1824,4 +1831,179 @@ it.each([200, 206])('review-1 #7: a %i file response keeps only safe integer siz
     const result = await probe('probe-unsupported', stubFetch(status, headers));
     expect.soft(result, total).toMatchObject({ kind: 'file', size: expected, resumable: status === 206 });
   }
+});
+
+const supplied = { ...cookie, domain: 'example.com', httpOnly: true };
+const signIn = { tools: 'chain' as const, cookies: [supplied] };
+const filesSpy = () => ({ write: vi.fn(() => 'fixture jar'), remove: vi.fn(), sweep: vi.fn() });
+describe('C18 probe process lifetime', () => {
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => vi.useRealTimers());
+  it('writes before spawn and removes only on close, even after a grace settle', async () => {
+    const files = filesSpy();
+    const r = await start({ signIn, cookieFiles: files });
+    expect(files.write).toHaveBeenCalledExactlyOnceWith([supplied]);
+    expect(r.spawn.mock.calls[0]?.[1]).toEqual(expect.arrayContaining(['--cookies', 'fixture jar']));
+    expect(files.write.mock.invocationCallOrder[0]).toBeLessThan(r.spawn.mock.invocationCallOrder[0]!);
+    await exitOnly(r.child, 0);
+    await advance(5001);
+    expect(r.outcome.state).toBe('rejected');
+    expect(files.remove).not.toHaveBeenCalled();
+    r.child.emit('close', 0);
+    expect(files.remove).toHaveBeenCalledExactlyOnceWith('fixture jar');
+  });
+  it.each([true, false])('error with pid=%s cleans up at the right event', async hasPid => {
+    const files = filesSpy();
+    const r = await start({ signIn, cookieFiles: files });
+    if (!hasPid) Object.defineProperty(r.child, 'pid', { value: undefined });
+    r.child.emit('error', new Error('spawn failed'));
+    await flush();
+    expect(files.remove).toHaveBeenCalledTimes(hasPid ? 0 : 1);
+    r.child.emit('close', 1);
+    expect(files.remove).toHaveBeenCalledExactlyOnceWith('fixture jar');
+  });
+  it('removes immediately on synchronous spawn throw', async () => {
+    const files = filesSpy();
+    const spawn = vi.fn(() => { throw Error('launch'); });
+    const r = await start({ signIn, cookieFiles: files, spawn });
+    expect(r.outcome.state).toBe('rejected');
+    expect(files.remove).toHaveBeenCalledExactlyOnceWith('fixture jar');
+  });
+  it.each(['aborted', 'write error', 'missing service'])('fails closed before spawn on %s', async mode => {
+    const files = filesSpy();
+    files.write.mockImplementation(() => { throw Error(cookie.value); });
+    const ctrl = new AbortController();
+    if (mode === 'aborted') ctrl.abort();
+    const r = await start({ signIn, signal: ctrl.signal, ...(mode === 'missing service' ? {} : { cookieFiles: files }) });
+    expect(r.spawn).not.toHaveBeenCalled();
+    expect(files.write).toHaveBeenCalledTimes(Number(mode === 'write error'));
+    expect(r.outcome.error).toMatchObject({ reason: STOPPED_EARLY, fromFile: false });
+  });
+});
+describe('C16 authenticated file probe', () => {
+  const fileOnly = { ...signIn, tools: 'fileOnly' as const, cookies: [supplied, { ...cookie, domain: 'other.example', value: 'second' }] };
+  it.each([301, 302, 303, 307, 308])('rechecks scope at every %i hop, cancels bodies and names the final file', async status => {
+    const urls = [URL, 'https://example.com/next', 'https://other.example/f.zip', 'https://third.example/end.zip'];
+    const locations = ['/next', urls[2]!, urls[3]!];
+    const cookies = ['a5-fixture-name=fixture-marker', 'a5-fixture-name=fixture-marker', 'a5-fixture-name=second', null];
+    let i = 0;
+    const cancels = urls.map(() => vi.fn());
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const hop = i++;
+      expect(String(input)).toBe(urls[hop]);
+      expect(init?.redirect).toBe('manual');
+      const sent = new Headers(init?.headers);
+      expect([sent.get('Cookie'), sent.get('Range'), sent.get('Referer'), sent.get('User-Agent')]).toEqual([cookies[hop], 'bytes=0-0', REFERER, UA]);
+      return new Response(new ReadableStream({ cancel: cancels[hop]! }), locations[hop] ? { status, headers: { Location: locations[hop]! } } : { status: 200 });
+    };
+    const acceptFinalUrl = vi.fn(() => true);
+    const files = filesSpy();
+    const spawn = vi.fn(() => { throw Error('unexpected process'); });
+    const result = await probeUrl(URL, FAKE, fetchImpl, 30000, { headers: { referer: REFERER, userAgent: UA }, signIn: fileOnly, cookieFiles: files, spawn, acceptFinalUrl });
+    expect(result).toMatchObject({ kind: 'file', fileName: 'end.zip' });
+    expect(acceptFinalUrl).toHaveBeenCalledExactlyOnceWith(urls[3]);
+    expect(files.write).not.toHaveBeenCalled();
+    expect(spawn).not.toHaveBeenCalled();
+    for (const cancel of cancels) expect(cancel).toHaveBeenCalledTimes(1);
+  });
+  it('shares one 20 s deadline across hops', async () => {
+    vi.useFakeTimers();
+    try {
+      const fetchImpl = vi.fn<typeof fetch>()
+        .mockImplementationOnce(async () => {
+          await new Promise(resolve => setTimeout(resolve, 15000));
+          return new Response(null, { status: 307, headers: { Location: '/second' } });
+        })
+        .mockImplementationOnce((_input, init) => new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(Error('aborted')), { once: true });
+        }));
+      const outcome = track(probeUrl(URL, FAKE, fetchImpl, 30000, { signIn: fileOnly }));
+      await advance(19999);
+      expect(fetchImpl).toHaveBeenCalledTimes(2);
+      expect(outcome.state).toBe('pending');
+      await advance(1);
+      expect(outcome.error).toMatchObject({ reason: UNREACHABLE, fromFile: true });
+    } finally { vi.useRealTimers(); }
+  });
+  it.each([10, 11])('enforces the inclusive redirect limit (%i)', async count => {
+    let visited = 0;
+    const run = probeUrl(URL, FAKE, async () => visited++ < count ? new Response(null, { status: 302, headers: { location: '/again' } }) : new Response(null), 30000, { signIn: fileOnly });
+    if (count === 10) await expect(run).resolves.toMatchObject({ kind: 'file' });
+    else await expect(run).rejects.toMatchObject({ reason: UNREACHABLE, fromFile: true });
+    expect(visited).toBe(11);
+  });
+  it.each(['file:///tmp/file', 'https://user@example.com/path', 'https://:pw@example.com', 'http://[invalid'])('rejects redirect %s before following', async location => {
+    const fetchImpl = vi.fn(async () => new Response(null, { status: 302, headers: { location } }));
+    await expect(probeUrl(URL, FAKE, fetchImpl, 30000, { signIn: fileOnly })).rejects.toMatchObject({ reason: UNREACHABLE, fromFile: true });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+  it.each([
+    [async () => { throw Error('offline'); }, UNREACHABLE],
+    [async () => new Response(null, { status: 403 }), 'server answered 403'],
+    [async () => new Response(null, { status: 302 }), 'server answered 302'],
+    [async () => new Response(null, { headers: { 'content-type': 'text/html' } }), WEB_PAGE],
+    [async () => new Response(null), UNREACHABLE],
+  ] as const)('marks all final refusals as file errors %#', async (fetchImpl, reason) => {
+    const opts = { signIn: fileOnly, ...(reason === UNREACHABLE ? { acceptFinalUrl: () => false } : {}) };
+    await expect(probeUrl(URL, FAKE, fetchImpl, 30000, opts)).rejects.toMatchObject({ reason, fromFile: true });
+  });
+});
+
+describe('C4/C16/C17 real fake-process handovers and redaction', () => {
+  let dir: string;
+  beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'fetchly-cookie-test-')); });
+  afterEach(() => {
+    delete process.env['FAKE_YTDLP_COOKIE_LOG'];
+    rmSync(dir, { recursive: true, force: true });
+  });
+  it.each(['probe-unsupported', 'probe-direct'])('passes cookies for the %s file handover and follows normally without sign-in', async scenario => {
+    const seen: [RequestInit['redirect'], string | null][] = [];
+    const get: typeof fetch = async (_url, init) => {
+      seen.push([init?.redirect, new Headers(init?.headers).get('Cookie')]);
+      return new Response(null);
+    };
+    await probe(scenario, get, undefined, { signIn, cookieFiles: testCookieFiles(dir) });
+    await probe(scenario, get);
+    expect(seen).toEqual([['manual', 'a5-fixture-name=fixture-marker'], ['follow', null]]);
+  });
+  it.each(['cookie-info', 'cookie-error'])('removes the rewritten jar and strips fake output at every boundary (%s)', async scenario => {
+    const clock = new FakeClock(0);
+    process.env['FAKE_YTDLP_COOKIE_LOG'] = join(dir, 'observed');
+    const opts = { signIn, cookieFiles: testCookieFiles(dir) };
+    const result = await probe(scenario, neverFetch, undefined, opts).catch((e: unknown) => e);
+    if (scenario === 'cookie-info') expect(result).toStrictEqual({ kind: 'media', title: 'Fixture', heights: [720], thumbnail: null });
+    else {
+      expect(result).toBeInstanceOf(ProbeError);
+      expect(result).toMatchObject({ reason: SIGN_IN_HIDDEN, fromFile: false });
+      for (const marker of [cookie.name, cookie.value]) expect(String(result)).not.toContain(marker);
+    }
+    const row = JSON.parse(readFileSync(join(dir, 'observed'), 'utf8').trim()) as { original: string; path: string };
+    expect(row.original).toContain('#HttpOnly_');
+    expect(row.original).toContain(cookie.value);
+    expect(existsSync(row.path)).toBe(false);
+    let n = 0;
+    const slot = createHandoff({
+      resolve: createResolver({
+        now: clock.now, setTimer: clock.setTimer, clearTimer: clock.clearTimer,
+        probe: async (_url, _headers, _signal, _accept, auth) => {
+          if (!auth) throw new ProbeError(toolReason('HTTP Error 403'));
+          if (result instanceof Error) throw result;
+          return result as ProbeResult;
+        }
+      }), now: clock.now, setTimer: clock.setTimer, clearTimer: clock.clearTimer, hasQueue: () => true,
+      notify: () => undefined, showWindow: () => undefined, randomId: () => String(++n).padStart(22, '0')
+    });
+    const res = slot.accept({ url: URL, source: 'menu', cookies: [supplied], userAgent: null, referer: null, candidates: [], pageTitle: null }, 'pair');
+    expect(res.ok).toBe(true);
+    if (!res.ok) throw Error('refused');
+    await new Promise(resolve => setImmediate(resolve));
+    const offer = slot.take();
+    if (scenario === 'cookie-info') {
+      expect(offer?.probe).toEqual(result);
+      for (const marker of [cookie.name, cookie.value]) expect(JSON.stringify(offer)).not.toContain(marker);
+      slot.shown(offer!.handoffId);
+      expect(slot.peek(offer!.handoffId)?.probe).toStrictEqual(result);
+    } else expect(slot.result(res.requestId, 'pair')).toMatchObject({ state: 'done', message: SIGN_IN_HIDDEN });
+    for (const marker of [cookie.name, cookie.value]) expect(JSON.stringify(slot.result(res.requestId, 'pair'))).not.toContain(marker);
+  });
 });

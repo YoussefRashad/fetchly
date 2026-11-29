@@ -1,3 +1,5 @@
+import { cookie } from './logins/fixtures';
+import { PLAYLIST_SIGN_IN } from '../src/main/appReason';
 // A3 Task T5 (plan 4.2, 4.6, 6, 11, 12): the hand-off slot of src/main/handoff.ts, driven by an injected clock, timers, ids and
 // resolver. No Electron import: the spec runs in plain Node, with no real wait (the clock is tests/server/fakes.ts FakeClock).
 //
@@ -1270,16 +1272,16 @@ describe('take (X5)', () => {
 });
 
 describe('peek and what the slot keeps', () => {
-  it('gives { url, probe, referer, userAgent } of the live shown hand-off, and no title, source or id', async () => {
+  it('gives { url, probe, referer, userAgent, oneShotCookies } of the live shown hand-off, and no title, source or id', async () => {
     const r = makeRig();
     const { handoffId } = await toShown(r, hand({ url: 'https://a.example/v', referer: 'https://a.example/p', userAgent: 'UA/2' }), LIST);
-    expect(r.slot.peek(handoffId)).toStrictEqual({ url: 'https://a.example/v', probe: LIST, referer: 'https://a.example/p', userAgent: 'UA/2' });
+    expect(r.slot.peek(handoffId)).toStrictEqual({ url: 'https://a.example/v', probe: LIST, oneShotCookies: null, referer: 'https://a.example/p', userAgent: 'UA/2' });
   });
 
   it('keeps nulls as nulls (a button hand-off)', async () => {
     const r = makeRig();
     const { handoffId } = await toShown(r, hand({ source: 'button', referer: null, userAgent: null }));
-    expect(r.slot.peek(handoffId)).toStrictEqual({ url: H.url, probe: MEDIA, referer: null, userAgent: null });
+    expect(r.slot.peek(handoffId)).toStrictEqual({ url: H.url, probe: MEDIA, oneShotCookies: null, referer: null, userAgent: null });
   });
 
   it('keeps the values of the hand-off that was accepted, not those of a later refused one', async () => {
@@ -1338,7 +1340,7 @@ const EV: Record<string, Ev> = {
   'ack deadline (10 000 ms)': { withId: false, run: (c) => c.r.clock.advance(ACK_MS) },
 };
 
-const STORED = { url: H.url, probe: MEDIA, referer: H.referer, userAgent: H.userAgent };
+const STORED = { oneShotCookies: null, url: H.url, probe: MEDIA, referer: H.referer, userAgent: H.userAgent };
 
 /** [phase, event, what each call answers, the slot afterwards, the outcome afterwards (null = still pending)] */
 const CELLS: [Phase, string, unknown, After, Outcome | null][] = [
@@ -1949,14 +1951,14 @@ describe('Y25 resolved slot, X19 result privacy', () => {
     const r = makeRig();
     accept(r, h);
     expect(r.last().h).toStrictEqual(h);
-    r.last().finish({ url: candidate.url, referer: candidate.referer, probe: FILE });
+    r.last().finish({ pass: 1, url: candidate.url, referer: candidate.referer, probe: FILE });
     await settle();
     const id = r.slot.take()?.handoffId;
     if (!id) throw new Error('expected a ready offer');
     expect(r.slot.take()).toStrictEqual({ handoffId: id, url: candidate.url, probe: FILE });
     expect(r.slot.peek(id)).toBeNull();
     expect(r.slot.shown(id)).toBe(true);
-    expect(r.slot.peek(id)).toStrictEqual({ url: candidate.url, referer: candidate.referer, userAgent: h.userAgent, probe: FILE });
+    expect(r.slot.peek(id)).toStrictEqual({ url: candidate.url, referer: candidate.referer, userAgent: h.userAgent, oneShotCookies: null, probe: FILE });
   });
 
   const web = new ProbeError(WEB_PAGE);
@@ -2000,5 +2002,52 @@ describe('Y25 resolved slot, X19 result privacy', () => {
     expect(result).toStrictEqual(doneResult(outcome, message));
     expect(JSON.stringify(result)).not.toContain(candidate.url);
     expect(JSON.stringify(result)).not.toContain(new URL(candidate.url).hostname);
+  });
+});
+
+// PLAN-QUESTION: section 9 groups Resolution and peek shape edits together. C10 exposes oneShotCookies on peek and keeps pass internal.
+describe('C8-C10 cookie lifetime', () => {
+  it.each([1, 2, undefined, 0, '2'] as const)('at ready retains only numeric pass 2 (%s)', async pass => {
+    const r = makeRig();
+    const rid = accept(r, hand({ cookies: [cookie] }));
+    const call = r.last();
+    expect(call.h.cookies).toBeNull();
+    expect(call.getCookies()).toEqual([cookie]);
+    call.finish({ url: H.url, referer: H.referer, probe: MEDIA, ...(pass === undefined ? {} : { pass }) } as Parameters<Call['finish']>[0]);
+    await settle();
+    expect(call.getCookies()).toEqual(pass === 2 ? [cookie] : null);
+    const offer = r.slot.take()!;
+    expect(offer).toStrictEqual({ handoffId: offer.handoffId, url: H.url, probe: MEDIA });
+    r.slot.shown(offer.handoffId);
+    expect(r.slot.peek(offer.handoffId)?.oneShotCookies).toEqual(pass === 2 ? [cookie] : null);
+    expect(resultOf(r, rid)).toStrictEqual(doneResult('opened'));
+  });
+  it.each(['added', 'close', 'declined', 'probe failure', 'ack deadline', 'window gone', 'quit'] as const)('invalidates the resolver getter at %s and through the next hand-off', async end => {
+    const r = makeRig();
+    accept(r, hand({ cookies: [cookie] }));
+    const call = r.last();
+    expect(call.getCookies()).toEqual([cookie]);
+    if (end === 'probe failure') call.reject(new ProbeError(UNREADABLE));
+    else if (end === 'quit') r.slot.quit();
+    else {
+      call.finish({ pass: 2, url: H.url, referer: H.referer, probe: MEDIA });
+      await settle();
+      const id = r.slot.take()!.handoffId;
+      if (end === 'ack deadline') r.clock.advance(10000);
+      else if (end === 'window gone') r.slot.windowGone();
+      else if (end === 'declined') r.slot.declined(id);
+      else { r.slot.shown(id); r.slot[end](id); }
+    }
+    await settle();
+    expect(call.getCookies()).toBeNull();
+    if (end !== 'quit') {
+      accept(r, hand({ cookies: [{ ...cookie, value: 'other' }] }));
+      expect(call.getCookies()).toBeNull();
+    }
+  });
+  it('maps signed-in playlists to login_required with the playlist reason', async () => {
+    const r = makeRig();
+    const id = await failWith(r, new ProbeError(PLAYLIST_SIGN_IN));
+    expect(resultOf(r, id)).toStrictEqual(doneResult('login_required', PLAYLIST_SIGN_IN));
   });
 });

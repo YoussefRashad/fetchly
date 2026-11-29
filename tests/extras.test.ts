@@ -2,7 +2,7 @@
 // and `engines/engine.ts` holds RunExtras and ExtrasError, so this spec runs in plain Node.
 import { describe, expect, it, vi } from 'vitest';
 import { ExtrasError, type RunExtras } from '../src/main/engines/engine';
-import { composeExtras, headersFor, noSignIn, type SignInStep } from '../src/main/extras';
+import { composeExtras, headersFor, noSignIn, SIGN_IN_NOT_KEPT, type SignInStep } from '../src/main/extras';
 import type { Job } from '../src/shared/types';
 import { makeJob } from './helpers';
 
@@ -31,6 +31,10 @@ const COMBOS: [string, string | null, string | null][] = [
   ['a User-Agent only', null, UA],
   ['both set', REFERER, UA],
 ];
+
+it('C22 exports the existing cookies-gone job reason', () => {
+  expect(SIGN_IN_NOT_KEPT).toBe(COOKIES_GONE);
+});
 
 describe('ExtrasError', () => {
   it('is an Error that carries its reason, and nothing else is one', () => {

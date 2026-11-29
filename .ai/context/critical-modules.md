@@ -31,7 +31,7 @@ Invariants:
 - Not defended, by design and stated in `README.md`: same-user programs reading `pairing.json` or the extension's
   storage; local denial of service.
 
-Threat model and planned routes (logins, cookies; the hand-off is built, see below): the frozen
+For the threat model and the planned stored-login route, see the frozen
 `docs/superpowers/plans/2026-11-22-phase2-architecture.md`, sections 2 and 3.
 
 ### Hand-off (`src/main/handoff.ts`, `src/main/fallback.ts`, `src/main/server/handoffRoutes.ts`; sensitive)
@@ -48,10 +48,14 @@ Threat model and planned routes (logins, cookies; the hand-off is built, see bel
   reloaded, not replaced (`src/main/windowRecovery.ts`), because destroying it would end the offer.
 - `handoffTake` returns only `{ handoffId, url, probe }` with the resolved URL. `add` with a `handoffId` uses
   `peek` in main for the resolved URL, probe and Referer and the original hand-off's User-Agent, and only
-  while the slot is `shown`; it passes `oneShotLogin: false`; an unknown, ended or not-yet-shown id adds nothing. The
+  while the slot is `shown`. A nonempty cookie list from pass 2 sets `oneShotLogin: true` for a lone job.
+  Other adds use `false`. An unknown, ended or not-yet-shown id adds nothing. The
   IPC members are `handoffTake`, `handoffShown`, `handoffDeclined`, `handoffClose` and the `onHandoff` event (no
   payload).
-- The slot calls `createResolver`. A menu probes its link once. A button tries the page first, then up to three
+- The slot calls `createResolver`. A menu probes its link without cookies first. `runPasses` can use the
+  link's cookies on a second pass after a login-required reason, an unclassified yt-dlp HTTP 401/403 line,
+  or a file-probe error other than `UNREACHABLE`. In the last case it repeats only the file probe.
+  The menu has per-probe timeouts. Only the button has an overall resolver deadline. A button tries the page first, then up to three
   candidates within one 100 s budget. Each probe runs under `tools.shared`, so gate waits count. Quit aborts the
   active step and the slot ignores its late result.
 - `checkedCandidates` requires an array, empty for a menu and at most 20 for a button. Each element has exactly
@@ -71,16 +75,37 @@ Threat model and planned routes (logins, cookies; the hand-off is built, see bel
   `sendableHeaders` (`src/main/ytdlp/args.ts`, used by `headerArgs` and by `engines/file.ts`), before each becomes one `--add-headers` argv element or an aria2 `referer` / `user-agent` option. A
   Referer never carries a query, a fragment or userinfo, and never holds `"`.
 
+### One-shot cookies (`src/main/logins/`)
+
+- The extension worker reads cookies for the clicked URL. They travel in the loopback request body.
+  After the 512 KiB body check, `checkedCookies` accepts null, or for a menu only, up to 300 elements
+  passing `isWireCookie`. It passes only `cookiesFor(link, list)` to the slot. The file probe filters
+  that set again by host, path and scheme at each redirect, up to 10 redirects.
+- The validated hand-off holds the list until `accept` puts it in the live slot. The resolver gets a
+  cookie-free hand-off and a getter. Pass 2 can hold the array it read until its probe settles.
+  The slot drops its reference at `ready` on pass 1 and at every slot end. The offer sent over IPC
+  and the result kept for polling contain no cookie list.
+- On Add after pass 2, `onLoneJob` places a frozen copy in the main-process `oneShot` store under
+  the new job ID before the queue can start it. The current queue drops entries for completed or
+  removed jobs. Paused and failed jobs retain theirs for resume or retry. Quitting releases the store.
+  Dropping a reference does not erase a JavaScript string.
+- Each engine start borrows the job's cookies in `StartContext.extras`. For probes, height checks and
+  downloads that use cookies, Fetchly writes one Netscape cookie file per yt-dlp process and passes
+  its path in argv. yt-dlp can rewrite its file. Close removes it, with startup and successful stray
+  cleanup sweeping leftovers. See `docs/persistence.md`. Cookie values stay out of Fetchly's argv,
+  aria2, IPC, job records and logs. A delegated ffmpeg stream can expose them on ffmpeg's own
+  command line (R2 in `README.md`).
+
 ### Extension (`extension/src/**`; sensitive)
 
 The client side of the same boundary. The worker (`src/service-worker.ts`) holds the token (`src/lib/store.ts`) and
 talks to the server through `src/lib/client.ts`; the content script never does. Same review class as the server. Its
 own rules: `extension/AGENTS.md`; its side of the protocol: `docs/api-conventions.md`.
 
-- Permissions (`extension/manifest.json`) are `contextMenus` and non-blocking `webRequest`, with host access
+- Permissions (`extension/manifest.json`) are `contextMenus`, `cookies` and non-blocking `webRequest`, with host access
   to `http://127.0.0.1/*`, `http://*/*` and `https://*/*`. One content script runs on HTTP(S) in all frames
   at `document_idle`. The manifest spec bans `webRequestBlocking`, `declarativeNetRequest`, `webNavigation`,
-  `alarms`, `storage`, `unlimitedStorage`, `cookies`, `tabs`, `activeTab`, `scripting`, `downloads` and `nativeMessaging`.
+  `alarms`, `storage`, `unlimitedStorage`, `tabs`, `activeTab`, `scripting`, `downloads` and `nativeMessaging`.
 - Messages have exact key sets, and a refused one causes no work. The worker accepts `fetchly:handoff {}` and
   `fetchly:poll { requestId }` only from this extension's content script (`sender.id`) with an integer tab id and frame
   id and an http(s) `sender.tab.url`; a poll must come from frame 0. The content script accepts `fetchly:toast` and
@@ -88,7 +113,10 @@ own rules: `extension/AGENTS.md`; its side of the protocol: `docs/api-convention
   popup listener refuses any sender that has a tab, so the two never answer the same message.
 - The hand-off is built in the worker, never in the page: the message carries no URL. The button uses `sender.tab.url`
   and title, with a null top-level Referer. The menu uses the click's `linkUrl ?? srcUrl` and `frameUrl ?? pageUrl`,
-  and always sends `candidates: []`. Both send `cookies: null`. A URL that is not http(s), is over 8192 units, or holds a control
+  and always sends `candidates: []`. Only the menu calls `chrome.cookies.getAll({ url })`. The worker drops
+  partitioned and invalid cookies. A failed read or more than 300 eligible cookies gives `cookies: null`.
+  If the client refuses the body locally for size, the worker calls once more with `cookies: null`. The button always
+  sends `cookies: null`. A URL that is not http(s), is over 8192 units, or holds a control
   character or userinfo is `badLink`, and nothing is sent. Only a trusted click (`event.isTrusted`) sends.
 - The button selects fresh entries in the current navigation epoch. A frame click takes only its document's
   entries. Frame 0 takes its own document first, then other frames, oldest first within each group. Invalid

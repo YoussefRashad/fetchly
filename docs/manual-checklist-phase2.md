@@ -84,7 +84,7 @@ top corner (right, or left in Arabic). The English texts are in `extension/src/l
 | # | Do | Expected |
 | --- | --- | --- |
 | 1 | Both. Load a fresh `npm run build:ext` build. Open a YouTube watch page and click the button over the video. | The button "Download with Fetchly" sits in the video's top corner (this also proves `content.js` loads as a classic script). The toast says "Fetchly is reading the link…", Fetchly's window comes forward with the add dialog, and the toast ends with "Opened in Fetchly". The extension's page in `chrome://extensions` (or `edge://extensions`) shows no errors. |
-| 2 | Both. Right-click a direct link to a plain file (for example a `.zip`) and choose **Download with Fetchly**. | The add dialog opens for a file. After **Add** the download runs through aria2 with several connections (Resource Monitor → Network → TCP Connections; filter on `aria2c.exe`). |
+| 2 | Both. Right-click a public direct link to a plain file (for example a `.zip`) and choose **Download with Fetchly**. | The add dialog opens for a file. After **Add** the download runs through aria2 with several connections (Resource Monitor → Network → TCP Connections; filter on `aria2c.exe`). |
 | 3 | Both. Right-click a link to a file that only downloads when it is opened from its own site (hotlink-protected), and choose **Download with Fetchly**. Add it. Afterwards open `%APPDATA%\fetchly\jobs.json` (your own file; do not paste it anywhere). | The file downloads. The job's `referer` is the address of the page that held the link, with no `?` part and no `#` part. |
 | 4 | Both. Open a page whose video is inside an iframe (another site's embed) and click the iframe's button. | The button shows in the frame and the toast in the page. The iframe's button comes back at once when the page shows the toast; it comes back after 5 s only when the page shows nothing. |
 | 5 | Both. Paste a link into Fetchly's bar and wait for its add dialog to open. Do not close it. In the browser, send a link (button or menu). | The toast says "Fetchly has another window open. Close it and try again." The dialog from the pasted link is untouched. |
@@ -154,6 +154,24 @@ For M2's no-video case, use a visible video element with no downloadable source 
 | M12 | A feed page with several videos; a page with a preroll ad. | No fixed result: by rule the first video requested in that document, or the ad's manifest. Note which is offered (R9, A4-Q21). |
 | M13 | Restart the browser with "continue where you left off", reopen the tab, click before playing; discard a tab and return to it. | `no_video` or the page's own reason; never a video of the previous session (if one is offered, note it: R8). A discarded tab behaves as a freshly loaded page. |
 | M14 | Disable and enable the extension, reload the page, click. | As a freshly loaded page. |
+
+## A5
+
+Use a paired browser and run one download at a time. Choose **Download with Fetchly** from the
+right-click menu for each link. Use a test account and fixtures you control for the redirect and
+process checks. Record the browser, tool version and observations. Record cookie presence only.
+
+| Row | Check | Expected |
+|---|---|---|
+| M1 | Sign in to a file link that returns HTTP 403 to a signed-out browser. Send the link, press Add and watch the transfer in Resource Monitor. | The file offered has the expected name and contents. yt-dlp downloads it on one connection. |
+| M2 | Repeat with a file link that redirects a signed-out browser to an HTML login page. | The dialog offers the file. The saved contents match the intended file. |
+| M3 | Send a gated file that redirects to a CDN. Check cookie presence on the Range probe at the origin and at the CDN. Repeat with a domain cookie whose scope includes both hosts and paths. | The file downloads. The origin receives the matching cookie. An unrelated CDN receives none. A CDN within the domain cookie's scope can receive it. |
+| M4 | Pause a large signed-in file while it is downloading. Check Task Manager after Fetchly shows it as paused. | The job's yt-dlp process and any children have exited. The partial file remains available for resume. |
+| M5 | Check the directory listing of `%APPDATA%\fetchly\tmp` after the children close on success, failure, pause and cancel. Include a video with a separate height probe. | The folder is empty after each run. |
+| M6 | While signed in with an account that can watch a private video, right-click its watch link and add it. | The dialog offers that video and it downloads. |
+| M7 | Send a link that requires a partitioned cookie as its only sign-in. Compare with access through the signed-in embedded player. | The player has access. The hand-off omits the partitioned cookie and cannot download the gated content. Record the displayed result. |
+| M8 | On a test host, send a gated file whose signed-in response redirects to a subdomain. Use a host-only cookie and check its presence separately on the Range probe and yt-dlp requests. | The Range probe omits the host-only cookie at the subdomain. Record whether yt-dlp sends it there (R1). |
+| M9 | Send a sign-in-gated live stream and inspect the running process tree locally. If yt-dlp invokes ffmpeg, check its command line for a cookie argument. | Record whether ffmpeg ran and whether the argument was present (R2). Keep the command line and its values out of the results. |
 
 ## D: housekeeping
 

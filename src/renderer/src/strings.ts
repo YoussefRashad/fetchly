@@ -90,6 +90,8 @@ export const EN = {
     'the sign-in sent with this link was not kept; send it again from the browser':
       'the sign-in sent with this link was not kept; send it again from the browser',
     'could not start the download': 'could not start the download',
+    'download failed (details hidden because a sign-in was used)': 'download failed (details hidden because a sign-in was used)',
+    'playlists behind a sign-in need Use my login for this site': 'playlists behind a sign-in need Use my login for this site',
     'This link from the browser is no longer open. Send it again from the browser.':
       'This link from the browser is no longer open. Send it again from the browser.',
     'could not reach the server': 'could not reach the server',

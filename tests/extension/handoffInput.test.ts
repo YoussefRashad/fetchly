@@ -1,3 +1,5 @@
+import { toWireCookies } from '../../extension/src/lib/handoffInput';
+import { cookie } from '../logins/fixtures';
 /**
  * Task T9 (A3c): extension/src/lib/handoffInput.ts, plan X12 and X11's field rules. Pure: no clock, no chrome.
  *
@@ -795,4 +797,51 @@ it('A4b builds a maximum-sized button selection, preserving wire order and every
   expect(Buffer.byteLength(JSON.stringify(result.handoff), 'utf8')).toBeLessThan(524_288);
   const menuResult = buildHandoff(menu({ linkUrl: PAGE_URL }), ua, candidates);
   expect(menuResult).toMatchObject({ ok: true, handoff: { source: 'menu', candidates: [] } });
+});
+
+describe('C6 toWireCookies', () => {
+  it('never throws when the collection itself cannot be read (review A5-06)', () => {
+    const revocable = Proxy.revocable([cookie], {});
+    revocable.revoke();
+    const badLength = new Proxy([cookie], { get(t, k, r) { if (k === 'length') throw Error('length'); return Reflect.get(t, k, r); } });
+    const badItem = Object.defineProperty([raw, raw], 0, { get() { throw Error('item'); } });
+    expect(() => toWireCookies(revocable.proxy)).not.toThrow();
+    expect(toWireCookies(revocable.proxy)).toBeNull();
+    expect(toWireCookies(badLength)).toBeNull();
+    expect(toWireCookies(badItem)).toEqual([cookie]);
+  });
+  const raw = { ...cookie, domain: 'A.EXAMPLE', session: true, expirationDate: 2.9, extra: 1 };
+  it.each([NaN, Infinity, -1, 1.5, '1', 2 ** 32])('rejects proxy length %s before reading any cookie', length => {
+    let reads = 0;
+    const collection = new Proxy([raw], {
+      get(_target, key) {
+        if (key === 'length') return length;
+        reads++;
+        return raw;
+      },
+    });
+    expect(toWireCookies(collection)).toBeNull();
+    expect(reads).toBe(0);
+  });
+  it('stops reading at the 301st eligible cookie', () => {
+    let tailReads = 0;
+    const collection = [null, ...Array.from({ length: 301 }, () => raw)];
+    Object.defineProperty(collection, collection.length, { get() { tailReads++; return raw; } });
+    expect(toWireCookies(collection)).toBeNull();
+    expect(tailReads).toBe(0);
+  });
+  it('maps only wire fields, preserves order and distinguishes session and persistent expiry', () => {
+    expect(toWireCookies([raw, { ...raw, name: 'next', session: false }]))
+      .toStrictEqual([cookie, { ...cookie, name: 'next', expires: 2 }]);
+  });
+  it('drops malformed and partitioned entries before applying the cap', () => {
+    const broken = Object.defineProperty({ ...raw }, 'domain', { get() { throw Error('unreadable'); } });
+    const bad = [null, false, {}, broken, { ...raw, domain: 9 }, { ...raw, name: ';' }, { ...raw, partitionKey: null },
+      { ...raw, partitionKey: {} }, ...[undefined, null, NaN, Infinity, '7', Symbol(), 2n].map(expirationDate => ({ ...raw, session: false, expirationDate }))];
+    const batch = Array.from({ length: 300 }, () => ({ ...raw, partitionKey: undefined }));
+    expect(toWireCookies([...bad, ...batch])).toEqual(batch.map(() => cookie));
+    expect(toWireCookies([...batch, raw])).toBeNull();
+    expect(toWireCookies(bad)).toEqual([]);
+  });
+  it.each([null, undefined, 3, {}, 'raw'])('returns null for non-array %#', value => expect(toWireCookies(value)).toBeNull());
 });

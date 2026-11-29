@@ -3,10 +3,10 @@
  *
  * A3c (T12) flips, all planned (docs/plans/2026-11-24-phase2-a3-handoff.md 5.1, X13, section 5.3 T12): `permissions` is ["contextMenus"],
  * `host_permissions` gains http://*\/* and https://*\/*, `content_scripts` is the one entry for content.js, so the manifest has ten keys;
- * `contextMenus` and `content_scripts` leave the banned lists (storage, cookies, webRequest, tabs, scripting, activeTab stay banned);
+ * `contextMenus` and `content_scripts` leave the banned lists (storage, tabs, scripting, activeTab stay banned);
  * `build:ext` runs the second Vite pass. New cases check that the A3c sources exist and how service-worker.ts wires them.
  *
- * A4b enables non-blocking webRequest alongside contextMenus and registers the collector at worker start.
+ * A4b enables non-blocking webRequest. A5 adds the cookies permission for a menu hand-off.
  *
  * Enumerations:
  *  - Manifest top-level keys (10 since A3c): manifest_version, name, description, version, action, background, permissions, host_permissions,
@@ -57,7 +57,7 @@ describe('extension/manifest.json (section 2, DV2)', () => {
     expect((m['description'] as string).trim()).not.toBe('');
     expect(m['action']).toEqual({ default_popup: 'popup.html' });
     expect(m['background']).toEqual({ service_worker: 'service-worker.js', type: 'module' });
-    expect(m['permissions']).toEqual(['contextMenus', 'webRequest']);
+    expect([...(m['permissions'] as string[])].sort()).toEqual(['contextMenus', 'cookies', 'webRequest']);
     // The three host patterns, in any order, each once: the loopback server and the two web schemes of the content script (DV3).
     expect([...(m['host_permissions'] as string[])].sort()).toEqual(['http://*/*', 'http://127.0.0.1/*', 'https://*/*']);
     expect(m['incognito']).toBe('not_allowed');
@@ -106,8 +106,8 @@ describe('extension/manifest.json (section 2, DV2)', () => {
       expect(Object.keys(m), key).not.toContain(key);
       expect(text, key).not.toContain(`"${key}"`);
     }
-    expect(text).not.toMatch(/"(storage|unlimitedStorage|cookies|webRequestBlocking|declarativeNetRequest|webNavigation|alarms|tabs|activeTab|scripting|downloads|nativeMessaging)"/u);
-    for (const banned of ['storage', 'unlimitedStorage', 'cookies', 'webRequestBlocking', 'declarativeNetRequest', 'webNavigation', 'alarms', 'tabs', 'activeTab', 'scripting', 'downloads', 'nativeMessaging']) {
+    expect(text).not.toMatch(/"(storage|unlimitedStorage|webRequestBlocking|declarativeNetRequest|webNavigation|alarms|tabs|activeTab|scripting|downloads|nativeMessaging)"/u);
+    for (const banned of ['storage', 'unlimitedStorage', 'webRequestBlocking', 'declarativeNetRequest', 'webNavigation', 'alarms', 'tabs', 'activeTab', 'scripting', 'downloads', 'nativeMessaging']) {
       expect(m['permissions'], banned).not.toContain(banned);
       expect(m['host_permissions'], banned).not.toContain(banned);
     }
@@ -395,6 +395,22 @@ describe('A3c wiring and module boundaries (plan 5.1, 5.2, section 6)', () => {
     for (const name of ['chrome.contextMenus', 'chrome.tabs', 'chrome.i18n', 'chrome.runtime']) expect(text, name).toContain(name);
   });
 
+  it('C5 passes chrome.cookies only to the hand-off dependency', () => {
+    const file = sf('extension/src/service-worker.ts');
+    const uses: ts.PropertyAccessExpression[] = [];
+    function visit(node: ts.Node): void {
+      if (ts.isPropertyAccessExpression(node) && ts.isIdentifier(node.expression) &&
+          node.expression.text === 'chrome' && node.name.text === 'cookies') uses.push(node);
+      ts.forEachChild(node,visit);
+    }
+    visit(file);
+    expect(uses).toHaveLength(1);
+    const prop = uses[0]!.parent;
+    expect(ts.isPropertyAssignment(prop) && prop.name.getText(file) === 'cookies').toBe(true);
+    const registration = prop.parent.parent;
+    expect(ts.isCallExpression(registration) && registration.expression.getText(file)).toBe('registerHandoff');
+  });
+
   it('createClient gets limits { "/v1/handoff": LARGE_BODY_LIMIT }, with LARGE_BODY_LIMIT from the shared protocol', () => {
     const text = read('extension/src/service-worker.ts');
     expect(text).toMatch(/limits\s*:\s*\{\s*['"]\/v1\/handoff['"]\s*:\s*LARGE_BODY_LIMIT\s*,?\s*\}/u);
@@ -445,7 +461,7 @@ describe('A3c wiring and module boundaries (plan 5.1, 5.2, section 6)', () => {
   });
 
   it('no extension source other than service-worker.ts names chrome.tabs or chrome.contextMenus (the lib gets them injected)', () => {
-    const hits = SRC_FILES.filter((f) => f.endsWith('.ts') && /chrome\s*\.\s*(tabs|contextMenus)/u.test(read(f)));
+    const hits = SRC_FILES.filter((f) => f.endsWith('.ts') && /chrome\s*\.\s*(tabs|contextMenus|cookies)/u.test(read(f)));
     expect(hits.filter((f) => f !== 'extension/src/service-worker.ts')).toEqual([]);
   });
 });

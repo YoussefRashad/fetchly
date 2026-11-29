@@ -1,3 +1,7 @@
+import { cookie } from '../logins/fixtures';
+import { usesYtdlp } from '../../src/main/jobs/queue';
+import { createOneShot, oneShotSignIn } from '../../src/main/logins/oneShot';
+import { SIGN_IN_NOT_KEPT } from '../../src/main/extras';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -4773,5 +4777,94 @@ describe('a group is announced once when a start fails inside the call that ende
         { kind: 'job', title: 'B', failed: 1, skipped: 0 },
       ]);
     });
+  });
+});
+
+describe('C20-C23 queue sign-in', () => {
+  it.each([video, fileReq])('holds a lone job before its first engine start %#', req => {
+    const store = createOneShot();
+    const q = build({}, undefined, true, { extrasFor: composeExtras(oneShotSignIn(store)) });
+    const hold = vi.fn((id: string) => {
+      expect(media.started).toHaveLength(0);
+      expect(q.snapshot().jobs).toHaveLength(0);
+      store.hold(id, [cookie]);
+    });
+    q.add({ ...req(), oneShotLogin: true }, hold);
+    expect(hold).toHaveBeenCalledExactlyOnceWith(jobAt(q, 0).id);
+    expect(media.started[0]?.ctx.extras?.cookies).toStrictEqual({ origin: 'oneShot', cookies: [cookie] });
+    expect(file.started).toHaveLength(0);
+    expect(loadedLastSave()?.jobs[0]?.oneShotLogin).toBe(true);
+    for (const marker of [cookie.name, cookie.value]) expect(JSON.stringify(saves)).not.toContain(marker);
+  });
+  it('callback failure is atomic and playlist creation never calls it', () => {
+    const q = build();
+    const before = q.snapshot();
+    const saved = saves.length;
+    const emitted = changes;
+    const fail = vi.fn(() => { throw Error('hold failed'); });
+    expect(() => q.add(fileReq(), fail)).toThrow('hold failed');
+    expect(q.snapshot()).toEqual(before);
+    expect(saves).toHaveLength(saved);
+    expect(changes).toBe(emitted);
+    expect(file.started).toEqual([]);
+    fail.mockClear();
+    q.add(playlist(2), fail);
+    q.add(playlist(2, { selected: [1] }), fail);
+    expect(fail).not.toHaveBeenCalled();
+  });
+  it.each(['media', 'file'] as const)('usesYtdlp for both sign-in states of %s', kind => {
+    for (const oneShotLogin of [false, true]) expect(usesYtdlp(makeJob({ kind, oneShotLogin }))).toBe(kind === 'media' || oneShotLogin);
+  });
+  it('retunes a signed-in file by stopping and restarting its media engine', async () => {
+    const q = build();
+    q.add({ ...fileReq(), oneShotLogin: true });
+    q.setSettings(makeSettings({ speedLimitKbps: 100, maxConcurrent: 1 }));
+    await tick();
+    expect(media.stopped).toEqual([jobAt(q, 0).id]);
+    expect(media.started.map(s => s.ctx.rateLimitBytes)).toEqual([null, 102400]);
+    expect(file.rateLimits).toEqual([]);
+  });
+  it('C23 a signed-in file keeps its filename claim and last known byte total', () => {
+    const queue = build();
+    queue.add({ ...fileReq('item.zip'), oneShotLogin: true });
+    queue.add(fileReq('item.zip'));
+    const first = jobAt(queue, 0);
+    expect(first.fileName).toBe('item.zip');
+    expect(jobAt(queue, 1).fileName).not.toBe(first.fileName);
+    expect(first.bytesTotal).toBe(5000);
+    media.emit({ jobId: first.id, type: 'progress', bytesDone: 10, bytesTotal: null, speed: 5, eta: null });
+    expect(jobAt(queue, 0)).toMatchObject({ state: 'downloading', bytesDone: 10, bytesTotal: 5000 });
+    expect(loadedLastSave()?.jobs[0]?.bytesTotal).toBe(5000);
+  });
+  it('a rebuilt queue checks sign-in again with a fresh store', async () => {
+    const store = createOneShot();
+    const original = build({}, undefined, true, { extrasFor: composeExtras(oneShotSignIn(store)) });
+    original.add({ ...fileReq(), oneShotLogin: true }, id => store.hold(id, [cookie]));
+    expect(media.started).toHaveLength(1);
+    await original.shutdown();
+    const saved = loadedLastSave()!;
+    expect(saved.jobs[0]?.oneShotLogin).toBe(true);
+    const rebuilt = build({}, saved, true, { extrasFor: composeExtras(oneShotSignIn(createOneShot())) });
+    await rebuilt.job(saved.jobs[0]!.id, 'resume');
+    expect(jobAt(rebuilt, 0)).toMatchObject({ state: 'failed', reason: SIGN_IN_NOT_KEPT });
+    expect(media.started).toHaveLength(1);
+  });
+  it.each(['start', 'resume', 'retry', 'auto-resume'] as const)('missing cookies on %s keep partial data and attempts', async action => {
+    const job = makeJob({
+      dir, state: action === 'start' ? 'queued' : action === 'retry' ? 'failed' : 'paused',
+      kind: 'file', fileName: 'item', baseName: null, quality: null, oneShotLogin: true, attempts: 2
+    });
+    const part = join(dir, 'item.part');
+    writeFileSync(part, 'partial');
+    const buildQueue = () => build({}, { jobs: [job], groups: [] }, true, { extrasFor: composeExtras(oneShotSignIn(createOneShot())) });
+    const q = buildQueue();
+    if (action === 'auto-resume') { q.resumeAllPaused(); await tick(); }
+    else if (action !== 'start') await q.job(job.id, action === 'retry' ? 'retry' : 'resume');
+    expect(jobAt(q, 0)).toMatchObject({ state: 'failed', reason: SIGN_IN_NOT_KEPT, attempts: action === 'retry' ? 0 : 2 });
+    expect(timers.filter(timer => RETRY_DELAYS_MS.includes(timer.ms as typeof RETRY_DELAYS_MS[number]))).toEqual([]);
+    expect(existsSync(part)).toBe(true);
+    expect(media.started).toHaveLength(0);
+    expect(file.started).toHaveLength(0);
+    expect(loadedLastSave()?.jobs[0]?.state).toBe('failed');
   });
 });

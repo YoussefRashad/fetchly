@@ -5,10 +5,11 @@
  * logs, reads a manifest or tests for DRM: a candidate is `protected` only when its probe said so (RULES, ytdlp/parse.ts).
  */
 import { BlockList, isIP } from 'node:net';
-import type { Candidate, Handoff } from '../shared/protocol';
+import type { Candidate, Handoff, WireCookie } from '../shared/protocol';
 import type { ProbeResult } from '../shared/types';
 import { LOGIN_REQUIRED, NOT_INSTALLED, PRIVATE, PROTECTED, REGION_BLOCKED, REMOVED, STOPPED_EARLY, TIMED_OUT } from './appReason';
-import { ProbeError, toolFailure, type ProbeHeaders } from './probe';
+import { runPasses } from './logins/passes';
+import { ProbeError, toolFailure, type ProbeHeaders, type ProbeSignIn } from './probe';
 
 /** Y20: the longest a `button` hand-off resolves, from the call (ms, monotonic). */
 export const BUDGET_MS = 100_000;
@@ -122,8 +123,17 @@ export function rankCandidates(list: readonly Candidate[]): Candidate[] {
 }
 
 export interface ResolverDeps {
-  /** Reads a link with these headers; aborting the signal ends the run. `acceptFinalUrl` is given for candidates only (Y19). */
-  probe(url: string, headers: ProbeHeaders, signal: AbortSignal, acceptFinalUrl?: (u: string) => boolean): Promise<ProbeResult>;
+  /**
+   * Reads a link with these headers; aborting the signal ends the run. `acceptFinalUrl` is given for candidates only
+   * (Y19). `signIn` (A5) is given only for a page's pass 2, never with `acceptFinalUrl`: candidates never get cookies.
+   */
+  probe(
+    url: string,
+    headers: ProbeHeaders,
+    signal: AbortSignal,
+    acceptFinalUrl?: (u: string) => boolean,
+    signIn?: ProbeSignIn,
+  ): Promise<ProbeResult>;
   /** Monotonic milliseconds. */
   now(): number;
   setTimer(fn: () => void, ms: number): unknown;
@@ -135,6 +145,8 @@ export interface Resolution {
   url: string;
   referer: string | null;
   probe: ProbeResult;
+  /** A5: the page pass that gave `probe` (2: with the one-shot cookies). A candidate's and every `button` result: 1. */
+  pass: 1 | 2;
 }
 
 /** How a considered candidate ended, for Y23 rows 3 to 6. */
@@ -157,17 +169,24 @@ function call(deps: ResolverDeps, url: string, headers: ProbeHeaders, signal: Ab
 
 const acceptFinalUrl = (u: string): boolean => hostAllowed(u) !== null;
 
+/** The cookie getter of a caller that gives none (A4's two-argument calls). */
+const noCookies = (): null => null;
+
 /**
  * The slot's `resolve` dependency (DR3). `menu`: the page result is final (A3's X3), no timer, candidates never read.
  * `button`: the page, then the ranked candidates one at a time, all within BUDGET_MS; the outcome is Y23's first matching
  * row. Rejects with a ProbeError or NoVideo, or with the page step's own throw (rows 0b, 0c, 4). The outer `signal`
  * (quit) aborts the running step; the promise then rejects with STOPPED_EARLY at once and no later step starts.
+ * A5: the page step, for `menu` and `button` alike, runs through runPasses with `cookies`, the slot's getter (absent:
+ * none). A `button` hand-off never carries cookies, so its getter answers null and it has pass 1 only.
  */
-export function createResolver(deps: ResolverDeps): (h: Handoff, signal: AbortSignal) => Promise<Resolution> {
-  return (h, signal) => {
+export function createResolver(
+  deps: ResolverDeps,
+): (h: Handoff, signal: AbortSignal, cookies?: () => readonly WireCookie[] | null) => Promise<Resolution> {
+  return (h, signal, cookies = noCookies) => {
     const pageHeaders: ProbeHeaders = { referer: h.referer, userAgent: h.userAgent };
     if (h.source !== 'button') {
-      return call(deps, h.url, pageHeaders, signal).then((probe) => ({ url: h.url, referer: h.referer, probe }));
+      return runPasses(deps.probe, h.url, pageHeaders, cookies, signal).then(({ probe, pass }) => ({ url: h.url, referer: h.referer, probe, pass }));
     }
     return new Promise<Resolution>((resolve, reject) => {
       const t0 = deps.now();
@@ -218,13 +237,14 @@ export function createResolver(deps: ResolverDeps): (h: Handoff, signal: AbortSi
         fail(new ProbeError(TIMED_OUT));
       };
       onDeadline = pageTimedOut;
-      call(deps, h.url, pageHeaders, page.signal).then(
-        (probe) => {
+      // A5: through runPasses like a menu page; a button hand-off holds no cookies (C2), so this is pass 1 only.
+      runPasses(deps.probe, h.url, pageHeaders, cookies, page.signal).then(
+        ({ probe, pass }) => {
           if (pageOver || done) return;
           if (pastBudget()) return pageTimedOut();
           pageOver = true;
           // Row 0a: the frozen §5 definition, unchanged.
-          finish(() => resolve({ url: h.url, referer: h.referer, probe }));
+          finish(() => resolve({ url: h.url, referer: h.referer, probe, pass }));
         },
         (e: unknown) => {
           if (pageOver || done) return;
@@ -301,7 +321,7 @@ export function createResolver(deps: ResolverDeps): (h: Handoff, signal: AbortSi
               // the renderer would load it before Add, from a host the candidate's media chose (review-1 #2).
               const result =
                 probe.kind === 'media' ? { ...probe, title: h.pageTitle !== null ? h.pageTitle : probe.title, thumbnail: null } : probe;
-              finish(() => resolve({ url: c.url, referer: c.referer, probe: result }));
+              finish(() => resolve({ url: c.url, referer: c.referer, probe: result, pass: 1 }));
             },
             (e: unknown) => {
               if (over || done) return;

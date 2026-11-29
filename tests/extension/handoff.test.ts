@@ -1,3 +1,4 @@
+import { cookie } from '../logins/fixtures';
 /**
  * Task T10 (A3c): extension/src/lib/handoff.ts, the worker's handlers for the button, the menu and the poll (plan 5.2, X11, X12,
  * X20, section 7, and the A3b/A3c boundary of 4.6). A fake chrome, injected clocks and a stub client; one section runs the REAL
@@ -200,6 +201,7 @@ interface Call {
 
 /** The handlers over a fake chrome and a stub client. */
 function rig(o: {
+  cookies?: { getAll(d: { url: string }): Promise<unknown> };
   uiLanguage?: string;
   chrome?: FakeChrome;
   clock?: FakeClock;
@@ -222,6 +224,7 @@ function rig(o: {
   let probe: { sizes(): { handoffs: number; polls: number } } | undefined;
   const start = (): void => {
     probe = registerHandoff({
+      cookies: o.cookies ?? { getAll: async () => null },
       runtime: chrome.runtime, contextMenus: chrome.contextMenus, tabs: chrome.tabs, i18n: chrome.i18n,
       client, nav: { userAgent: UA }, now: clock.now, selectCandidates: o.selectCandidates ?? (async () => []),
     });
@@ -1213,6 +1216,7 @@ describe('AM1: a poll that only X20 refuses gets one { state: wait }: sent insid
       let release: (v: unknown) => void = () => undefined;
       let listener: L | undefined;
       registerHandoff({
+        cookies: { getAll: async () => null },
         runtime: {
           id: chrome.runtime.id,
           onMessage: {
@@ -1609,7 +1613,7 @@ describe('R4: a tab url or a menu link with userinfo or a raw control character 
   it('with the real client, store and app: the refused link makes no network request at all (not even a hello)', async () => {
     const w = makeWorld();
     w.install(makeRecord());
-    registerHandoff({ runtime: w.chrome.runtime, contextMenus: w.chrome.contextMenus, tabs: w.chrome.tabs, i18n: w.chrome.i18n, client: w.client, nav: NAV_CHROME, now: w.clock.now } as never);
+    registerHandoff({ cookies: { getAll: async () => null }, runtime: w.chrome.runtime, contextMenus: w.chrome.contextMenus, tabs: w.chrome.tabs, i18n: w.chrome.i18n, client: w.client, nav: NAV_CHROME, now: w.clock.now } as never);
     w.chrome.runtime.onMessage.dispatch(HANDOFF, tabSender(w.chrome, { tabId: 3, url: 'https://u:p@host.example/x' }));
     await until(() => w.chrome.tabs.sent.length === 1);
     w.chrome.contextMenus.onClicked.dispatch({ menuItemId: MENU_ID, linkUrl: 'https://example.com/a\tb' }, { id: 4, url: PAGE_URL, title: 't' });
@@ -2396,7 +2400,7 @@ describe('the real client against A3b\'s answers (boundary A3b/A3c, plan 4.6) an
   function real(): World {
     const w = makeWorld();
     w.install(makeRecord());
-    registerHandoff({ runtime: w.chrome.runtime, contextMenus: w.chrome.contextMenus, tabs: w.chrome.tabs, i18n: w.chrome.i18n, client: w.client, nav: NAV_CHROME, now: w.clock.now } as never);
+    registerHandoff({ cookies: { getAll: async () => null }, runtime: w.chrome.runtime, contextMenus: w.chrome.contextMenus, tabs: w.chrome.tabs, i18n: w.chrome.i18n, client: w.client, nav: NAV_CHROME, now: w.clock.now } as never);
     return w;
   }
   const tabMessage = (w: World, message: unknown, opts: TabSenderOptions = {}) => w.chrome.runtime.onMessage.dispatch(message, tabSender(w.chrome, opts));
@@ -2446,6 +2450,7 @@ describe('the real client against A3b\'s answers (boundary A3b/A3c, plan 4.6) an
     w.install(makeRecord());
     const candidate: Candidate = { url: 'https://cdn.example/a.mpd', kind: 'dash', size: null, contentType: null, referer: null };
     registerHandoff({
+      cookies: { getAll: async () => null },
       runtime: w.chrome.runtime, contextMenus: w.chrome.contextMenus, tabs: w.chrome.tabs, i18n: w.chrome.i18n,
       client: w.client, nav: NAV_CHROME, now: w.clock.now, selectCandidates: async () => [candidate],
     });
@@ -2511,7 +2516,7 @@ describe('the real client against A3b\'s answers (boundary A3b/A3c, plan 4.6) an
 
   it('with no pairing the hand-off shows pairFirst and sends nothing to the app', async () => {
     const w = makeWorld();
-    registerHandoff({ runtime: w.chrome.runtime, contextMenus: w.chrome.contextMenus, tabs: w.chrome.tabs, i18n: w.chrome.i18n, client: w.client, nav: NAV_CHROME, now: w.clock.now } as never);
+    registerHandoff({ cookies: { getAll: async () => null }, runtime: w.chrome.runtime, contextMenus: w.chrome.contextMenus, tabs: w.chrome.tabs, i18n: w.chrome.i18n, client: w.client, nav: NAV_CHROME, now: w.clock.now } as never);
     tabMessage(w, HANDOFF);
     await until(() => w.chrome.tabs.sent.length === 1);
     expect(w.chrome.tabs.sent[0]?.message).toEqual(toast('pairFirst'));
@@ -2641,7 +2646,7 @@ describe('both listeners registered together: each of the five worker-side messa
     w.install(makeRecord());
     // registerHandoff returns the size probe now (NB-e); this block does not use it.
     const a3 = (): void => {
-      registerHandoff({ runtime: w.chrome.runtime, contextMenus: w.chrome.contextMenus, tabs: w.chrome.tabs, i18n: w.chrome.i18n, client: w.client, nav: NAV_CHROME, now: w.clock.now } as never);
+      registerHandoff({ cookies: { getAll: async () => null }, runtime: w.chrome.runtime, contextMenus: w.chrome.contextMenus, tabs: w.chrome.tabs, i18n: w.chrome.i18n, client: w.client, nav: NAV_CHROME, now: w.clock.now } as never);
     };
     if (order === 'a3-first') {
       w.chrome.restartWorker();
@@ -2780,4 +2785,54 @@ describe('A4b button selection and local body-size retry', () => {
       ]);
     },
   );
+});
+
+describe('C5-C7 menu collection and bounded resend', () => {
+  const url = 'https://a.example/watch';
+  it('builds first, collects only for the built menu URL, then posts', async () => {
+    const getAll = vi.fn(async () => [{ ...cookie, session: true }]);
+    const r = rig({ cookies: { getAll } });
+    await r.click({ linkUrl: 'bad link' });
+    expect(getAll).not.toHaveBeenCalled();
+    r.clock.advance(3001);
+    await r.send(HANDOFF);
+    expect(getAll).not.toHaveBeenCalled();
+    expect(r.calls.at(-1)?.body).toMatchObject({ cookies: null });
+    r.clock.advance(3001);
+    r.state.answer = () => { expect(getAll.mock.calls).toEqual([[{ url }]]); return OK_ACCEPTED; };
+    await r.click({ linkUrl: url, pageUrl: PAGE_URL });
+    expect(getAll).toHaveBeenCalledExactlyOnceWith({ url });
+    expect(r.calls.at(-1)?.body).toMatchObject({ cookies: [cookie] });
+  });
+  it.each(['reject', 'non-array'])('posts with null after %s', async mode => {
+    const r = rig({ cookies: { getAll: async () => { if (mode === 'reject') throw Error('gone'); return {}; } } });
+    await r.click({ linkUrl: url });
+    expect(r.calls).toMatchObject([{ body: { cookies: null } }]);
+  });
+  it('does not retry a too-large menu body that already has null cookies', async () => {
+    const r = rig({ cookies: { getAll: async () => null } });
+    r.answer({ ok: false, kind: 'too_large_local' });
+    await r.click({ linkUrl: url });
+    expect(r.calls).toMatchObject([{ body: { cookies: null } }]);
+  });
+  it.each(['accepted', 'too_large_local', 'refused', 'empty set'] as const)('bounds the resend and validates its body at the real route (%s)', async mode => {
+    const getAll = vi.fn(async () => mode === 'empty set' ? [] : [{ ...cookie, session: true }]);
+    const r = rig({ cookies: { getAll } });
+    const large = { ok: false, kind: 'too_large_local' };
+    r.state.answer = () => mode === 'refused' ? refused(413, 'too_large') :
+      r.calls.length === 1 || mode === 'too_large_local' ? large : OK_ACCEPTED;
+    await r.click({ linkUrl: url });
+    expect(getAll).toHaveBeenCalledTimes(1);
+    expect(r.calls[0]?.body).toMatchObject({ cookies: mode === 'empty set' ? [] : [cookie] });
+    expect(r.calls).toHaveLength(mode === 'refused' ? 1 : 2);
+    if (mode === 'refused') return;
+    const body = r.calls[1]!.body;
+    expect(body).toStrictEqual({ ...(r.calls[0]!.body as object), cookies: null });
+    const accept = vi.fn(() => ({ ok: true as const, requestId: RID }));
+    const route = a3Routes({ handoff: { accept, result: () => null } }).find(r => r.path === '/v1/handoff')!;
+    const response = await route.handle({ body: body as Record<string, unknown>, origin: 'chrome-extension://' + r.chrome.runtime.id, pairing: { id: PAIRING_ID } as never, port: PORT });
+    expect(response.status).toBe(200);
+    expect(accept).toHaveBeenCalledTimes(1);
+    expect(r.toasts().at(-1)).toMatchObject(mode === 'too_large_local' ? { toast: 'badLink' } : { requestId: RID });
+  });
 });

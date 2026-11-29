@@ -79,6 +79,23 @@
   final refusal to the fixed stopped text. Neither result creates a job. A server can also change what it serves
   between the probe and the download, including serving HTML for an accepted file.
 
+- **A5 R1 (subdomains).** A redirect target can receive a cookie whose domain and path match both
+  hosts. yt-dlp's cookie jar may also send a host-only cookie to a subdomain. The file probe applies
+  the host-only rule at each hop. Check yt-dlp's behavior in the A5 manual checklist.
+- **A5 R2 (ffmpeg).** If yt-dlp delegates a signed-in stream to ffmpeg, cookies may appear on ffmpeg's
+  command line despite the native downloader preference. Same-user programs can read it, and Windows
+  command-line auditing can retain it. The A5 live-stream check records presence only.
+- **A5 R3 (sign-in status).** The page can read the toast after a right-click. The difference between
+  `opened` and `login_required` can reveal sign-in status at the clicked link's site.
+- **A5 R4 (roaming profile).** A crash can leave a cookie file in `%APPDATA%\fetchly\tmp`.
+  Profile roaming or backups can copy it before the next sweep. An ordinary Quit during a signed-in probe can do the
+  same: quit does not wait for the probe's process to close (A3), so its file waits for the next start's sweep
+  (review A5-15).
+- **A5 R5 (site content).** A site can put a cookie value into what it serves: a page title or thumbnail URL, a
+  `Content-Disposition` file name, or a redirect URL's last path segment. Fetchly shows and stores those like any site
+  data (the job title, the file name in `jobs.json`); it never copies a cookie into them itself (C4). Filtering by
+  matching held cookie values is unsound for short values and is not done (review A5-01, A5-02; orchestrator).
+
 ## Inconsistencies
 <!-- Pattern / naming / config deviations. -->
 
@@ -188,6 +205,36 @@
 - **A5 fixed texts (amendment 5, section 4; PROVISIONAL).** A5 adds its fixed texts as values of `TEXTS` (each under its own key) in
   `src/main/appReason.ts` and exports them from there; `src/main/logins/safeReason.ts` imports them. Decided by the
   orchestrator on 2026-11-29, not confirmed by the owner.
+- **A5 base (PROVISIONAL).** A5 started on A4's final head before PR #15 merged (orchestrator, 2026-11-29); main is
+  merged in after it lands. The frozen A5 plan's "neither the tests lane nor the implementation starts before A4
+  merges" is replaced by this; its A4-symbols table was re-checked against that head and matched.
+- **A5-Q1 through A5-Q9 and A3-Q18 (PROVISIONAL).** The defaults in section 12 of
+  `docs/plans/2026-11-29-phase2-a5-one-shot-cookies.md`, decided by the orchestrator, not confirmed by the owner.
+- **A5 review rule.** `src/main/server/**`, `src/shared/protocol.ts` and `extension/src/**` need the owner's
+  line-by-line review (`AGENTS.md`); for A5 the owner's standing decision replaces it with the Codex review-sensitive
+  pass (2026-11-29).
+- **A5 plan critique, non-blocking items not applied.** (1) A6 needs its own time budget or deadline for pass 3 inside
+  the hand-off slot; A5 leaves the menu slot at up to 110 s of probe time (DR2): two per-probe limits, not a resolver
+  deadline (A4 Y22 gives the menu none), so a wait for the tool gate before a probe is not counted. (2) The wording of the extension's menu item is
+  unchanged; review it when A6 adds "Use my login for this site". (3) Residuals R1 (Python's cookie jar sends a
+  host-only cookie to subdomains) and R2 (yt-dlp puts cookies on ffmpeg's command line for stream downloads) were not
+  probed; add manual checklist rows when A5's manual checklist is written. (4) The review-rule deviation above.
+- **A5 review (2026-11-29, decided by the orchestrator).** C29's "every regular file" is narrowed: the sweep deletes
+  only `c-<32 hex>.txt` names (the ones `write` makes), and Add refuses `tmp/` itself as a download folder
+  (`chooseFolder`), so a new download never lands where the sweep looks (A5-09). Residual: a job added before A5 to a
+  folder the user had created at `%APPDATA%etchly	mp` whose file is named exactly like a jar would be swept. A
+  `tmp/` that is itself a link or junction is neither written nor swept, and a file whose folder became a link after
+  the write is left to a later sweep (A5-08, A5-18). The reserved-folder check compares the folder each path names on
+  disk (the nearest existing ancestor resolved, links and junctions followed), so a junction to `tmp/` or to its parent
+  is refused too; this last fix (closure review pass 2) was tested but not re-reviewed by Codex.
+- **A5 review open item (NON-BLOCKING, A5-21).** A playlist whose sanitized title is `tmp`, added with Fetchly's own
+  `%APPDATA%etchly` as the download folder, writes its items into `tmp/`. Their numbered names never match a jar
+  name, so the sweep keeps them, but they share the cookie folder. Fix: check the playlist's effective folder (as
+  `queue.ts` builds it) against the reserved folder before queue insertion. A pass-2 HTTP file-probe timeout
+  keeps the file probe's own `UNREACHABLE` (DR1, C17); the plan's section 8 row "Pass 2 times out: TIMED_OUT" holds
+  for the yt-dlp run only (A5-04). After C7's resend with `cookies: null`, the ordinary cookie-free outcome stands:
+  a gated file that redirects to HTML gives `probe_failed`, not `login_required` (A5-05). `toWireCookies` and
+  `isWireCookie` fail closed on hostile objects (A5-06, A5-07, A5-16).
 - **A4-Q1 through A4-Q23 (PROVISIONAL).** The owner's proxy took all 23 proposed defaults in the frozen
   A4 plan. A4-Q10 (accepting the internal-host requests residual of section 4.1) was decided on 2026-11-29 by
   the orchestrator with the owner's delegated authority, not pending the owner. Neither stage held the planned owner-review
