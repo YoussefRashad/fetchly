@@ -74,12 +74,12 @@ reaches the app through the worker's `fetchly:handoff` and `fetchly:poll` messag
 - Of the client's methods only `call` deletes the stored record, and only on `401 bad_token` or `403 bad_origin`
   after a right proof. Outside the client, Unpair removes it (`messages.ts`) and a read drops a record of another
   shape (`store.ts`).
-- No retry (`client.ts`, E8e): a request is sent at most once. The popup shows the state and the user presses
-  Check again. A hand-off POST is never sent again; only its result is read again: frame 0 sends `fetchly:poll` to the
+- No retry (`client.ts`, E8e): a request is sent at most once. The popup shows the state and the user presses Check
+  again. A hand-off POST is never sent again; only its result is read again: frame 0 sends `fetchly:poll` to the
   worker 2 s after each reply, and the worker makes at most one `/v1/handoff/result` call per accepted poll (a
   throttled `wait` makes none). Polling ends at `done`, at a final `stop`, at the fourth recoverable failure in a
-  row, or at 120 s (`contentModel.ts`). The worker allows one hand-off per tab per 3000 ms and one poll call per tab in flight, at
-  most one per 1000 ms (`handoff.ts`).
+  row, at 120 s, at `pagehide`, or when a new `track` replaces the run (`contentModel.ts`). The worker allows one
+  hand-off per tab per 3000 ms and one poll call per tab in flight, at most one per 1000 ms (`handoff.ts`).
 
 ## IPC (window to main)
 

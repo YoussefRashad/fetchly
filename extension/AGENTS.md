@@ -36,8 +36,9 @@ Rules, each enforced by the code or a spec today:
   and X20).
 - What leaves the extension in a hand-off is built in the worker, never taken from the page's message
   (`handoffInput.ts`): the URL comes from the sender's tab or the menu click, and one that is not http(s), holds
-  userinfo or a control character, or is over 8192 units is not sent (`badLink`, unless the per-tab throttle
-  dropped the click first). The button sends no Referer; the menu's Referer keeps only the origin and path.
+  userinfo or a control character, or is over 8192 units is not sent: `buildHandoff` answers `badLink`. Two
+  refusals come first, with no `badLink`: a button message from a tab that is not http(s) fails the sender check,
+  and a throttled click is dropped. The button sends no Referer; the menu's Referer keeps only the origin and path.
   `candidates` is `[]` and `cookies` is `null`. Widening any of these changes what browser data reaches the app: a
   sensitive change with its spec.
 - `lib/` files get `chrome.runtime`, `chrome.tabs`, `chrome.contextMenus`, `chrome.i18n`, `fetch`, WebCrypto,
