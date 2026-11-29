@@ -186,6 +186,19 @@
 - **A5 fixed texts (amendment 5, section 4; PROVISIONAL).** A5 adds its fixed texts as values of `TEXTS` (each under its own key) in
   `src/main/appReason.ts` and exports them from there; `src/main/logins/safeReason.ts` imports them. Decided by the
   orchestrator on 2026-11-29, not confirmed by the owner.
+- **A5 base (PROVISIONAL).** A5 started on A4's final head before PR #15 merged (orchestrator, 2026-11-29); main is
+  merged in after it lands. The frozen A5 plan's "neither the tests lane nor the implementation starts before A4
+  merges" is replaced by this; its A4-symbols table was re-checked against that head and matched.
+- **A5-Q1 through A5-Q9 and A3-Q18 (PROVISIONAL).** The defaults in section 12 of
+  `docs/plans/2026-11-29-phase2-a5-one-shot-cookies.md`, decided by the orchestrator, not confirmed by the owner.
+- **A5 review rule.** `src/main/server/**`, `src/shared/protocol.ts` and `extension/src/**` need the owner's
+  line-by-line review (`AGENTS.md`); for A5 the owner's standing decision replaces it with the Codex review-sensitive
+  pass (2026-11-29).
+- **A5 plan critique, non-blocking items not applied.** (1) A6 needs its own time budget or deadline for pass 3 inside
+  the hand-off slot; A5 leaves the menu slot at up to 110 s (DR2). (2) The wording of the extension's menu item is
+  unchanged; review it when A6 adds "Use my login for this site". (3) Residuals R1 (Python's cookie jar sends a
+  host-only cookie to subdomains) and R2 (yt-dlp puts cookies on ffmpeg's command line for stream downloads) were not
+  probed; add manual checklist rows when A5's manual checklist is written. (4) The review-rule deviation above.
 - **A4-Q1 through A4-Q23 (PROVISIONAL).** The owner's proxy took all 23 proposed defaults in the frozen
   A4 plan. A4-Q10 (accepting the internal-host requests residual of section 4.1) was decided on 2026-11-29 by
   the orchestrator with the owner's delegated authority, not pending the owner. Neither stage held the planned owner-review
