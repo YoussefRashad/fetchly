@@ -80,9 +80,10 @@ function stackingProblems(sources: Sources): string[] {
   }
   for (const r of rules) {
     if (!r.body.includes('z-index') || r.selector === '.backdrop') continue;
-    // A ::before or ::after of a plain class is generated content inside that element, never a dialog root (the C4 lane
-    // bracket, `.group-members::before`, after the Lanes merge).
-    const plainClasses = r.selector.split(',').every((part) => /^\.[A-Za-z_][\w-]*(::(before|after))?$/u.test(part.trim()));
+    // One named exception: the C4 lane bracket, `.group-members::before`, generated content inside the playlist body,
+    // which `.jobs { isolation: isolate }` keeps inside the list (Lanes merge review N1: a general pseudo-element pass
+    // would let `.app::after` cover both dialogs).
+    const plainClasses = r.selector.split(',').every((part) => /^\.[A-Za-z_][\w-]*$/u.test(part.trim()) || part.trim() === '.group-members::before');
     if (!plainClasses) problems.push(`a z-index on \`${r.selector}\` could reach a dialog backdrop`);
   }
   return problems;
@@ -164,10 +165,11 @@ describe('stackingProblems (the helper of this spec)', () => {
     expect(stackingProblems({ ...GOOD, css: '.backdrop {\n  position: fixed;\n  z-index: 5;\n}\n' })).toEqual([]);
   });
 
-  it('accepts a z-index on a ::before or ::after of a plain class, and still refuses one on a tag pseudo-element', () => {
-    expect(stackingProblems({ ...GOOD, css: `${CSS}.list::before {\n  z-index: 1;\n}\n.list::after {\n  z-index: 1;\n}\n` })).toEqual([]);
-    expect(stackingProblems({ ...GOOD, css: `${CSS}div::before {\n  z-index: 1;\n}\n` }).join('\n')).toMatch(/could reach a dialog backdrop/u);
-    expect(stackingProblems({ ...GOOD, css: `${CSS}.list::marker {\n  z-index: 1;\n}\n` }).join('\n')).toMatch(/could reach a dialog backdrop/u);
+  it('accepts a z-index on .group-members::before only, and refuses one on any other pseudo-element', () => {
+    expect(stackingProblems({ ...GOOD, css: `${CSS}.group-members::before {\n  z-index: 1;\n}\n` })).toEqual([]);
+    for (const selector of ['.app::after', '.list::before', 'div::before', '.group-members::after', '.group-members::marker']) {
+      expect(stackingProblems({ ...GOOD, css: `${CSS}${selector} {\n  z-index: 1;\n}\n` }).join('\n'), selector).toMatch(/could reach a dialog backdrop/u);
+    }
   });
 
   it('reads a CSS comment as nothing: a commented-out rule is not a rule', () => {
