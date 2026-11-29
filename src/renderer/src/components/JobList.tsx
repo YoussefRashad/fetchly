@@ -1,5 +1,5 @@
 import { useContext } from 'react';
-import type { Snapshot } from '../../../shared/types';
+import type { ErrorInfo, Snapshot } from '../../../shared/types';
 import type { Filter } from '../format';
 import { dayStamp, listItems } from '../rows';
 import { S } from '../strings';
@@ -10,7 +10,7 @@ import { ShowAllContext } from './showAllContext';
 interface Props {
   snapshot: Snapshot;
   filter: Filter;
-  onError(message: string): void;
+  onError(info: ErrorInfo): void;
 }
 
 export function JobList({ snapshot, filter, onError }: Props) {

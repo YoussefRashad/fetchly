@@ -1,3 +1,4 @@
+import type { ErrorCode } from './errors';
 import type { LanguageSetting, ThemeSetting } from './i18n';
 
 export type JobKind = 'media' | 'file';
@@ -56,6 +57,19 @@ export interface Job {
   interrupted: boolean;
   /** Highest video height the site offered when probed; null = not known. */
   sourceHeight: number | null;
+  /**
+   * The page a browser hand-off came from, as origin + path only (no query, no hash, no `"`), sent as the
+   * Referer header; null = none. A stored value that is not its own reduceReferer() loads as null.
+   */
+  referer: string | null;
+  /** The browser's User-Agent sent with a hand-off (isUserAgent); null = the tool's own. A bad stored value loads as null. */
+  userAgent: string | null;
+  /**
+   * true = the job was added with a sign-in that is held for one run only (A5). Never set to true before A5; a job
+   * stored with true does not start until A5 supplies that sign-in. A stored value that is not a boolean makes
+   * jobs.json invalid, as a bad `interrupted` does.
+   */
+  oneShotLogin: boolean;
 }
 
 export interface Group {
@@ -110,6 +124,15 @@ export interface AddRequest {
   dir: string;
   /** playlist only */
   selectedIndexes: number[] | null;
+  /** A hand-off from the browser (A3): main then uses its stored url, probe and headers, not the window's. */
+  handoffId?: string | null;
+}
+
+/** What the window takes for a hand-off dialog: never a referer or a User-Agent. */
+export interface HandoffOffer {
+  handoffId: string;
+  url: string;
+  probe: ProbeResult;
 }
 
 export type JobVerb = 'pause' | 'resume' | 'cancel' | 'retry' | 'remove' | 'removeWithFile';
@@ -140,7 +163,18 @@ export interface BinStatus {
   version: string | null;
 }
 
-export type Result<T> = { ok: true; value: T } | { ok: false; error: string };
+/**
+ * Why something failed. `error` is the English text; `code` (src/shared/errors.ts) lets the window show it in the
+ * language in use, with `detail` the raw part (an OS or tool message) a detail code puts into its text.
+ */
+export interface ErrorInfo {
+  error: string;
+  code?: ErrorCode;
+  detail?: string;
+}
+
+/** `warning`: it worked, but something after it did not (setSettings only). */
+export type Result<T> = { ok: true; value: T; warning?: ErrorInfo } | ({ ok: false } & ErrorInfo);
 
 /**
  * State of the download tools (B17).
@@ -148,21 +182,24 @@ export type Result<T> = { ok: true; value: T } | { ok: false; error: string };
  * starting: tools present, a start or restart is running (also the value before the first start).
  * ready: the queue exists and aria2 runs.
  * error: the start failed (no queue), or aria2 exited (the queue exists, file downloads
- * cannot run); Retry applies.
+ * cannot run); Retry applies. `message` is the English text; `code` and `detail` as in ErrorInfo.
  */
 export type EngineStatus =
   | { state: 'notInstalled' }
   | { state: 'starting' }
   | { state: 'ready' }
-  | { state: 'error'; message: string };
+  | { state: 'error'; message: string; code?: ErrorCode; detail?: string };
 
 /**
  * State of the local server the browser extension talks to.
  * listening: bound to 127.0.0.1 on `port` (the port the socket really has).
  * portBusy: `port` is taken by another program; nothing else was tried.
- * error: no listener, `message` says why.
+ * error: no listener, `message` says why (English); `code` translates it, `port` is the port a port code names.
  */
-export type ServerStatus = { state: 'listening'; port: number } | { state: 'portBusy'; port: number } | { state: 'error'; message: string };
+export type ServerStatus =
+  | { state: 'listening'; port: number }
+  | { state: 'portBusy'; port: number }
+  | { state: 'error'; message: string; code?: ErrorCode; port?: number };
 
 export interface AppStatus {
   engine: EngineStatus;
@@ -223,4 +260,14 @@ export interface FetchlyApi {
   pairings(): Promise<PairingsView>;
   /** Removes one pairing: its token stops working at once. */
   unpair(id: string): Promise<Result<null>>;
+  /** A browser hand-off is ready to take (no payload). Returns the function that stops listening. */
+  onHandoff(cb: () => void): () => void;
+  /** The hand-off waiting for its dialog, or null. */
+  handoffTake(): Promise<HandoffOffer | null>;
+  /** The hand-off dialog is showing; false = that hand-off has ended, close the dialog. */
+  handoffShown(id: string): Promise<boolean>;
+  /** The window cannot show the hand-off (its own add dialog is open, or the install screen). */
+  handoffDeclined(id: string): Promise<boolean>;
+  /** The hand-off dialog was closed without adding. */
+  handoffClose(id: string): Promise<boolean>;
 }

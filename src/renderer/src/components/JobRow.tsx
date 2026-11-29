@@ -1,5 +1,5 @@
 import { Fragment, memo, useEffect, useReducer, useRef, type RefObject } from 'react';
-import type { Job, JobLive, JobVerb } from '../../../shared/types';
+import type { ErrorInfo, Job, JobLive, JobVerb } from '../../../shared/types';
 import { addedText, addedTitle, allowedVerbs, etaText, qualityLabel, sizeParts, speedText, statusParts, statusText } from '../format';
 import { isDocumentHidden } from '../frame';
 import { FLASH_IDLE, flashListening, flashOverlay, flashStep, type FlashEvent, type FlashState } from '../model/flash';
@@ -49,7 +49,8 @@ interface Props {
   live: JobLive | undefined;
   /** dayStamp of the render; a new day re-renders the row so the date-added text is current. */
   today: number;
-  onError(message: string): void;
+  /** A failed action: App keeps it as a value and translates it at render. */
+  onError(info: ErrorInfo): void;
 }
 
 /** The size column: the done figure stands out; the slash, size and unit stay quiet. One left-to-right run. */
@@ -144,12 +145,12 @@ function JobRowView({ job, live, onError }: Props) {
     if (verb === 'cancel' && !window.confirm(S.confirmCancel(job.title))) return;
     if (verb === 'removeWithFile' && !window.confirm(S.confirmDeleteFile(job.title))) return;
     const res = await window.fetchly.job(job.id, verb);
-    if (!res.ok) onError(res.error);
+    if (!res.ok) onError(res);
   }
 
   async function open(kind: 'file' | 'folder') {
     const res = kind === 'file' ? await window.fetchly.openFile(job.id) : await window.fetchly.openFolder(job.id);
-    if (!res.ok) onError(res.error);
+    if (!res.ok) onError(res);
   }
 
   return (

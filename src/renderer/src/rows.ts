@@ -2,7 +2,7 @@ import { S } from './strings';
 import { matchesFilter, type Filter, type GroupView } from './format';
 import { sameRow } from './model/rowEqual';
 import type { BarView, LaneRow } from './model/laneView';
-import type { Group, Job, JobLive, Snapshot } from '../../shared/types';
+import type { ErrorInfo, Group, Job, JobLive, Snapshot } from '../../shared/types';
 
 /**
  * Pure rules of the list's rows, with text: what the list shows, the words of a lane, the playlist status, the day
@@ -115,7 +115,7 @@ export interface RowProps {
   job: Job;
   live: JobLive | undefined;
   today: number;
-  onError(message: string): void;
+  onError(info: ErrorInfo): void;
 }
 
 /** True exactly when today and onError are the same, and the jobs and the live entries are equal by value (sameRow). */

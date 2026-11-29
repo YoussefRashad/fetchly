@@ -42,6 +42,9 @@ and lists such items as `skipped: protected`.
 - **One-time setup** that fetches the three tools from their official
   release pages and verifies them by checksum, plus an in-app yt-dlp update
   for when a site changes.
+- **Browser hand-off.** In Chrome and Edge, a button over videos and a
+  "Download with Fetchly" link menu send the link to Fetchly's add dialog (see
+  *The extension* below).
 - **No silent failures.** Every failed or skipped item says why, and banners
   explain engine, save and cut-off-download problems with a button to fix
   them.
@@ -144,6 +147,25 @@ npm start
 
 Windows SmartScreen may warn the first time, because the app is not signed.
 
+## Build a portable exe
+
+```powershell
+npm run dist:portable
+```
+
+This builds the app and packs it with electron-builder into one file,
+`dist\Fetchly-<version>-portable-x64.exe`, that runs without installing.
+Copy it anywhere and double-click it. Each start unpacks the app to a
+temporary folder first, so it opens a few seconds slower than an installed
+app. The exe is not signed, so SmartScreen may warn. Its icon is drawn by
+`scripts/app-icon.mjs` during the build, so the repository holds no image file
+for it.
+
+The portable exe keeps its data where the other builds do, in
+`%APPDATA%\fetchly` (see the table below), not next to the exe. Moving or
+deleting the exe leaves the download list, settings, pairings and the three
+tools in place; delete that folder to remove them.
+
 ## Where things live
 
 | What | Where |
@@ -162,7 +184,7 @@ Closing the window keeps downloads running; the app lives in the tray, and
 
 ## Browser connection
 
-For the browser extension (in progress), the app listens on `127.0.0.1` only,
+For the browser extension, the app listens on `127.0.0.1` only,
 on port 38917 by default. **Settings → Browser connection port** changes it to
 any port from 1024 to 65535. A browser is paired once: **Settings → Browser →
 Pair a browser** shows a one-time `<port>-<code>` string, valid for 5 minutes,
@@ -184,6 +206,103 @@ its own token; **Unpair** revokes one at once.
   says so in Settings, and retries every 30 s and at quit. Until a write
   succeeds, a restart shows the old list, so an unpaired browser can return.
 
+### The extension (Chrome and Edge)
+
+The extension is not in a web store; it is built and loaded unpacked:
+
+```powershell
+npm run build:ext
+```
+
+Then open `chrome://extensions` (or `edge://extensions`), turn on
+**Developer mode**, press **Load unpacked** and choose the `extension\dist`
+folder. Open the Fetchly icon's popup, type the pairing string from
+**Settings → Browser → Pair a browser**, and press **Pair**.
+
+- The extension asks for two permissions, and nothing else:
+  - **Website access** to `http://*/*` and `https://*/*` (and to
+    `http://127.0.0.1/*`, where Fetchly listens). It lets a small script run in
+    the pages you open, to draw the "Download with Fetchly" button over a
+    video and the status message. This access lets an extension read and change
+    every http(s) page. Fetchly's script only draws the button and the status
+    message, and when you send a link the background worker reads that tab's
+    address and title. Only the `http://127.0.0.1/*` part is needed to reach
+    Fetchly. The script never calls Fetchly itself and never holds the token.
+  - **Context menu** (`contextMenus`): adds "Download with Fetchly" to the
+    right-click menu. The extension does not ask for cookies, tabs, storage or
+    scripting, and it sends no cookies.
+- **The video button.** On a page with a video at least 200 × 120 px and in
+  view, a "Download with Fetchly" button sits 8 px inside the video's top
+  corner (the right corner, or the left one in a right-to-left page). It
+  follows the video when you scroll or resize, and it is hidden in fullscreen.
+  Videos inside a frame get their own button; the status message still shows
+  in the page. Only a real click works: a page that clicks the button from its
+  own script does nothing. After a click the button stays disabled until the
+  status message appears, or for 5 s.
+- **The menu item.** Right-click a link, a video or an audio element on an
+  http(s) page and choose "Download with Fetchly". The link's address is used;
+  a video or audio with no link uses its source. A `blob:` or `data:` source
+  cannot be sent, and the message says so. The menu item needs no script in
+  the page, so it also works on a page that was open before the extension was
+  reloaded.
+- **A hand-off opens Fetchly's normal add dialog.** Fetchly reads the link,
+  then brings its window forward (also from the tray) and opens the same dialog
+  as for a pasted link, with the same quality and folder choices. Nothing is
+  downloaded until you press Add. A message in the page follows the steps:
+  "Fetchly is reading the link…", then "Opened in Fetchly", or the reason it
+  could not (protected, needs a sign-in, could not be read, or "Still working"
+  after 2 minutes). For a link that could not be read, the message may add a
+  short reason. It is always one of Fetchly's own fixed texts (for example
+  "could not read the video information" or "server answered 404"), never the
+  download tool's own line, so it names no site, video id or part of the
+  link's address. The only value that comes from outside Fetchly is the status
+  number in "server answered N". The page can read what the message shows,
+  including a page you went to after sending the link. Fetchly's own add bar
+  still shows the tool's reason for a link you paste.
+- **One link at a time.** While Fetchly reads a link or its hand-off dialog is
+  open, another one is refused with "Fetchly is showing another link", and the
+  window comes forward. If the dialog for a pasted link is open, the message
+  says Fetchly has another window open; close it and send the link again. The
+  extension also ignores a second link sent from the same tab within 3 s. If Fetchly
+  is closed or restarted while a link is being read, the message says so; send
+  the link again.
+- **The page address and the browser's User-Agent are kept with the download.**
+  A link sent from the menu keeps the address of the page (or frame) that held
+  it, without its query or fragment, as the Referer, and every sent link keeps
+  the browser's User-Agent. The Referer is kept only when it can be sent (plain
+  ASCII, no `"`); otherwise the link is sent without one. Both are stored in
+  `jobs.json` and sent as headers when Fetchly reads the link and when the
+  download runs, so that a link that checks them still works. A link sent from
+  the video button carries no Referer.
+- **After the extension reloads.** A page that was already open when you
+  reloaded or updated the extension, or turned it off and on, keeps a dead copy
+  of the script. Its button stays visible until you click it; that click
+  removes the button and sends nothing. Reload the page to get a working button
+  again. A page opened before the extension was first installed has no script
+  either: no button, and no message after a menu click (the link is still
+  sent). The menu item works in both cases without a reload.
+- The extension does not use the browser's extension storage: the pairing (the port and
+  the token) is kept in the extension's own IndexedDB, which web pages and
+  other extensions cannot open.
+- **Moving the `extension` folder, or changing the port in Fetchly, means
+  pairing again.** A moved folder is a new extension with an empty store; the
+  popup then says "Not paired". After a port change it says Fetchly is not
+  running, with a hint to pair again.
+- **Same-user limit:** the token sits in the browser profile, so any program
+  running as your Windows user can read it. That is not defended.
+- The popup, the button, the menu item and the messages follow the browser's
+  language (Arabic or English; Arabic is right to left); there is no language
+  switch.
+- A browser entry that no longer works (a moved folder, a removed extension)
+  stays in Fetchly's list until you remove it in **Settings → Browser**. When
+  a new pairing replaces an old one, the extension removes the old entry itself
+  after the first successful connection. The old entry may remain if that check
+  or the removal fails, if the browser stops the extension first, or if saving
+  the pairing failed; remove it the same way.
+- If the popup keeps saying "Another operation is running" (بالعربي: «عملية أخرى قيد التنفيذ»),
+  an earlier step is stuck. Turn the extension off and on in the
+  browser's extensions page, then open the popup again.
+
 ## Develop
 
 ```powershell
@@ -198,10 +317,14 @@ npm run lint
 npm test
 ```
 
+```powershell
+npm run build:ext
+```
+
 The tests use no external network and no real tools; some start a server on
-127.0.0.1 and talk to it. `tests/fakes` holds the yt-dlp and aria2 stand-ins.
-CI runs typecheck, lint, the tests and a build on Windows for every push and
-pull request.
+127.0.0.1 and talk to it. `tests/fakes` holds the yt-dlp, aria2 and browser
+stand-ins. CI runs typecheck, lint, the tests, the app build and the
+extension build on Windows for every push and pull request.
 
 `npm run e2e:real -- 2 13` (or `all`) drives the built app (`npm run build` first) through the
 manual checklist with Playwright, on a scratch profile in `.e2e-real/`. It is opt-in, uses the
@@ -227,15 +350,17 @@ src/main/fileSafety.ts   Mark-of-the-Web and runnable-file checks
 src/main/ipc.ts          what the window may ask for
 src/preload/             the bridge exposed as window.fetchly
 src/renderer/            the window (React)
+extension/               the Chrome/Edge extension (MV3): popup, service worker, content script
 tests/                   Vitest specs and the fake tools
+scripts/app-icon.mjs     draws the exe icon for the portable build
+electron-builder.yml     packager config for npm run dist:portable
 ```
 
 ## Roadmap
 
-Phase 1, the desktop app, is done. Planned next:
+Phase 1, the desktop app, and the extension's hand-off (the video button and
+the "Download with Fetchly" link menu) are done. Planned next:
 
-- A Chrome/Edge extension that adds a download button on videos and a
-  "Download with Fetchly" link menu, handing the URL to the app.
 - Course playlists, and courses the user has bought on login-gated sites,
   using the user's own browser session (best effort).
 

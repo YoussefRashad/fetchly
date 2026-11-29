@@ -1,4 +1,16 @@
 import type { EntryReason, PlaylistEntry, ProbeResult } from '../../shared/types';
+import {
+  CANNOT_WRITE,
+  DISK_FULL,
+  GENERIC_FAILURE,
+  LOGIN_REQUIRED,
+  PRIVATE,
+  PROTECTED,
+  REGION_BLOCKED,
+  REMOVED,
+  UNSUPPORTED_SITE,
+  type AppReason,
+} from '../appReason';
 import { FILE_PREFIX, PROGRESS_PREFIX } from './args';
 
 export type MediaProbe = Extract<ProbeResult, { kind: 'media' | 'playlist' }>;
@@ -97,24 +109,38 @@ export interface Classified {
   retryable: boolean;
 }
 
+// PROTECTED (the DRM rule), LOGIN_REQUIRED (the sign-in rule) and GENERIC_FAILURE (classifyError's reason when no rule
+// matches and no `ERROR:` line has a message) live in appReason.ts with every other fixed reason text (amendment 5,
+// AM5-2); they are re-exported here with the same run-time values.
+export { GENERIC_FAILURE, LOGIN_REQUIRED, PROTECTED } from '../appReason';
+
 /**
  * First match wins, so the order is part of the rule. Any sign-in hint wins over
  * private, region and removed: a login may fix it, so it stays a retryable failure
  * once logins exist. Region is checked before the generic "video unavailable" (yt-dlp also
  * writes it "This video is unavailable").
+ * Each reason is an export of appReason.ts (AppReason), so a row cannot carry a plain string or a tool's text.
  */
-const RULES: [RegExp, 'failed' | 'skipped', string][] = [
-  [/\bDRM\b/i, 'skipped', 'protected'],
-  [/sign in|log in|login required|cookies|members-only|confirm your age|age[- ]restricted/i, 'failed', 'login required'],
-  [/not (made this video )?available in your country|geo.?restrict/i, 'skipped', 'unavailable in region'],
-  [/private video/i, 'skipped', 'private'],
-  [/video (?:is )?unavailable|has been removed|account .*terminated|does not exist/i, 'skipped', 'removed'],
-  [/no space left|ENOSPC|not enough space/i, 'failed', 'disk full'],
-  [/permission denied|EACCES|EPERM|unable to open for writing/i, 'failed', 'cannot write to folder'],
-  [/unsupported url/i, 'failed', 'unsupported site'],
+const RULES: [RegExp, 'failed' | 'skipped', AppReason][] = [
+  [/\bDRM\b/i, 'skipped', PROTECTED],
+  [/sign in|log in|login required|cookies|members-only|confirm your age|age[- ]restricted/i, 'failed', LOGIN_REQUIRED],
+  [/not (made this video )?available in your country|geo.?restrict/i, 'skipped', REGION_BLOCKED],
+  [/private video/i, 'skipped', PRIVATE],
+  [/video (?:is )?unavailable|has been removed|account .*terminated|does not exist/i, 'skipped', REMOVED],
+  [/no space left|ENOSPC|not enough space/i, 'failed', DISK_FULL],
+  [/permission denied|EACCES|EPERM|unable to open for writing/i, 'failed', CANNOT_WRITE],
+  [/unsupported url/i, 'failed', UNSUPPORTED_SITE],
 ];
 
+/** The reason text of every RULES row, in RULES order. tests/appReason.test.ts checks that isAppReason accepts each (X19, amendment 5). */
+export const RULE_REASONS: readonly AppReason[] = RULES.map(([, , reason]) => reason);
+
 const MAX_REASON = 200;
+
+/** The index in RULES of the first rule that matches `text`, or -1 when none does. */
+export function ruleIndex(text: string): number {
+  return RULES.findIndex(([pattern]) => pattern.test(text));
+}
 
 export function classifyError(stderr: string): Classified {
   for (const [pattern, outcome, reason] of RULES) {
@@ -125,6 +151,6 @@ export function classifyError(stderr: string): Classified {
     .filter((l) => l.startsWith('ERROR:'))
     .map((l) => l.slice('ERROR:'.length).trim())
     .filter((l) => l !== '');
-  const last = errors[errors.length - 1] ?? 'download failed';
+  const last = errors[errors.length - 1] ?? GENERIC_FAILURE;
   return { outcome: 'failed', reason: last.length > MAX_REASON ? `${last.slice(0, MAX_REASON - 1)}…` : last, retryable: true };
 }

@@ -34,6 +34,9 @@ const CHANGED: Record<string, (current: unknown) => unknown> = {
   createdAt: (value) => (value as number) + 1,
   interrupted: () => true,
   sourceHeight: () => 1080,
+  referer: () => 'https://example.com/page',
+  userAgent: () => 'Agent/1',
+  oneShotLogin: (value) => !(value as boolean),
 };
 
 /** The three JobLive fields, written out, each with a value that differs from makeLive()'s null. */

@@ -9,7 +9,7 @@ import type { Fill, Tone } from '../../src/renderer/src/model/lanes';
 import { dayStamp, groupStatusParts, laneTexts, listItems, sameRowProps, type ListItem, type RowProps } from '../../src/renderer/src/rows';
 import { EN, S, setLanguage } from '../../src/renderer/src/strings';
 import { AR } from '../../src/renderer/src/strings.ar';
-import type { Group, Job, JobLive, JobState, Snapshot } from '../../src/shared/types';
+import type { ErrorInfo, Group, Job, JobLive, JobState, Snapshot } from '../../src/shared/types';
 import { makeJob, makeLive } from '../helpers';
 
 // C4 A5: matchesFilter is wrapped so that its calls can be counted. It is a pass-through: it still does what it did, for
@@ -946,7 +946,7 @@ describe('dayStamp (6.7)', () => {
 // 6.8 sameRowProps
 
 describe('sameRowProps (6.8)', () => {
-  const onError = (message: string): void => void message;
+  const onError = (info: ErrorInfo): void => void info;
 
   /** One props object; each case changes one thing, so only the stated field differs. */
   function props(): RowProps {
@@ -982,7 +982,7 @@ describe('sameRowProps (6.8)', () => {
 
   it('table 3: onError is another function with the same body: false', () => {
     const a = props();
-    const other = (message: string): void => void message;
+    const other = (info: ErrorInfo): void => void info;
     expect(other).not.toBe(onError);
     expectDifferent(a, { ...clone(a), onError: other });
   });
@@ -1052,6 +1052,9 @@ describe('sameRowProps (6.8)', () => {
     createdAt: (v) => (v as number) + 1,
     interrupted: () => true,
     sourceHeight: () => 1080,
+    referer: () => 'https://example.com/page',
+    userAgent: () => 'Agent/1',
+    oneShotLogin: (v) => !(v as boolean),
   };
 
   it('the table has a changed value for every key of makeJob() and nothing else, so a new Job field cannot go untested', () => {

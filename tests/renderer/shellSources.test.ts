@@ -466,7 +466,7 @@ describe('components/SettingsDialog.tsx (beyond 6.8: 4.7): every heading, the mo
   });
 
   it('takes initialSection as an optional prop that may be null', () => {
-    expect(propNames(SRC + 'components/SettingsDialog.tsx').sort()).toEqual(['initialSection', 'onClose', 'onSaved', 'settings']);
+    expect(propNames(SRC + 'components/SettingsDialog.tsx').sort()).toEqual(['initialSection', 'onClose', 'onNotice', 'onSaved', 'settings']);
     expect(source()).toMatch(/initialSection\?\s*:\s*SettingsSection\s*\|\s*null/);
   });
 
@@ -563,8 +563,9 @@ describe('components/UrlBar.tsx (beyond 6.8: 4.4)', () => {
     expect(source()).toContain(needle);
   });
 
-  it('takes exactly onProbed and shortcutEnabled', () => {
-    expect(propNames(SRC + 'components/UrlBar.tsx').sort()).toEqual(['onProbed', 'shortcutEnabled']);
+  // After the main merge: A3's hand-off props onProbeStart and onProbeEnd sit beside C3's two.
+  it('takes exactly onProbed, onProbeStart, onProbeEnd and shortcutEnabled', () => {
+    expect(propNames(SRC + 'components/UrlBar.tsx').sort()).toEqual(['onProbeEnd', 'onProbeStart', 'onProbed', 'shortcutEnabled']);
   });
 
   it('hides the key hint from the accessible name: the kbd is aria-hidden', () => {

@@ -1,5 +1,5 @@
 import { Fragment, useId, useState, type CSSProperties } from 'react';
-import type { Group, GroupVerb, Job, JobLive } from '../../../shared/types';
+import type { ErrorInfo, Group, GroupVerb, Job, JobLive } from '../../../shared/types';
 import { addedText, addedTitle, formatSpeed, groupView } from '../format';
 import { groupStatusParts } from '../rows';
 import { S } from '../strings';
@@ -15,7 +15,7 @@ interface Props {
   /** The snapshot's live map, passed on unchanged; a member's entry is live?.[job.id]. */
   live: Record<string, JobLive> | undefined;
   today: number;
-  onError(message: string): void;
+  onError(info: ErrorInfo): void;
 }
 
 export function GroupRow({ group, members, visible, live, today, onError }: Props) {
@@ -27,7 +27,7 @@ export function GroupRow({ group, members, visible, live, today, onError }: Prop
   async function act(verb: GroupVerb) {
     if (verb === 'cancel' && !window.confirm(S.confirmCancelGroup(group.title))) return;
     const res = await window.fetchly.group(group.id, verb);
-    if (!res.ok) onError(res.error);
+    if (!res.ok) onError(res);
   }
 
   return (
