@@ -9,6 +9,10 @@ import { describe, expect, it } from 'vitest';
 import {
   BIDI,
   CANDIDATES_MAX,
+  CANDIDATE_KINDS,
+  CONTENT_TYPE_MAX,
+  NO_VIDEO_MESSAGE,
+  isContentType,
   CODE_ALPHABET,
   CODE_RE,
   COOKIES_MAX,
@@ -807,5 +811,19 @@ describe('the wire types of A3b (compile-time)', () => {
   it('the three error tokens of the new routes are in the ErrorToken union (no token is added)', () => {
     const tokens = ['busy', 'not_ready', 'unknown_request'] satisfies ErrorToken[];
     expect(new Set(tokens).size).toBe(3);
+  });
+});
+
+describe('A4 candidate constants and printable ASCII content type', () => {
+  it('exports the wire constants', () => {
+    expect(CONTENT_TYPE_MAX).toBe(255);
+    expect(CANDIDATE_KINDS).toStrictEqual(['file', 'hls', 'dash']);
+    expect(NO_VIDEO_MESSAGE).toBe('no downloadable video found on this page');
+  });
+  it.each([' ', '~', 'video/mp4; codecs="test"', 'a'.repeat(255)])('accepts printable ASCII of length %s', (value) => {
+    expect(isContentType(value)).toBe(true);
+  });
+  it.each(['', 'a'.repeat(256), '\0', '\x1f', 'video\x7f', 'video\n', 'video\r', '\t', 'é', undefined, null, false, 1, {}, []].map((value) => ({ value })))('refuses $value', ({ value }) => {
+    expect(isContentType(value)).toBe(false);
   });
 });

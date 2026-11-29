@@ -27,6 +27,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { Engine } from '../src/main/engines/engine';
+import { vi } from 'vitest';
+import { createResolver } from '../src/main/fallback';
+import { WEB_PAGE } from '../src/main/appReason';
 import { createHandoff } from '../src/main/handoff';
 import { createHandlers, type HandlerDeps } from '../src/main/ipc';
 import { Queue } from '../src/main/jobs/queue';
@@ -126,10 +129,15 @@ beforeEach(() => {
   shows = 0;
   ids = 0;
   slot = createHandoff({
+    resolve: createResolver({
     probe: (url, headers, signal) =>
       new Promise<ProbeResult>((resolve, reject) => {
         calls.push({ url, headers, signal, resolve, reject });
       }),
+      now: clock.now,
+      setTimer: clock.setTimer,
+      clearTimer: clock.clearTimer,
+    }),
     hasQueue: () => true,
     showWindow: () => void (shows += 1),
     notify: () => undefined,
@@ -820,6 +828,41 @@ describe('a stored probe is validated before it is queued (M2-B1)', () => {
     /** What the browser hand-off of a link that yt-dlp described as `json` is: the real parser's output, acknowledged by the window. */
     const handOff = (json: string) => shown(STORED, parseProbe(json));
 
+    it('queues the resolved candidate and reloads its full 8192-unit href and 512-unit bidi title', async () => {
+      const queue = realQueue();
+      const add = vi.spyOn(queue, 'add');
+      const href = 'https://cdn.example/video?sig='.padEnd(8192, 'x');
+      const pageTitle = 'Page\u202e\u2069'.padEnd(512, 'a');
+      const referer = 'https://player.example/embed';
+      const h: Handoff = {
+        ...STORED, source: 'button', pageTitle, referer: null,
+        candidates: [{ url: href.replace('cdn.example', 'CDN.EXAMPLE'), kind: 'hls', referer, contentType: null, size: null }],
+      };
+      const accepted = slot.accept(h, PAIRING);
+      expect(accepted.ok).toBe(true);
+      calls[0]?.reject(new ProbeError(WEB_PAGE));
+      await settle();
+      expect(calls[1]?.url).toBe(href);
+      calls[1]?.resolve(MEDIA);
+      await settle();
+      const ipc = realHandlers(queue);
+      const offer = await ipc.handoffTake();
+      if (!offer) throw new Error('expected candidate offer');
+      expect(await ipc.handoffShown(offer.handoffId)).toBe(true);
+      expect(await ipc.add(request(offer.handoffId))).toEqual(ACCEPTED);
+      const expected = { kind: 'media', url: href, title: pageTitle, referer, userAgent: h.userAgent, oneShotLogin: false };
+      expect(add.mock.calls).toStrictEqual([[{
+        url: href, probe: { ...MEDIA, title: pageTitle }, quality: { kind: 'best' }, subtitleLangs: [],
+        dir, selectedIndexes: null, referer, userAgent: h.userAgent, oneShotLogin: false,
+      }]]);
+      expect(queue.snapshot().jobs).toHaveLength(1);
+      expect(queue.snapshot().jobs[0]).toMatchObject(expected);
+      const parsed = parseSnapshotFile(JSON.parse(readFileSync(join(dataDir, 'jobs.json'), 'utf8')) as unknown);
+      expect(parsed?.jobs).toHaveLength(1);
+      expect(parsed?.jobs[0]).toMatchObject(expected);
+      expect(reloaded().recoveredCorrupt).toBeNull();
+    });
+
     const reloaded = () => new Store(dataDir, DOWNLOADS).load();
     const setAside = (): string[] => readdirSync(dataDir).filter((f) => f.includes('.corrupt-'));
 
@@ -882,4 +925,68 @@ describe('a stored probe is validated before it is queued (M2-B1)', () => {
       expect(snapshot.jobs.filter((j) => j.state === 'skipped')).toHaveLength(2);
     });
   });
+});
+
+it('the pasted-link IPC handler wired by main calls the page probe directly', async () => {
+  let boot: (() => Promise<void>) | undefined;
+  let ipc: ReturnType<typeof createHandlers> | undefined;
+  const stop = new Error('captured handlers');
+  let browserResolve: Parameters<typeof createHandoff>[0]['resolve'] | undefined;
+  const resolve = vi.fn(async (h: Handoff) => ({ url: h.url, referer: h.referer, probe: MEDIA }));
+  const direct = vi.fn<typeof import('../src/main/probe').probeUrl>(async () => MEDIA);
+  const factory = vi.fn<(deps: Parameters<typeof createResolver>[0]) => typeof resolve>(() => resolve);
+  vi.doMock('electron', () => ({
+    app: {
+      requestSingleInstanceLock: () => true, on: () => {}, getPath: () => dir, getVersion: () => '1',
+      whenReady: () => ({ then: (fn: () => Promise<void>) => { boot = fn; } }),
+    },
+    nativeTheme: { on: () => {} }, powerMonitor: { on: () => {} },
+  }));
+  vi.doMock('../src/main/handoff', () => ({ createHandoff: (deps: Parameters<typeof createHandoff>[0]) => {
+    browserResolve = deps.resolve;
+    return createHandoff(deps);
+  } }));
+  vi.doMock('../src/main/fallback', async (original) => ({ ...await original<typeof import('../src/main/fallback')>(), createResolver: factory }));
+  vi.doMock('../src/main/probe', async (original) => ({ ...await original<typeof import('../src/main/probe')>(), probeUrl: direct }));
+  vi.doMock('../src/main/server/server', async (original) => ({ ...await original<typeof import('../src/main/server/server')>(), start: async () => ({}) }));
+  vi.doMock('../src/main/ipc', () => ({ createHandlers: (d: HandlerDeps) => {
+    ipc = createHandlers(d);
+    throw stop;
+  } }));
+  try {
+    await import('../src/main/index');
+    if (!boot) throw new Error('main was not registered');
+    await expect(boot()).rejects.toBe(stop);
+    if (!ipc) throw new Error('main did not wire IPC');
+    expect(await ipc.probe('https://pasted.example/')).toStrictEqual({ ok: true, value: MEDIA });
+    expect(direct).toHaveBeenCalledTimes(1);
+    expect(direct.mock.calls[0]).toContain('https://pasted.example/');
+    expect(resolve).not.toHaveBeenCalled();
+
+    // The same main composition forwards the resolver's candidate-only final URL policy to probeUrl.
+    if (!browserResolve) throw new Error('main did not wire the hand-off resolver');
+    const browserSignal = new AbortController().signal;
+    await browserResolve(STORED, browserSignal);
+    expect(resolve).toHaveBeenCalledTimes(1);
+    const boundProbe = factory.mock.calls.at(-1)?.[0].probe;
+    if (!boundProbe) throw new Error('main did not wire the resolver probe');
+    const headers = { referer: 'https://player.example/', userAgent: 'Browser/1' };
+    const signal = new AbortController().signal;
+    const policy = (u: string) => u === 'https://cdn.example/video';
+    await boundProbe('https://cdn.example/video', headers, signal, policy);
+    const call = direct.mock.calls.at(-1);
+    expect(call?.[0]).toBe('https://cdn.example/video');
+    expect(call?.[4]?.headers).toStrictEqual(headers);
+    expect(call?.[4]?.signal).toBe(signal);
+    const accept = call?.[4]?.acceptFinalUrl;
+    expect(accept?.('https://cdn.example/video')).toBe(true);
+    expect(accept?.('http://localhost/')).toBe(false);
+  } finally {
+    vi.doUnmock('../src/main/ipc');
+    vi.doUnmock('../src/main/server/server');
+    vi.doUnmock('../src/main/probe');
+    vi.doUnmock('../src/main/fallback');
+    vi.doUnmock('../src/main/handoff');
+    vi.doUnmock('electron');
+  }
 });

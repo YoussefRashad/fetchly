@@ -51,6 +51,12 @@ export interface ProbeOptions {
   outputCap?: number;
   /** A test seam. Default: Node's spawn. */
   spawn?: SpawnFn;
+  /**
+   * A4 Y19: asked once about the plain-file request's final URL (`res.url`, or the request url when the fetch gives
+   * none); `false` rejects with UNREACHABLE, so no job is made. The redirect target has already received the request.
+   * Absent: nothing is checked.
+   */
+  acceptFinalUrl?: (url: string) => boolean;
 }
 
 /**
@@ -64,6 +70,18 @@ export class ProbeError extends Error {
     this.reason = reason;
     this.name = 'ProbeError';
   }
+}
+
+/**
+ * A4: the one way fallback.ts recognises a tool failure. A ProbeError whose reason is NOT_INSTALLED, TIMED_OUT or
+ * STOPPED_EARLY gives its kind; anything else (another reason, a plain Error, a non-error) gives null.
+ */
+export function toolFailure(e: unknown): 'not_installed' | 'timed_out' | 'stopped_early' | null {
+  if (!(e instanceof ProbeError)) return null;
+  if (e.reason === NOT_INSTALLED) return 'not_installed';
+  if (e.reason === TIMED_OUT) return 'timed_out';
+  if (e.reason === STOPPED_EARLY) return 'stopped_early';
+  return null;
 }
 
 export function validateUrl(raw: string): string {
@@ -374,8 +392,17 @@ function fileNameFrom(disposition: string | null, url: string): string {
   return sanitizeFileName(name ?? '');
 }
 
-/** Reads a plain file's name and size. `headers` are already sendable; `signal` aborts the request too. */
-async function probeFile(url: string, fetchImpl: typeof fetch, headers: ProbeHeaders, signal: AbortSignal | undefined): Promise<ProbeResult> {
+/**
+ * Reads a plain file's name and size. `headers` are already sendable; `signal` aborts the request too;
+ * `acceptFinalUrl`, when given, decides whether the final URL may become a job (Y19).
+ */
+async function probeFile(
+  url: string,
+  fetchImpl: typeof fetch,
+  headers: ProbeHeaders,
+  signal: AbortSignal | undefined,
+  acceptFinalUrl: ((url: string) => boolean) | undefined,
+): Promise<ProbeResult> {
   let res: Response;
   const abort = new AbortController();
   const timer = setTimeout(() => abort.abort(), 20000);
@@ -395,6 +422,9 @@ async function probeFile(url: string, fetchImpl: typeof fetch, headers: ProbeHea
   }
   // Only the headers are needed; do not pull a whole file from a server that ignored the range.
   void res.body?.cancel().catch(() => undefined);
+
+  // Y19: the same expression as the file name below; an injected fetch gives ''.
+  if (acceptFinalUrl !== undefined && !acceptFinalUrl(res.url || url)) throw new ProbeError(UNREACHABLE);
 
   if (res.status !== 200 && res.status !== 206) throw new ProbeError(serverAnswered(res.status));
   if ((res.headers.get('content-type') ?? '').toLowerCase().startsWith('text/html')) {
@@ -446,7 +476,7 @@ export async function probeUrl(
     const evidence = [tail.replace(/\r\n|\r/gu, '\n'), ...ruleLines.filter((line) => line !== errorLine)];
     if (errorLine !== null) evidence.push(errorLine);
     const { reason } = classifyError(evidence.join('\n'));
-    if (reason === 'unsupported site') return probeFile(url, fetchImpl, headers, opts.signal);
+    if (reason === 'unsupported site') return probeFile(url, fetchImpl, headers, opts.signal, opts.acceptFinalUrl);
     // This text may be a tool's own line (classifyError's last `ERROR:` message). It reaches the add dialog raw; at the
     // hand-off, safeMessage lets it through only when it is an app text (isAppReason), so a tool line never reaches the
     // page.
@@ -462,7 +492,7 @@ export async function probeUrl(
   if (typeof info === 'object' && info !== null) {
     const o = info as Record<string, unknown>;
     // yt-dlp's generic extractor passes a plain file through; aria2 downloads those better.
-    if (o['extractor'] === 'generic' && o['direct'] === true) return probeFile(url, fetchImpl, headers, opts.signal);
+    if (o['extractor'] === 'generic' && o['direct'] === true) return probeFile(url, fetchImpl, headers, opts.signal, opts.acceptFinalUrl);
   }
   try {
     return parseProbe(ran.stdout);

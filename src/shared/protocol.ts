@@ -166,8 +166,21 @@ export type UnpairResponse = Record<string, never>;
 export const URL_MAX = 8192;
 /** The longest page title, in UTF-16 code units. */
 export const TITLE_MAX = 512;
-/** The most candidates in one hand-off (A4; A3 accepts only []). */
+/** The most candidates in one hand-off (A4: a button hand-off sends and the route accepts 0 to 20; a menu one only []). */
 export const CANDIDATES_MAX = 20;
+/** The longest candidate `contentType`, in characters (all printable ASCII, so also UTF-16 units). */
+export const CONTENT_TYPE_MAX = 255;
+/** Every `Candidate.kind` (A4). */
+export const CANDIDATE_KINDS = ['file', 'hls', 'dash'] as const satisfies readonly Candidate['kind'][];
+/** The `message` of a `no_video` result (A4, plan 4.5). */
+export const NO_VIDEO_MESSAGE = 'no downloadable video found on this page';
+
+const CONTENT_TYPE_RE = /^[\x20-\x7E]{1,255}$/u;
+
+/** A candidate `contentType` A4 accepts: 1 to CONTENT_TYPE_MAX characters, each printable ASCII (U+0020 to U+007E). Never throws. */
+export function isContentType(v: unknown): v is string {
+  return typeof v === 'string' && CONTENT_TYPE_RE.test(v);
+}
 /** The most cookies in one hand-off (A5; A3 accepts only null). */
 export const COOKIES_MAX = 300;
 /** The longest `message` of a hand-off result, in UTF-16 code units. */
@@ -179,14 +192,14 @@ export const REQUEST_ID_RE = /^[A-Za-z0-9_-]{22}$/u;
 export const OUTCOMES = ['opened', 'app_busy', 'app_unresponsive', 'no_video', 'protected', 'login_required', 'login_expired', 'probe_failed'] as const;
 export type Outcome = (typeof OUTCOMES)[number];
 
-/** A media URL the browser saw (A4). */
+/** A media URL the browser saw (A4). In a hand-off's `candidates`, array order is the extension's selection order (DR6). */
 export interface Candidate {
   url: string;
   kind: 'file' | 'hls' | 'dash';
   /** The Referer the browser sent for this URL. */
   referer: string | null;
   contentType: string | null;
-  /** Content-Length; null = unknown. */
+  /** Content-Length of a 200 answer, or the total after `/` in Content-Range of a 206 answer (A4 DR5); null = unknown. */
   size: number | null;
 }
 
@@ -213,7 +226,7 @@ export interface Handoff {
   referer: string | null;
   /** The browser's User-Agent. */
   userAgent: string | null;
-  /** A4; [] before A4 and for menu. */
+  /** A4: button, at most CANDIDATES_MAX in the extension's order; menu: always []. */
   candidates: Candidate[];
   /** A5, menu only; null = not sent. */
   cookies: WireCookie[] | null;

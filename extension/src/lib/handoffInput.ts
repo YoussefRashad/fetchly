@@ -9,9 +9,10 @@
  * - pageTitle: control characters removed, every lone surrogate replaced by U+FFFD, then cut to TITLE_MAX units with
  *   no half pair at the end; empty gives null.
  * - userAgent: the browser's when `isUserAgent` accepts it, else null.
- * - candidates [] and cookies null (A4 and A5 relax these on both sides).
+ * - candidates: for the button, the selection the worker read for the clicking frame (A4b, section 3.4), in that order;
+ *   for the menu always []. cookies null (A5 relaxes it on both sides).
  */
-import { TITLE_MAX, URL_MAX, isUserAgent, reduceReferer, type Handoff } from '../../../src/shared/protocol';
+import { TITLE_MAX, URL_MAX, isUserAgent, reduceReferer, type Candidate, type Handoff } from '../../../src/shared/protocol';
 import { CONTROL } from '../../../src/shared/text';
 
 export type MenuInfo = { linkUrl?: string | undefined; srcUrl?: string | undefined; frameUrl?: string | undefined; pageUrl?: string | undefined };
@@ -70,7 +71,7 @@ function isSendableUrl(v: unknown): v is string {
   return url.protocol === 'http:' || url.protocol === 'https:';
 }
 
-export function buildHandoff(input: HandoffSource, userAgent: unknown): BuildResult {
+export function buildHandoff(input: HandoffSource, userAgent: unknown, candidates: readonly Candidate[] = []): BuildResult {
   const url = input.source === 'button' ? input.tabUrl : (input.info.linkUrl ?? input.info.srcUrl);
   if (!isSendableUrl(url)) return { ok: false, reason: 'badLink' };
   const referer = input.source === 'button' ? null : reduceReferer(input.info.frameUrl ?? input.info.pageUrl);
@@ -82,7 +83,7 @@ export function buildHandoff(input: HandoffSource, userAgent: unknown): BuildRes
       pageTitle: cleanTitle(input.tabTitle),
       referer,
       userAgent: isUserAgent(userAgent) ? userAgent : null,
-      candidates: [],
+      candidates: input.source === 'button' ? [...candidates] : [],
       cookies: null,
     },
   };

@@ -3,17 +3,17 @@
  *
  * TEST CONTRACT: the implementer creates extension/src/lib/handoffInput.ts with exactly these exports.
  *
- *   import type { Handoff } from '../../../src/shared/protocol';
+ *   import type { Candidate, Handoff } from '../../../src/shared/protocol';
  *   export type MenuInfo = { linkUrl?: string | undefined; srcUrl?: string | undefined; frameUrl?: string | undefined; pageUrl?: string | undefined };
  *   export type HandoffSource =
  *     | { source: 'button'; tabUrl: unknown; tabTitle: unknown }          tabUrl = sender.tab.url, tabTitle = sender.tab.title
  *     | { source: 'menu'; info: MenuInfo; tabTitle: unknown };             info = the menu click's data, tabTitle = the tab's title
  *   export type BuildResult = { ok: true; handoff: Handoff } | { ok: false; reason: 'badLink' };
  *   export function cleanTitle(title: unknown): string | null;
- *   export function buildHandoff(input: HandoffSource, userAgent: unknown): BuildResult;       userAgent = navigator.userAgent
+ *   export function buildHandoff(input: HandoffSource, userAgent: unknown, candidates?: Candidate[]): BuildResult;       userAgent = navigator.userAgent
  *
  * Rules pinned here (all from plan X12 and X11):
- *   - The built Handoff has exactly the seven keys of `Handoff`; `candidates` is [] and `cookies` is null.
+ *   - The built Handoff has exactly the seven keys of `Handoff`. A4b takes the button selection as argument three.
  *   - cleanTitle: not a string -> null; C0 control characters and DEL (src/shared/text CONTROL) are removed FIRST; then every lone
  *     surrogate (a high one not followed by a low one, a low one not preceded by a high one) is REPLACED by U+FFFD; then the result is
  *     cut to TITLE_MAX (512) UTF-16 units, and a valid pair that straddles the cut is dropped whole; the empty string gives null.
@@ -32,7 +32,7 @@
  *     (a frameUrl that is present but cannot be reduced gives null, not pageUrl's). The referer has no query and no hash.
  *   - A url that is not a string, does not parse, is not http(s) (blob:, data:, javascript:, ...) or is longer than URL_MAX
  *     (8192) UTF-16 units gives { ok: false, reason: 'badLink' }. Exactly URL_MAX passes.
- *   - Everything buildHandoff builds is accepted by A3b's real route validation (checked below with a3Routes).
+ *   - Every empty-selection hand-off built in the A3b boundary cases is accepted by A3b's real route validation (checked below with a3Routes).
  *
  * A3c fix loop 1, R4 (BLOCKING; NEW RULES): the extension used to build hand-offs that the real route answers 400 (the user saw `mismatch`).
  *   buildHandoff returns badLink, for the button's tabUrl and for a menu's linkUrl and srcUrl alike, when the url
@@ -54,7 +54,7 @@
  *     U6 the parsed username and password are both empty
  *   and, for the other fields of the same body, the ones the sweep in that block runs: exactly the 7 keys; source button or menu; referer
  *   null for a button, and for a menu null or a value whose reduceReferer is not null; userAgent null or isUserAgent; pageTitle null or
- *   1..512 units without CONTROL; candidates []; cookies null; and the body of the worst case stays under LARGE_BODY_LIMIT.
+ *   1..512 units without CONTROL; candidates []; cookies null; and the largest empty-selection body stays under LARGE_BODY_LIMIT.
  *
  * Not pinned (plan silent): a title of spaces only, which element wins a tie, whether leading or trailing spaces in a url are
  * built (they are never refused by the route when they are, which the sweep checks), what the route does with C1.
@@ -283,7 +283,7 @@ describe('cleanTitle: never a lone surrogate, anywhere in the result (NB-a; REPL
 });
 
 describe('buildHandoff, the button (X12)', () => {
-  it('builds the seven keys, with candidates [], cookies null and referer null', () => {
+  it('builds the seven keys with an empty selection, cookies null and referer null', () => {
     const h = handoffOf(button());
     expect(h).toEqual({ source: 'button', url: PAGE_URL, pageTitle: 'A title', referer: null, userAgent: UA, candidates: [], cookies: null });
     expect(Object.keys(h).sort()).toEqual(['candidates', 'cookies', 'pageTitle', 'referer', 'source', 'url', 'userAgent']);
@@ -751,7 +751,7 @@ describe('boundary A3b/A3c: every hand-off built here passes A3b\'s real route c
     }
   });
 
-  it('the body of the worst case stays under LARGE_BODY_LIMIT (the route\'s bodyLimit), in bytes', () => {
+  it('the largest empty-selection body stays under LARGE_BODY_LIMIT (the route\'s bodyLimit), in bytes', () => {
     // 8192 units of 3-byte characters in the path, a 512-unit title of 3-byte characters, the longest referer and user agent.
     const url = `https://example.com/${'\u0627'.repeat(URL_MAX - 'https://example.com/'.length)}`;
     expect(url).toHaveLength(URL_MAX);
@@ -761,4 +761,27 @@ describe('boundary A3b/A3c: every hand-off built here passes A3b\'s real route c
     const emoji = `https://example.com/${SMILE.repeat((URL_MAX - 'https://example.com/'.length) / 2)}`;
     expect(Buffer.byteLength(JSON.stringify(handoffOf(button(emoji), UA)), 'utf8')).toBeLessThan(LARGE_BODY_LIMIT);
   });
+});
+
+it('A4b builds a maximum-sized button selection, preserving wire order and every field under the byte limit', () => {
+  const escaped = '"\\';
+  const candidates = Array.from({ length: 20 }, (_, i) => ({
+    url: (BASE + i + '?v=').padEnd(4096, escaped),
+    kind: 'dash' as const,
+    referer: BASE.padEnd(2048, 'x'),
+    contentType: ''.padEnd(255, escaped),
+    size: Number.MAX_SAFE_INTEGER,
+  }));
+  const url = BASE.padEnd(8192, '\u4e00'),
+    title = '\u4e00'.repeat(512),
+    ua = ''.padEnd(512, escaped);
+  const result = buildHandoff(button(url, title), ua, candidates);
+  expect(result).toEqual({
+    ok: true,
+    handoff: { source: 'button', url, pageTitle: title, userAgent: ua, referer: null, cookies: null, candidates },
+  });
+  if (!result.ok) throw new Error('expected a button hand-off');
+  expect(Buffer.byteLength(JSON.stringify(result.handoff), 'utf8')).toBeLessThan(524_288);
+  const menuResult = buildHandoff(menu({ linkUrl: PAGE_URL }), ua, candidates);
+  expect(menuResult).toMatchObject({ ok: true, handoff: { source: 'menu', candidates: [] } });
 });
