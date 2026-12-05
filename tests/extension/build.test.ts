@@ -207,11 +207,11 @@ function programOf(code: string): unknown {
 
 /** Pass 1 of `root` into `outDir`, silent. */
 const run = (root: string | undefined, outDir: string): Promise<unknown> =>
-  build({ configFile: CONFIG, ...(root ? { root } : {}), logLevel: 'silent', build: { outDir, emptyOutDir: true } });
+  build({ configLoader: 'native', configFile: CONFIG, ...(root ? { root } : {}), logLevel: 'silent', build: { outDir, emptyOutDir: true } });
 
 /** Pass 2 (content.js) into the same `outDir`, which pass 1 made: it must not empty it. */
 const run2 = (root: string | undefined, outDir: string): Promise<unknown> =>
-  build({ configFile: CONTENT_CONFIG, ...(root ? { root } : {}), logLevel: 'silent', build: { outDir, emptyOutDir: false } });
+  build({ configLoader: 'native', configFile: CONTENT_CONFIG, ...(root ? { root } : {}), logLevel: 'silent', build: { outDir, emptyOutDir: false } });
 
 /** What `npm run build:ext` does: pass 1, then pass 2. Rejects when either does. */
 const runBoth = async (root: string | undefined, outDir: string): Promise<void> => {
@@ -1987,5 +1987,20 @@ describe('extension/src/content.ts: X21 and the glue\'s source checks', () => {
       const code = parsed().code;
       expect(code).not.toMatch(/visibleRight\s*-\s*INSET_PX\s*-\s*width/u);
     });
+  });
+});
+
+describe('A4b collector boundaries (section 6)', () => {
+  it.each(['candidateModel', 'candidateStore', 'candidates'])('%s contains none of the seven DRM markers', (name) => {
+    const source = readFileSync(join(ROOT, 'extension', 'src', 'lib', name + '.ts'), 'utf8');
+    expect(source).not.toMatch(/EXT-X-KEY|KEYFORMAT|SAMPLE-AES|ContentProtection|widevine|playready|fairplay/iu);
+  });
+  it('candidate persistence does not import the pairing store', () => {
+    const source = readFileSync(join(ROOT, 'extension/src/lib/candidateStore.ts'), 'utf8');
+    expect(source).not.toMatch(/(?:from\s*|import\s*(?:\(\s*)?)['"]\.\/store(?:\.ts)?['"]/u);
+  });
+  it('the collector has no tabs.get dependency', () => {
+    const source = readFileSync(join(ROOT, 'extension/src/lib/candidates.ts'), 'utf8');
+    expect(source).not.toMatch(/\btabs\s*(?:\??\.\s*get\b|\[\s*['"]get['"]\s*\])/u);
   });
 });

@@ -1,6 +1,7 @@
+import { cookie as validCookie } from '../logins/fixtures';
 // A3 Task T6 (plan 4.4, 4.6, 6, 7): POST /v1/handoff and POST /v1/handoff/result on the real A1 server (real node:http on
 // 127.0.0.1:0, the real A1 routes and pairing store from tests/server/rig.ts), with the real slot (src/main/handoff.ts) behind
-// them on an injected clock, injected ids and a probe the spec settles by hand.
+// them on an injected clock, injected ids and a resolver the spec settles by hand.
 //
 // Enumeration (4.4):
 //   keys of `Handoff` (seven): source, url, pageTitle, referer, userAgent, candidates, cookies. HANDOFF_KEYS holds them, and a
@@ -40,13 +41,16 @@
 // AMENDMENT 5 (docs/plans/2026-11-29-phase2-a3-amendment-5.md, section 3): `new ProbeError(x)` takes an AppReason or a ToolReason. An app text here
 // is an exported constant or appText (tests/helpers.ts); a tool or attacker text goes through toolReason. No expectation changed.
 //   unchanged:  every other case; `private` and `protected` are app reasons, so the cases that use them read what they read before.
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { change, select } from '../../extension/src/lib/candidateModel';
+import { buildHandoff } from '../../extension/src/lib/handoffInput';
+import { controlledResolver, type ResolutionCall as Call } from '../handoffResolver';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { toolReason, type AppReason } from '../../src/main/appReason';
 import { createHandoff } from '../../src/main/handoff';
 import { ProbeError, serverAnswered, TIMED_OUT, UNREACHABLE, UNREADABLE, WEB_PAGE, type ProbeHeaders } from '../../src/main/probe';
 import { a3Routes } from '../../src/main/server/handoffRoutes';
 import { GENERIC_FAILURE, RULE_REASONS } from '../../src/main/ytdlp/parse';
-import { BODY_LIMIT, LARGE_BODY_LIMIT, REQUEST_ID_RE, type Handoff } from '../../src/shared/protocol';
+import { BODY_LIMIT, LARGE_BODY_LIMIT, REQUEST_ID_RE, type Candidate, type Handoff } from '../../src/shared/protocol';
 import type { ProbeResult } from '../../src/shared/types';
 import { appText } from '../helpers';
 import { FakeClock, ORIGIN_A, ORIGIN_B } from './fakes';
@@ -106,13 +110,6 @@ const settle = (): Promise<void> => new Promise((r) => setImmediate(r));
 // ---------------------------------------------------------------------------------------------------------------------------
 // The rig: the real server, the real slot, two pairings.
 
-interface Call {
-  url: string;
-  headers: ProbeHeaders;
-  signal: AbortSignal;
-  resolve(r: ProbeResult): void;
-  reject(e: unknown): void;
-}
 
 interface Ep {
   b: Booted;
@@ -134,10 +131,7 @@ async function setup(over: { hasQueue?: boolean } = {}): Promise<Ep> {
   const flags = { hasQueue: over.hasQueue ?? true };
   let n = 0;
   const slot = createHandoff({
-    probe: (url, headers, signal) =>
-      new Promise<ProbeResult>((resolve, reject) => {
-        calls.push({ url, headers, signal, resolve, reject });
-      }),
+    resolve: controlledResolver(calls),
     hasQueue: () => flags.hasQueue,
     showWindow: () => void (shows.n += 1),
     notify: () => undefined,
@@ -377,9 +371,9 @@ describe('POST /v1/handoff: every row that is 400 bad_request, and the slot is n
     ['pageTitle: true', body({ pageTitle: true })],
     ['pageTitle: an array', body({ pageTitle: ['A video'] })],
     ['pageTitle: an object', body({ pageTitle: {} })],
-    // --- candidates: [] only in A3 (A3-Q7).
+    // GOOD is a menu request and still requires an empty list (Y27).
     ['candidates: one candidate', body({ candidates: [candidate] })],
-    ['candidates: 20 candidates (the cap of A4, still not accepted here)', body({ candidates: Array.from({ length: 20 }, () => candidate) })],
+    ['candidates: 20 candidates (button cap, refused for menu)', body({ candidates: Array.from({ length: 20 }, () => candidate) })],
     ['candidates: 21 candidates', body({ candidates: Array.from({ length: 21 }, () => candidate) })],
     ['candidates: null', body({ candidates: [null] })],
     ['candidates: one number', body({ candidates: [1] })],
@@ -392,14 +386,13 @@ describe('POST /v1/handoff: every row that is 400 bad_request, and the slot is n
     ['candidates: a string', body({ candidates: '' })],
     ['candidates: zero', body({ candidates: 0 })],
     ['candidates: false', body({ candidates: false })],
-    // --- cookies: null only in A3 (A3-Q7).
-    ['cookies: the empty array', body({ cookies: [] })],
-    ['cookies: one cookie', body({ cookies: [cookie] })],
-    ['cookies: 300 cookies (the cap of A5, still not accepted here)', body({ cookies: Array.from({ length: 300 }, () => cookie) })],
+    // C2 refuses cookie arrays on a button and malformed menu arrays.
+    ['button cookies: the empty array', body({ source: 'button', referer: null, cookies: [] })],
+    ['button cookies: one cookie', body({ source: 'button', referer: null, cookies: [cookie] })],
     ['cookies: 301 cookies', body({ cookies: Array.from({ length: 301 }, () => cookie) })],
     ['cookies: one null', body({ cookies: [null] })],
     ['cookies: an object', body({ cookies: {} })],
-    ['cookies: a cookie holding the marker', body({ cookies: [{ ...cookie, name: M, value: M }] })],
+    ['cookies: a cookie holding the marker', body({ cookies: [cookie, { ...cookie, name: M, value: M + ';' }] })],
     ['cookies: a string', body({ cookies: 'x' })],
     ['cookies: zero', body({ cookies: 0 })],
     ['cookies: false', body({ cookies: false })],
@@ -445,6 +438,42 @@ describe('POST /v1/handoff: what is accepted, and what the slot is given', () =>
     expect(e.calls).toHaveLength(1);
     expect(e.shows.n).toBe(0);
     expect(e.calls[0]?.url).toBe(GOOD.url);
+  });
+
+  it('C4 accepted and malformed cookie requests expose neither field in output or logs', async () => {
+    const e = await setup();
+    const logs = (['log', 'info', 'warn', 'error', 'debug'] as const).map(method => vi.spyOn(console, method).mockImplementation(() => undefined));
+    try {
+      const malformed = await post(e, HANDOFF, body({ cookies: [{ ...validCookie, value: validCookie.value + ';' }] }));
+      expectError(malformed, 400, 'bad_request');
+      const accepted = await post(e, HANDOFF, body({ cookies: [validCookie] }));
+      expect(accepted.status).toBe(200);
+      const observed = [malformed.body, accepted.body, ...logs.flatMap(log => log.mock.calls)];
+      for (const marker of [validCookie.name, validCookie.value]) expect(JSON.stringify(observed)).not.toContain(marker);
+    } finally {
+      for (const log of logs) log.mockRestore();
+    }
+  });
+  it('C2 refuses an oversized cookie body before validating its rows', async () => {
+    const e = await setup();
+    const rows = [{ ...validCookie, value: 'x'.repeat(LARGE_BODY_LIMIT) }];
+    const reply = await post(e,HANDOFF,body({ cookies:rows }));
+    expectError(reply,413,'too_large');
+    expect(e.calls).toEqual([]);
+  });
+  it.each([0, 1, 300])('accepts %i valid menu cookies', async count => {
+    const e = await setup();
+    const cookies = Array.from({ length: count }, () => validCookie);
+    const reply = await post(e, HANDOFF, body({ cookies }));
+    expect(reply.status).toBe(200);
+    expect(reply.body).not.toContain(validCookie.value);
+    expect(e.calls[0]?.getCookies()).toEqual(cookies);
+  });
+  it.each([true, false])('filters at the original link, including an empty result (keep=%s)', async keep => {
+    const e = await setup();
+    const cookies = [{ ...validCookie, domain: 'other.example' }, { ...validCookie, path: '/miss' }, ...(keep ? [validCookie] : [])];
+    await handoff(e, { cookies });
+    expect(e.calls[0]?.getCookies()).toEqual(keep ? [validCookie] : []);
   });
 
   /** [name, overrides, the headers the probe must get]. The title is not used in A3b, so a title row only has to be accepted. */
@@ -1008,5 +1037,99 @@ describe('what the routes answer never holds a request value (6)', () => {
     await handoff(e, hostile());
     expect(e.calls[0]?.url).toBe(`${HOST}/${M}?token=${M}`);
     expect(e.calls[0]?.headers).toStrictEqual({ referer: `${HOST}/${M}`, userAgent: `UA ${M}` });
+  });
+});
+
+describe('Y27 button candidates on the wire', () => {
+  let e: Ep;
+  beforeAll(async () => { e = await setup(); });
+  afterAll(stopAll);
+  afterEach(() => { e.b.clock.advance(61000); });
+  const entry: Candidate = { url: `${HOST}/${M}`, kind: 'file', referer: null, contentType: null, size: null };
+  const keys = ['url', 'kind', 'referer', 'contentType', 'size'] as const satisfies readonly (keyof Candidate)[];
+  const allFields: Exclude<keyof Candidate, typeof keys[number]> extends never ? true : false = true;
+  const sendCandidates = (list: unknown, over: Record<string, unknown> = {}) =>
+    post(e, HANDOFF, body({ source: 'button', referer: null, candidates: list, ...over }));
+  // Non-ASCII in the path expands during reduction. The raw input stays under the cap.
+  const wideRef = 'https://a.example/' + 'é'.repeat(300);
+  const refAtLimit = wideRef + 'x'.repeat(2048 - new URL(wideRef).href.length);
+  const wideUrl = HOST + '/' + emoji.repeat(4000);
+  const urlAtLimit = wideUrl.padEnd(8192, 'a');
+  const fields: [keyof Candidate, unknown[]][] = [
+    ['url', ['', ' ', 'broken', urlOfUnits(8193), urlAtLimit + 'a', 'ftp://a.example/', 'blob:https://a.example/v', 'https://user@a.example/', 'https://:pw@a.example/', null, false, 1, {}]],
+    ['kind', [null, false, 3, {}, '', 'HLS', 'video']],
+    ['referer', ['', '/relative', 'file:///movie', 'https://u@a.example/', 'https://:pw@a.example/', urlOfUnits(2049), refAtLimit + 'x', `${HOST}/${'é'.repeat(500)}`, 1, false, {}]],
+    ['contentType', ['', 'a'.repeat(256), 'a\x1fb', 'a\x7fb', 'ó', 1, false, {}]],
+    ['size', [-1, 1.5, 2 ** 53, '0', false, {}]],
+  ];
+  const invalid: [string, unknown][] = [
+    ...[null, false, 0, '', { length: 1 }].map((v): [string, unknown] => ['non-array ' + JSON.stringify(v), v]),
+    ...[null, [], '', 7].map((v): [string, unknown] => ['non-object entry ' + JSON.stringify(v), [entry, v]]),
+    ...keys.map((key): [string, unknown] => [`missing ${key}`, [Object.fromEntries(Object.entries(entry).filter(([k]) => k !== key))]]),
+    ['extra key', [{ ...entry, unexpected: M }]], ['21 valid entries', Array<Candidate>(21).fill(entry)],
+    ...fields.flatMap(([key, values]) => values.map((v, i): [string, unknown] => [`invalid ${key} ${i}`, [entry, { ...entry, [key]: v }]])),
+    ...['url', 'referer', 'contentType'].flatMap((key) => ['\0', '\t', '\n', '\r', '\x1f', '\x7f'].map((ch): [string, unknown] =>
+      [`${key} with control ${ch.charCodeAt(0)} at end`, [{ ...entry, [key]: `${HOST}/${M}${ch}` }]])),
+  ];
+  it.each(invalid)('refuses %s without calling the slot or echoing input', async (_name, value) => {
+    const previous = e.calls.length;
+    expectError(await sendCandidates(value), 400, 'bad_request');
+    expect(e.calls).toHaveLength(previous);
+  });
+  it.each<[string, Record<string, unknown>]>([
+    ['menu with one', { source: 'menu' }], ['button with top-level Referer', { referer: HOST }], ['cookies present', { cookies: [] }],
+  ])('keeps the %s refusal with an otherwise legal candidate', async (_name, over) => {
+    const previous = e.calls.length;
+    expectError(await sendCandidates([entry], over), 400, 'bad_request');
+    expect(e.calls).toHaveLength(previous);
+  });
+  it('review-1 #19: a real selected stream reaches the slot over HTTP with five fields and a reduced Referer', async () => {
+    const tabUrl = HOST + '/watch?q=private#section';
+    const observed = {
+      url: HOST + '/video.mpd?version=2', kind: 'dash' as const, contentType: 'application/dash+xml', size: 1024,
+      refererSeen: false, referer: null, frameId: 0, documentId: 'top',
+    };
+    const stored = change(null, { type: 'add', entry: observed }, 10);
+    const list = select(stored, { frameId: 0, documentId: 'top', tabUrl }, 11);
+    const built = buildHandoff({ source: 'button', tabUrl, tabTitle: 'Video' }, GOOD.userAgent, list);
+    if (!built.ok) throw new Error('expected a button hand-off');
+    const before = e.calls.length;
+    try {
+      const reply = await post(e, HANDOFF, built.handoff);
+      expect(reply.status).toBe(200);
+      expect(e.calls).toHaveLength(before + 1);
+      expect(e.calls[before]?.h.candidates).toStrictEqual([{
+        url: observed.url, kind: 'dash', referer: HOST + '/watch', contentType: 'application/dash+xml', size: 1024,
+      }]);
+    } finally {
+      e.slot.quit();
+    }
+  });
+
+  const largest: Candidate = { url: urlOfUnits(8192), kind: 'dash', referer: urlOfUnits(2048), contentType: 'a'.repeat(255), size: Number.MAX_SAFE_INTEGER };
+  const inputs: [string, Candidate[]][] = [
+    ['empty', []], ['one', [entry]], ['twenty, including duplicates', Array<Candidate>(20).fill(entry)],
+    ['reduced Referer at 2048', [{ ...entry, referer: refAtLimit }]],
+    ['8192 UTF-16 URL units including surrogate pairs', [{ ...entry, url: urlAtLimit }]],
+    ['maxima', [largest]], ['minima', [{ ...entry, url: 'http://a', referer: HOST, contentType: ' ', size: 0 }]],
+    ['private host', [{ ...entry, url: 'http://192.168.0.1/media' }]],
+    ['all kinds, per-entry Referer reduction, wire order', [
+      { ...entry, kind: 'dash', referer: `${HOST}/one?q=first`, contentType: '~' },
+      { ...entry, kind: 'file', referer: null }, { ...entry, kind: 'hls', referer: `${HOST}/two?q=second#fragment` },
+    ]],
+  ];
+  it.each(inputs)('passes %s to the slot', async (_name, list) => {
+    expect(allFields).toBe(true);
+    const before = e.calls.length;
+    const reply = await sendCandidates(list);
+    expect(reply.status).toBe(200);
+    expect(json(reply)).toStrictEqual({ requestId: expect.stringMatching(REQUEST_ID_RE) });
+    expect(e.calls).toHaveLength(before + 1);
+    const expected = list.map((c) => {
+      const ref = c.referer === null ? null : new URL(c.referer);
+      return { ...c, referer: ref && ref.origin + ref.pathname };
+    });
+    expect(e.calls.at(-1)?.h.candidates).toStrictEqual(expected);
+    e.slot.quit();
   });
 });

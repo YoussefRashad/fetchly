@@ -25,7 +25,8 @@
 | `Result<T>` | IPC return shape: `{ ok: true, value }` or `{ ok: false, error }` |
 | `FetchlyApi` | The `window.fetchly` bridge the renderer sees |
 | Banner | Persistent problem notice in the window: `engine`, `server`, `save`, `cutOff` |
-| Hand-off | A link the browser extension sends to the app (`POST /v1/handoff`): from the video button (`source: 'button'`) or the "Download with Fetchly" menu item (`source: 'menu'`). The app reads the link, then opens its normal add dialog (`src/main/handoff.ts`) |
+| Hand-off | A link the browser extension sends to the app (`POST /v1/handoff`): from the video button (`source: 'button'`) or the "Download with Fetchly" menu item (`source: 'menu'`). The app probes the link first. The button can also supply observed streams to the resolver before the add dialog opens (`src/main/fallback.ts`) |
+| Candidate | An HLS manifest, DASH manifest or video file observed in a tab. A button hand-off can send up to 20 candidates. The resolver considers up to three (`src/shared/protocol.ts`, `src/main/fallback.ts`) |
 | Slot | The single hand-off in progress, from its probe to the end of its add dialog: `probing`, `ready`, `shown`. A second hand-off gets `busy` |
 | `requestId` / `handoffId` | Two separate random ids of one hand-off: `requestId` is the extension's key to poll the result, `handoffId` is the window's key (IPC). Neither is shown to the other side |
 | Outcome | The final result of a hand-off (`OUTCOMES`): `opened`, `app_busy`, `app_unresponsive`, `no_video`, `protected`, `login_required`, `login_expired`, `probe_failed` |

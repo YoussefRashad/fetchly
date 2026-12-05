@@ -1,4 +1,4 @@
-import type { Settings, Snapshot } from '../shared/types';
+import type { Job, Settings, Snapshot } from '../shared/types';
 import type { Engine } from './engines/engine';
 import type { Aria2Daemon } from './engines/file';
 import { Queue, type QueueDeps } from './jobs/queue';
@@ -25,6 +25,11 @@ export interface QueueLifecycleDeps {
   markDownloaded?: (path: string, url: string) => void;
   /** The extras of each engine start (QueueDeps.extrasFor), handed to every queue built here. */
   extrasFor: QueueDeps['extrasFor'];
+  /**
+   * A5 C21: called with every list the current queue reports (never a closing or replaced queue's), so the one-shot
+   * sign-ins of removed and done jobs are dropped.
+   */
+  retainOneShot: (jobs: readonly Job[]) => void;
 }
 
 /** The queue steps EngineHost runs (F2): construct, wire, dispose; plus an aria2 restart. */
@@ -46,6 +51,8 @@ export function createQueueLifecycle(deps: QueueLifecycleDeps): QueueLifecycle {
   const fileOf = new WeakMap<Queue, FileSide>();
   /** The file engine of the wired queue; null until a wiring completed. */
   let wiredFile: FileSide | null = null;
+  /** A5 C21: the queue being wired or wired last, until its dispose; only its changes reach retainOneShot. */
+  let current: Queue | null = null;
 
   return {
     createQueue: (daemon, straysCleared) => {
@@ -65,7 +72,13 @@ export function createQueueLifecycle(deps: QueueLifecycleDeps): QueueLifecycle {
     },
 
     wireQueue: (queue) => {
+      // A5 C21: first, so the auto-resume below already counts as the current queue's change.
+      current = queue;
       queue.onChanged((s) => deps.send('fetchly:changed', s));
+      // Only the current queue's changes drop held sign-ins: a closing queue's late list never drops a newer queue's job.
+      queue.onChanged((s) => {
+        if (current === queue) deps.retainOneShot(s.jobs);
+      });
       queue.onSaveState(deps.onSaveState);
       deps.attachTray(queue);
       // resumeAllPaused passes over cut-off jobs.
@@ -81,6 +94,7 @@ export function createQueueLifecycle(deps: QueueLifecycleDeps): QueueLifecycle {
       } finally {
         // Taken after the shutdown, so the cut-off marks it saved are kept.
         initial = queue.snapshot();
+        if (current === queue) current = null;
       }
     },
 

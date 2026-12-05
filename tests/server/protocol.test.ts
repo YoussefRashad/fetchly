@@ -1,3 +1,5 @@
+import { cookie } from '../logins/fixtures';
+import { COOKIE_PAIR_MAX, COOKIE_DOMAIN_MAX, COOKIE_PATH_MAX, isWireCookie } from '../../src/shared/protocol';
 // A1 Task 4 (protocol part): src/shared/protocol.ts, shared by main and the extension (no Node imports).
 //
 // Enumeration (R2-6, S20, section 2): the matchers of this module are ORIGIN_RE, PAIRING_ID_RE, NONCE_RE,
@@ -9,6 +11,10 @@ import { describe, expect, it } from 'vitest';
 import {
   BIDI,
   CANDIDATES_MAX,
+  CANDIDATE_KINDS,
+  CONTENT_TYPE_MAX,
+  NO_VIDEO_MESSAGE,
+  isContentType,
   CODE_ALPHABET,
   CODE_RE,
   COOKIES_MAX,
@@ -808,4 +814,63 @@ describe('the wire types of A3b (compile-time)', () => {
     const tokens = ['busy', 'not_ready', 'unknown_request'] satisfies ErrorToken[];
     expect(new Set(tokens).size).toBe(3);
   });
+});
+
+describe('A4 candidate constants and printable ASCII content type', () => {
+  it('exports the wire constants', () => {
+    expect(CONTENT_TYPE_MAX).toBe(255);
+    expect(CANDIDATE_KINDS).toStrictEqual(['file', 'hls', 'dash']);
+    expect(NO_VIDEO_MESSAGE).toBe('no downloadable video found on this page');
+  });
+  it.each([' ', '~', 'video/mp4; codecs="test"', 'a'.repeat(255)])('accepts printable ASCII of length %s', (value) => {
+    expect(isContentType(value)).toBe(true);
+  });
+  it.each(['', 'a'.repeat(256), '\0', '\x1f', 'video\x7f', 'video\n', 'video\r', '\t', 'é', undefined, null, false, 1, {}, []].map((value) => ({ value })))('refuses $value', ({ value }) => {
+    expect(isContentType(value)).toBe(false);
+  });
+});
+
+describe('C1 wire cookie', () => {
+  it('never throws on a hostile object and counts every own key (review A5-07)', () => {
+    const getter = Object.defineProperty({ ...cookie }, 'name', { get() { throw Error('unreadable'); }, enumerable: true });
+    const trap = new Proxy({ ...cookie }, { getPrototypeOf() { throw Error('trap'); } });
+    const revocable = Proxy.revocable({ ...cookie }, {});
+    revocable.revoke();
+    expect(isWireCookie(getter)).toBe(false);
+    expect(isWireCookie(trap)).toBe(false);
+    expect(isWireCookie(revocable.proxy)).toBe(false);
+    expect(isWireCookie({ ...cookie, [Symbol('extra')]: 1 })).toBe(false);
+    expect(isWireCookie(Object.defineProperty({ ...cookie }, 'hidden', { value: 1, enumerable: false }))).toBe(false);
+    expect(isWireCookie({ ...cookie })).toBe(true);
+  });
+  it('publishes the wire limits', () => {
+    expect([COOKIE_PAIR_MAX, COOKIE_DOMAIN_MAX, COOKIE_PATH_MAX]).toEqual([4096, 255, 1024]);
+  });
+  it.each(Object.keys(cookie))('requires its own %s of the correct type', (key) => {
+    const fields: Record<string, unknown> = { ...cookie };
+    delete fields[key];
+    expect(isWireCookie(fields)).toBe(false);
+    expect(isWireCookie({ ...fields, [key]: {} })).toBe(false);
+    expect(isWireCookie({ ...fields, [key]: undefined })).toBe(false);
+  });
+  it.each([null, 0, [], Object.assign([], cookie), { ...cookie, extra: null }, Object.create(cookie), Object.assign(new Date(), cookie)])('rejects a malformed object %#', (value) => {
+    expect(isWireCookie(value)).toBe(false);
+  });
+  it.each([
+    ...['hostOnly', 'httpOnly', 'secure'].flatMap(key => ['true', 'false', 0, 1, null].map(value => ({ [key]: value }))),
+    { name: '', value: '' }, { name: 'a=' }, { name: 'a;' }, { value: ';' },
+    { name: 'a'.repeat(2048), value: 'v'.repeat(2049) }, { domain: 'a'.repeat(256) },
+    ...['', 'A', '..a', 'a..b', 'a.', '[::1]', 'a:1', 'a/b', 'é'].map(domain => ({ domain })),
+    { hostOnly: true, domain: '.a' }, { path: '' }, { path: 'a' }, { path: '/' + 'a'.repeat(1024) },
+    ...[-1, 1.5, 2 ** 53, NaN, Infinity, '0'].map(expires => ({ expires })),
+    ...['name', 'value', 'domain', 'path'].flatMap(key =>
+      ['\t', '\r', '\n', '\0', '\x7f', 'é'].map(end => ({ [key]: (key === 'path' ? '/' : 'a') + end }))),
+  ])('rejects inconsistent or out-of-range fields %#', (over) => {
+    expect(isWireCookie({ ...cookie, ...over })).toBe(false);
+  });
+  it.each([{}, { name: '' }, { value: '' }, { value: '==' }, { name: ' ~', value: ' ~' },
+  { name: 'a'.repeat(2048), value: 'v'.repeat(2048) }, { domain: 'a'.repeat(255) },
+  { hostOnly: false, domain: '.a-b._c' }, { hostOnly: false, domain: 'a' },
+  { path: '/' + 'a'.repeat(1023) }, { expires: 0 }, { expires: Number.MAX_SAFE_INTEGER },
+  ])('accepts boundary %#', (over) => expect(isWireCookie({ ...cookie, ...over })).toBe(true));
 });

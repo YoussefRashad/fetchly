@@ -1,9 +1,15 @@
+import { join } from 'node:path';
 import { isUserAgent, reduceReferer } from '../../shared/protocol';
 import type { Quality } from '../../shared/types';
 import type { ProbeHeaders } from '../probe';
 
 export const PROGRESS_PREFIX = 'FETCHLY_PROGRESS';
 export const FILE_PREFIX = 'FETCHLY_FILE';
+
+/** The progress line a download prints (parseLine reads it). */
+const PROGRESS_TEMPLATE = `download:${PROGRESS_PREFIX} %(progress.downloaded_bytes)s %(progress.total_bytes)s %(progress.total_bytes_estimate)s %(progress.speed)s %(progress.eta)s`;
+/** The line a download prints once its file is in place (parseLine reads it). */
+const PRINT_FILE = `after_move:${FILE_PREFIX} %(height)s %(filepath)s`;
 
 /**
  * The headers a start may send, each checked again whatever its source: a Referer only when it equals its own
@@ -31,14 +37,25 @@ export function headerArgs(headers: ProbeHeaders | null): string[] {
   return args;
 }
 
-/** Flat JSON of a link; `--` so a link can never be read as an option. */
-export function probeArgs(url: string, headers: ProbeHeaders | null): string[] {
-  return ['-J', '--flat-playlist', '--no-warnings', ...headerArgs(headers), '--', url];
+/**
+ * A5 C19a: the arguments of every yt-dlp process given cookies, placed right before the header arguments: the cookie
+ * file, and no yt-dlp config file or cache read or written by that run.
+ */
+export function cookieRunArgs(path: string): string[] {
+  return ['--cookies', path, '--ignore-config', '--no-cache-dir'];
 }
 
-/** Full JSON of one video, read before a Best download to learn its real height. */
-export function heightProbeArgs(url: string, headers: ProbeHeaders | null): string[] {
-  return ['-J', '--no-playlist', '--no-warnings', ...headerArgs(headers), '--', url];
+/** cookieRunArgs for a cookie file's path; nothing for null (no cookies). */
+const cookieArgs = (path: string | null): string[] => (path === null ? [] : cookieRunArgs(path));
+
+/** Flat JSON of a link; `--` so a link can never be read as an option. `cookiePath`: the run's cookie file (A5). */
+export function probeArgs(url: string, headers: ProbeHeaders | null, cookiePath: string | null = null): string[] {
+  return ['-J', '--flat-playlist', '--no-warnings', ...cookieArgs(cookiePath), ...headerArgs(headers), '--', url];
+}
+
+/** Full JSON of one video, read before a Best download to learn its real height. `cookiePath`: as probeArgs. */
+export function heightProbeArgs(url: string, headers: ProbeHeaders | null, cookiePath: string | null = null): string[] {
+  return ['-J', '--no-playlist', '--no-warnings', ...cookieArgs(cookiePath), ...headerArgs(headers), '--', url];
 }
 
 export interface DownloadOptions {
@@ -54,6 +71,8 @@ export interface DownloadOptions {
   sourceHeight: number | null;
   /** The Referer and User-Agent to send; null = none. */
   headers: ProbeHeaders | null;
+  /** A5: this process's cookie file; absent or null = no cookies. */
+  cookieFile?: string | null;
 }
 
 /**
@@ -105,15 +124,63 @@ export function downloadArgs(o: DownloadOptions): string[] {
     // A literal % in the title must not be read as a template field.
     `${o.baseName.replaceAll('%', '%%')}.%(ext)s`,
     '--progress-template',
-    `download:${PROGRESS_PREFIX} %(progress.downloaded_bytes)s %(progress.total_bytes)s %(progress.total_bytes_estimate)s %(progress.speed)s %(progress.eta)s`,
+    PROGRESS_TEMPLATE,
     '--print',
-    `after_move:${FILE_PREFIX} %(height)s %(filepath)s`,
+    PRINT_FILE,
     ...formatArgs(o.quality, o.preferMp4Max1080, o.sourceHeight),
   ];
   if (o.subtitleLangs.length > 0) args.push('--write-subs', '--sub-langs', o.subtitleLangs.join(','));
   if (o.rateLimitBytes !== null) args.push('--limit-rate', String(o.rateLimitBytes));
+  const cookieFile = o.cookieFile ?? null;
+  if (cookieFile !== null) {
+    // C19a (D2): the native downloader, so the cookies reach ffmpeg's command line only when yt-dlp falls back to it.
+    args.push(...cookieRunArgs(cookieFile), '--downloader', 'native');
+  }
   args.push(...headerArgs(o.headers));
   // `--` so a url can never be read as an option.
   args.push('--', o.url);
+  return args;
+}
+
+/** A5 C25: one plain file downloaded by yt-dlp with a one-shot sign-in. */
+export interface PlainFileOptions {
+  url: string;
+  dir: string;
+  /** The job's file name; the download is written under exactly this name in `dir`. */
+  fileName: string;
+  /** This process's cookie file. */
+  cookieFile: string;
+  rateLimitBytes: number | null;
+  headers: ProbeHeaders | null;
+}
+
+/**
+ * A5 C25: yt-dlp as a plain-file downloader (a file job with a one-shot sign-in): the generic extractor only, no
+ * post-processing, resumable partial data (`--continue`, the `.part` file kept), the exact output name with every `%`
+ * doubled so it is never read as a template field. Never `--no-part`, a format, a merge, a remux, an extraction,
+ * ffmpeg or subtitles; no `--downloader`.
+ */
+export function plainFileArgs(o: PlainFileOptions): string[] {
+  const args = [
+    '--no-playlist',
+    '--newline',
+    '--progress',
+    '--no-warnings',
+    '--continue',
+    '--retries',
+    '3',
+    '--use-extractors',
+    'generic',
+    '--fixup',
+    'never',
+    '-o',
+    join(o.dir, o.fileName).replaceAll('%', '%%'),
+    '--progress-template',
+    PROGRESS_TEMPLATE,
+    '--print',
+    PRINT_FILE,
+  ];
+  if (o.rateLimitBytes !== null) args.push('--limit-rate', String(o.rateLimitBytes));
+  args.push(...cookieRunArgs(o.cookieFile), ...headerArgs(o.headers), '--', o.url);
   return args;
 }

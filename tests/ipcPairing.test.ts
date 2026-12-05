@@ -80,6 +80,7 @@ function world(over: { settings?: Partial<Settings>; fx?: IpcFixture; deps?: Par
     },
   };
   const deps: HandlerDeps = {
+    oneShot: { hold: () => undefined },
     queue: () => ({
       add: () => undefined,
       job: async () => ({ ok: true, value: null }),

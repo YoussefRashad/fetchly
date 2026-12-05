@@ -14,6 +14,23 @@ backend project.
 | `bin\*.exe` | `src/main/binaries.ts` | yt-dlp, ffmpeg, aria2c | staged as `.download` / `.exe.new`, then renamed | checked by `-version` |
 | `aria2\` | `src/main/engines/file.ts` | aria2's working directory | aria2 | |
 
+For a one-shot sign-in, each yt-dlp process that needs cookies (including a probe or height check)
+gets its own Netscape file in `%APPDATA%\fetchly\tmp`. Fetchly passes the file path to the process
+and removes the file on close, or immediately if spawning fails before a process starts. If cleanup
+fails, the app crashes, or the app quits while a signed-in probe is still closing, a file can remain
+in the roaming profile. Before the server starts and after successful stray-process cleanup, Fetchly sweeps
+regular files directly in `tmp/` named `c-<32 lowercase hex digits>.txt`. Files starting with Fetchly's two
+LF-ended marker lines (`# Netscape HTTP Cookie File` and `# Fetchly one-shot cookie jar v1`) are swept up to
+and including 1 MiB. yt-dlp rewrites the jar with its own header on exit. Files starting with that exact header
+(LF or CRLF) are swept up to and including 16 MiB. Pre-upgrade jars without either prefix stay in `tmp/`.
+The sweep skips directories and links.
+Fetchly refuses to write or sweep jars if `tmp/` is a link or junction, or if its volume or file ID is
+unavailable. If `tmp/` changes during the sweep, the remaining jars stay.
+Add refuses `tmp/` as either the chosen download folder or a playlist's effective folder.
+
+One-shot sign-in uses the existing `oneShotLogin` job flag. The shapes and versions of `jobs.json`,
+`settings.json` and `pairing.json` stay the same. None of these JSON files contains the cookies.
+
 Next to the downloads themselves: yt-dlp `.part` / `.ytdl` files and aria2 `.aria2` control files hold the
 partial data that resume uses; a `:Zone.Identifier` stream marks every finished file.
 
@@ -51,4 +68,4 @@ migration:
 3. Document the new shape here.
 4. Stop for the owner's review of the diff before commit.
 
-Never write a non-finite number or a secret (token, cookie, pairing code) into any of these files.
+Never write a non-finite number or a secret (token, cookie, pairing code) into any of these JSON files.

@@ -1,3 +1,5 @@
+import { join } from 'node:path';
+import { cookieRunArgs, plainFileArgs } from '../../src/main/ytdlp/args';
 import { describe, expect, it } from 'vitest';
 import type { ProbeHeaders } from '../../src/main/probe';
 import { downloadArgs, FILE_PREFIX, headerArgs, heightProbeArgs, probeArgs, PROGRESS_PREFIX } from '../../src/main/ytdlp/args';
@@ -390,5 +392,37 @@ describe('header arguments (A3)', () => {
       const headed = build({ kind: 'max', height: 720 }, { ...over, headers: BOTH });
       expect(without(headed, FOUR)).toEqual(plain);
     });
+  });
+});
+
+describe('C19a/C25 process argv', () => {
+  const headers = { referer: null, userAgent: 'Fixture' };
+  // PLAN-QUESTION: C19a calls this an optional cookie path in DownloadOptions. C25 names the option cookieFile.
+  const cookieFile = 'temporary path';
+  const common = ['--cookies', cookieFile, '--ignore-config', '--no-cache-dir'];
+  const plain = { url: URL, dir: '100% dir', fileName: '50%.zip', rateLimitBytes: 42, headers, cookieFile };
+  it('gives exactly the shared flags', () => expect(cookieRunArgs(cookieFile)).toEqual(common));
+  it.each(['probe', 'height', 'download', 'plain'])('sets only the intended flags on %s', kind => {
+    const download = kind === 'download';
+    const args = kind === 'plain' ? plainFileArgs(plain) : download ? build({ kind: 'best' }, { headers, cookieFile }) :
+      kind === 'probe' ? probeArgs(URL, headers, cookieFile) : heightProbeArgs(URL, headers, cookieFile);
+    expect(args.slice(args.indexOf('--cookies'))).toEqual([...common, ...(download ? ['--downloader', 'native'] : []),
+      '--add-headers', 'User-Agent:Fixture', '--', URL]);
+    for (const flag of ['--verbose', '--print-traffic', '--write-pages', '--external-downloader', 'aria2c']) expect(args).not.toContain(flag);
+    expect(args.filter(v => v === '--downloader')).toHaveLength(Number(download));
+  });
+  it('plain-file output is literal, resumable and uses the generic extractor', () => {
+    const args = plainFileArgs(plain);
+    const expected = {
+      '-o': join(plain.dir, plain.fileName).replaceAll('%', '%%'), '--limit-rate': '42',
+      '--retries': '3', '--use-extractors': 'generic', '--fixup': 'never'
+    };
+    for (const [key, value] of Object.entries(expected)) expect(valueOf(args, key)).toBe(value);
+    for (const flag of ['--no-playlist', '--newline', '--progress', '--no-warnings', '--continue']) expect(args).toContain(flag);
+    const media = build({ kind: 'best' });
+    for (const flag of ['--progress-template', '--print']) expect(valueOf(args, flag)).toBe(valueOf(media, flag));
+    for (const flag of ['--no-part', '-f', '--merge-output-format', '--remux-video', '-x', '--ffmpeg-location', '--write-subs', '--sub-langs', '--audio-format']) expect(args).not.toContain(flag);
+    expect(plainFileArgs({ ...plain, rateLimitBytes: null })).not.toContain('--limit-rate');
+    expect(media).not.toContain('--downloader');
   });
 });

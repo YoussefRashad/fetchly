@@ -1,5 +1,7 @@
+import { cookie } from './logins/fixtures';
+import { PLAYLIST_SIGN_IN } from '../src/main/appReason';
 // A3 Task T5 (plan 4.2, 4.6, 6, 11, 12): the hand-off slot of src/main/handoff.ts, driven by an injected clock, timers, ids and
-// probe. No Electron import: the spec runs in plain Node, with no real wait (the clock is tests/server/fakes.ts FakeClock).
+// resolver. No Electron import: the spec runs in plain Node, with no real wait (the clock is tests/server/fakes.ts FakeClock).
 //
 // Enumeration (N1, 4.2):
 //   members of the slot (ten): accept, result, take, shown, declined, close, peek, added, windowGone, quit. There is no hide
@@ -15,8 +17,7 @@
 //
 // TEST CONTRACT. The plan names the signatures (4.2) but not every shape; the specs fix these, the implementation matches them:
 //   src/main/handoff.ts  createHandoff(deps) exactly as 4.2 writes it. `accept(h, pairingId)` takes a `Handoff` (src/shared/
-//                        protocol.ts) whose referer is already reduced (the route does that); it uses h.url, h.referer and
-//                        h.userAgent. The probe is called as probe(h.url, { referer: h.referer, userAgent: h.userAgent }, signal),
+//                        protocol.ts) whose Referers are already reduced by the route. A4 calls resolve(h, signal)
 //                        synchronously inside accept, with one signal per hand-off. `randomId()` is called for the two ids
 //                        (requestId, handoffId) in an order the specs do not fix. take() gives { handoffId, url, probe }.
 //
@@ -62,10 +63,12 @@
 // replaces the old hand-written guard. This spec builds each ProbeError from an exported constant or appText (tests/helpers.ts) for an app text,
 // and through toolReason for a tool, attacker or non-string value (`toolReason(reason as string)`). messageFor injects any value as a tool text;
 // appMessageFor takes an AppReason. A table that mixes both kinds carries the kind in its value. No expectation changed.
+import { createResolver } from '../src/main/fallback';
+import { controlledResolver, type ResolutionCall as Call } from './handoffResolver';
 import { describe, expect, it } from 'vitest';
 import { toolReason, type AppReason, type ToolReason } from '../src/main/appReason';
 import { createHandoff } from '../src/main/handoff';
-import { InvalidUrl, NOT_INSTALLED, ProbeError, serverAnswered, STOPPED_EARLY, TIMED_OUT, UNREACHABLE, UNREADABLE, WEB_PAGE, type ProbeHeaders } from '../src/main/probe';
+import { InvalidUrl, NOT_INSTALLED, ProbeError, serverAnswered, STOPPED_EARLY, TIMED_OUT, UNREACHABLE, UNREADABLE, WEB_PAGE } from '../src/main/probe';
 import { classifyError, GENERIC_FAILURE, LOGIN_REQUIRED, PROTECTED, RULE_REASONS } from '../src/main/ytdlp/parse';
 import { BIDI, MESSAGE_MAX, type Handoff, type HandoffResult, type Outcome } from '../src/shared/protocol';
 import type { HandoffOffer, ProbeResult } from '../src/shared/types';
@@ -112,13 +115,6 @@ const doneResult = (outcome: Outcome, message = ''): HandoffResult => ({ state: 
 /** 22 base64url characters, like the real random id. */
 const idOf = (n: number): string => `I${String(n).padStart(21, '0')}`;
 
-interface Call {
-  url: string;
-  headers: ProbeHeaders;
-  signal: AbortSignal;
-  resolve(r: ProbeResult): void;
-  reject(e: unknown): void;
-}
 
 interface Rig {
   slot: Slot;
@@ -136,7 +132,7 @@ interface Rig {
   flags: { hasQueue: boolean };
 }
 
-function makeRig(over: { hasQueue?: boolean; notify?: () => void } = {}): Rig {
+function makeRig(over: { hasQueue?: boolean; notify?: () => void; probe?: Parameters<typeof createResolver>[0]['probe'] } = {}): Rig {
   const clock = new FakeClock(START);
   const calls: Call[] = [];
   const events: string[] = [];
@@ -147,10 +143,7 @@ function makeRig(over: { hasQueue?: boolean; notify?: () => void } = {}): Rig {
   /** notify reads the slot that is built from the same deps. */
   const built: { slot: Slot | null } = { slot: null };
   const slot = createHandoff({
-    probe: (url, headers, signal) =>
-      new Promise<ProbeResult>((resolve, reject) => {
-        calls.push({ url, headers, signal, resolve, reject });
-      }),
+    resolve: over.probe ? createResolver({ probe: over.probe, now: clock.now, setTimer: clock.setTimer, clearTimer: clock.clearTimer }) : controlledResolver(calls),
     hasQueue: () => flags.hasQueue,
     showWindow: () => void events.push('showWindow'),
     notify: () => {
@@ -252,9 +245,11 @@ describe('the slot object', () => {
 });
 
 describe('accept (X1)', () => {
-  it('starts the probe with the hand-off url and its two headers, exactly, and a live signal', () => {
+  it('starts the resolver with the complete hand-off and a live signal', () => {
     const r = makeRig();
-    accept(r, hand({ url: 'https://a.example/x', referer: 'https://a.example/p', userAgent: 'UA/1' }));
+    const h = hand({ url: 'https://a.example/x', referer: 'https://a.example/p', userAgent: 'UA/1' });
+    accept(r, h);
+    expect(r.last().h).toStrictEqual(h);
     expect(r.calls).toHaveLength(1);
     expect(r.last().url).toBe('https://a.example/x');
     expect(r.last().headers).toStrictEqual({ referer: 'https://a.example/p', userAgent: 'UA/1' });
@@ -262,10 +257,10 @@ describe('accept (X1)', () => {
     expect(r.events).toEqual([]);
   });
 
-  it('passes null headers for a button hand-off (no referer, no User-Agent)', () => {
+  it('passes the button hand-off with null Referer and User-Agent', () => {
     const r = makeRig();
     accept(r, hand({ source: 'button', referer: null, userAgent: null }));
-    expect(r.last().headers).toStrictEqual({ referer: null, userAgent: null });
+    expect(r.last().h).toMatchObject({ source: 'button', referer: null, userAgent: null });
   });
 
   it('gives a pending result for the requestId at once, and nothing for the pairing of another', () => {
@@ -498,7 +493,7 @@ describe('the end of the probe (X3)', () => {
   it('a probe that throws before it returns a promise is the same: accept does not throw, the result is probe_failed, the slot is free', async () => {
     const clock = new FakeClock(START);
     const slot = createHandoff({
-      probe: () => {
+      resolve: () => {
         throw new Error('spawn failed');
       },
       hasQueue: () => true,
@@ -1106,10 +1101,7 @@ describe('delivery errors stay inside the slot (N1, X3, X4)', () => {
     const count = { showWindow: 0, notify: 0 };
     let n = 0;
     const slot = createHandoff({
-      probe: (url, headers, signal) =>
-        new Promise<ProbeResult>((resolve, reject) => {
-          calls.push({ url, headers, signal, resolve, reject });
-        }),
+      resolve: controlledResolver(calls),
       hasQueue: () => true,
       showWindow: () => {
         count.showWindow += 1;
@@ -1280,16 +1272,16 @@ describe('take (X5)', () => {
 });
 
 describe('peek and what the slot keeps', () => {
-  it('gives { url, probe, referer, userAgent } of the live shown hand-off, and no title, source or id', async () => {
+  it('gives { url, probe, referer, userAgent, oneShotCookies } of the live shown hand-off, and no title, source or id', async () => {
     const r = makeRig();
     const { handoffId } = await toShown(r, hand({ url: 'https://a.example/v', referer: 'https://a.example/p', userAgent: 'UA/2' }), LIST);
-    expect(r.slot.peek(handoffId)).toStrictEqual({ url: 'https://a.example/v', probe: LIST, referer: 'https://a.example/p', userAgent: 'UA/2' });
+    expect(r.slot.peek(handoffId)).toStrictEqual({ url: 'https://a.example/v', probe: LIST, oneShotCookies: null, referer: 'https://a.example/p', userAgent: 'UA/2' });
   });
 
   it('keeps nulls as nulls (a button hand-off)', async () => {
     const r = makeRig();
     const { handoffId } = await toShown(r, hand({ source: 'button', referer: null, userAgent: null }));
-    expect(r.slot.peek(handoffId)).toStrictEqual({ url: H.url, probe: MEDIA, referer: null, userAgent: null });
+    expect(r.slot.peek(handoffId)).toStrictEqual({ url: H.url, probe: MEDIA, oneShotCookies: null, referer: null, userAgent: null });
   });
 
   it('keeps the values of the hand-off that was accepted, not those of a later refused one', async () => {
@@ -1348,7 +1340,7 @@ const EV: Record<string, Ev> = {
   'ack deadline (10 000 ms)': { withId: false, run: (c) => c.r.clock.advance(ACK_MS) },
 };
 
-const STORED = { url: H.url, probe: MEDIA, referer: H.referer, userAgent: H.userAgent };
+const STORED = { oneShotCookies: null, url: H.url, probe: MEDIA, referer: H.referer, userAgent: H.userAgent };
 
 /** [phase, event, what each call answers, the slot afterwards, the outcome afterwards (null = still pending)] */
 const CELLS: [Phase, string, unknown, After, Outcome | null][] = [
@@ -1948,5 +1940,114 @@ describe('an expired result is retained from the deadline, not from the first lo
     jump(r, ACK_MS + after);
     look(r, ids);
     expect(resultOf(r, ids.requestId)).toStrictEqual(after < RETAIN_MS ? doneResult('app_unresponsive') : null);
+  });
+});
+
+describe('Y25 resolved slot, X19 result privacy', () => {
+  const candidate = { url: 'https://marker-cdn.example/movie?marker=1', kind: 'file' as const, referer: 'https://player.example/embed', size: null, contentType: null };
+  const h = hand({ source: 'button', referer: null, candidates: [candidate] });
+
+  it('shows exactly the resolved offer and keeps the resolved Referer and original User-Agent for add', async () => {
+    const r = makeRig();
+    accept(r, h);
+    expect(r.last().h).toStrictEqual(h);
+    r.last().finish({ pass: 1, url: candidate.url, referer: candidate.referer, probe: FILE });
+    await settle();
+    const id = r.slot.take()?.handoffId;
+    if (!id) throw new Error('expected a ready offer');
+    expect(r.slot.take()).toStrictEqual({ handoffId: id, url: candidate.url, probe: FILE });
+    expect(r.slot.peek(id)).toBeNull();
+    expect(r.slot.shown(id)).toBe(true);
+    expect(r.slot.peek(id)).toStrictEqual({ url: candidate.url, referer: candidate.referer, userAgent: h.userAgent, oneShotCookies: null, probe: FILE });
+  });
+
+  const web = new ProbeError(WEB_PAGE);
+  const protectedError = new ProbeError(PROTECTED);
+  const unsafe = new ProbeError(toolReason(candidate.url));
+  type Answer = ProbeResult | Error | 'hang';
+  it.each<[string, Answer, Answer, Outcome, string]>([
+    ['0a', MEDIA, unsafe, 'opened', ''],
+    ['0b protected', protectedError, unsafe, 'protected', ''],
+    ['0b blocked', new ProbeError(LOGIN_REQUIRED), unsafe, 'login_required', 'sign in needed'],
+    ['0c missing', new ProbeError(NOT_INSTALLED), unsafe, 'probe_failed', NOT_INSTALLED],
+    ['0c timed out', new ProbeError(TIMED_OUT), unsafe, 'probe_failed', TIMED_OUT],
+    ['0c stopped', new ProbeError(STOPPED_EARLY), unsafe, 'probe_failed', STOPPED_EARLY],
+    ['0c unexpected', new Error(candidate.url), unsafe, 'probe_failed', UNREADABLE],
+    ['1', web, FILE, 'opened', ''],
+    ['2', web, new ProbeError(NOT_INSTALLED), 'probe_failed', NOT_INSTALLED],
+    ['3', web, protectedError, 'protected', ''],
+    ['4', new ProbeError(appText('private')), unsafe, 'probe_failed', 'private'],
+    ['5', web, 'hang', 'probe_failed', TIMED_OUT],
+    ['5a', web, new ProbeError(STOPPED_EARLY), 'probe_failed', STOPPED_EARLY],
+    ['6', web, unsafe, 'no_video', 'no downloadable video found on this page'],
+  ])('Y23 row %s returns only the public outcome and fixed text', async (_row, page, attempt, outcome, message) => {
+    const r = makeRig({ probe: async (url) => {
+      const value = url === h.url ? page : attempt;
+      if (value === 'hang') return new Promise<ProbeResult>(() => {});
+      if (value instanceof Error) throw value;
+      return value;
+    } });
+    const requestId = accept(r, h);
+    await settle();
+    if (attempt === 'hang') {
+      r.clock.advance(20000);
+      await settle();
+    }
+    if (outcome === 'opened') {
+      const offer = r.slot.take();
+      if (!offer) throw new Error('expected a ready offer');
+      expect(r.slot.shown(offer.handoffId)).toBe(true);
+    }
+    const result = resultOf(r, requestId);
+    expect(result).toStrictEqual(doneResult(outcome, message));
+    expect(JSON.stringify(result)).not.toContain(candidate.url);
+    expect(JSON.stringify(result)).not.toContain(new URL(candidate.url).hostname);
+  });
+});
+
+// PLAN-QUESTION: section 9 groups Resolution and peek shape edits together. C10 exposes oneShotCookies on peek and keeps pass internal.
+describe('C8-C10 cookie lifetime', () => {
+  it.each([1, 2, undefined, 0, '2'] as const)('at ready retains only numeric pass 2 (%s)', async pass => {
+    const r = makeRig();
+    const rid = accept(r, hand({ cookies: [cookie] }));
+    const call = r.last();
+    expect(call.h.cookies).toBeNull();
+    expect(call.getCookies()).toEqual([cookie]);
+    call.finish({ url: H.url, referer: H.referer, probe: MEDIA, ...(pass === undefined ? {} : { pass }) } as Parameters<Call['finish']>[0]);
+    await settle();
+    expect(call.getCookies()).toEqual(pass === 2 ? [cookie] : null);
+    const offer = r.slot.take()!;
+    expect(offer).toStrictEqual({ handoffId: offer.handoffId, url: H.url, probe: MEDIA });
+    r.slot.shown(offer.handoffId);
+    expect(r.slot.peek(offer.handoffId)?.oneShotCookies).toEqual(pass === 2 ? [cookie] : null);
+    expect(resultOf(r, rid)).toStrictEqual(doneResult('opened'));
+  });
+  it.each(['added', 'close', 'declined', 'probe failure', 'ack deadline', 'window gone', 'quit'] as const)('invalidates the resolver getter at %s and through the next hand-off', async end => {
+    const r = makeRig();
+    accept(r, hand({ cookies: [cookie] }));
+    const call = r.last();
+    expect(call.getCookies()).toEqual([cookie]);
+    if (end === 'probe failure') call.reject(new ProbeError(UNREADABLE));
+    else if (end === 'quit') r.slot.quit();
+    else {
+      call.finish({ pass: 2, url: H.url, referer: H.referer, probe: MEDIA });
+      await settle();
+      const id = r.slot.take()!.handoffId;
+      if (end === 'ack deadline') r.clock.advance(10000);
+      else if (end === 'window gone') r.slot.windowGone();
+      else if (end === 'declined') r.slot.declined(id);
+      else { r.slot.shown(id); r.slot[end](id); }
+    }
+    await settle();
+    expect(call.getCookies()).toBeNull();
+    if (end !== 'quit') {
+      accept(r, hand({ cookies: [{ ...cookie, value: 'other' }] }));
+      expect(call.getCookies()).toBeNull();
+    }
+  });
+  it('maps signed-in playlists to login_required with the playlist reason', async () => {
+    const r = makeRig();
+    const id = await failWith(r, new ProbeError(PLAYLIST_SIGN_IN));
+    expect(resultOf(r, id)).toStrictEqual(doneResult('login_required', PLAYLIST_SIGN_IN));
   });
 });

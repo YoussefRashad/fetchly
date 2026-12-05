@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { dirKey, freeName, itemBaseName, nameConflicts, sanitizeFileName, sanitizeName } from '../src/main/naming';
+import { dirKey, folderName, freeName, itemBaseName, nameConflicts, sanitizeFileName, sanitizeName } from '../src/main/naming';
+import { isSpelledAsIs } from '../src/main/reservedDir';
 
 describe('sanitizeName', () => {
   it('replaces characters Windows forbids', () => {
@@ -49,6 +50,19 @@ describe('sanitizeName', () => {
 
   it('keeps Arabic titles as they are', () => {
     expect(sanitizeName('شرح الدرس الأول')).toBe('شرح الدرس الأول');
+  });
+});
+
+describe('folderName', () => {
+  it.each([
+    ['100% Hits', '100 Hits'], ['$5 deals', '5 deals'], ['a$b%c', 'a b c'],
+    ['~home', '_home'], [' %~me', '_me'], ['a\u0085', 'a'], ['a\u0085b', 'a b'],
+    ['tmp', 'tmp'], ['CON.txt', '_CON.txt'], ['mix... ', 'mix'], ['', 'untitled'], ['%$/?', 'untitled'],
+    ['one/two\\three', 'one two three'], ['a'.repeat(149) + '%more', 'a'.repeat(149)],
+  ])('turns %j into a single folder the engine preserves', (title, expected) => {
+    const name = folderName(title);
+    expect(name).toBe(expected);
+    expect(isSpelledAsIs(name)).toBe(true);
   });
 });
 

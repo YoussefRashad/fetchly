@@ -34,12 +34,28 @@
   saving), against the plan's "focus unchanged". Esc still closes. Fix: guard re-entry with the saving ref instead of
   `disabled` on Save, or return focus to Save after a failure.
 
+- A4 review #8 (R1). The add dialog shows the title or file name, so a previous video with the new page's title
+  is indistinguishable. Show the resolved address the dialog already receives (`src/renderer/src/components/AddDialog.tsx:94`).
+  A4 ruled out renderer changes. This needs its own small plan and English and Arabic strings if a label is added.
+- A4 storage lifetime (Y29). When navigation removes a tab's last stream, the same write clears the stored tab
+  address and keeps the empty record only for its dead-document ids; a successful sweep deletes it. The 35-minute figure assumes qualifying activity and successful cleanup. A quiet or closed browser can retain it longer.
+- A4 review #4 (accepted for A4). If an older signed manifest address (`?v=1`) is requested again after the newer
+  same-path address (`?v=2`) was stored in the current epoch, Y10 refreshes the exact match before Y31 checks for
+  rotation (`extension/src/lib/candidateModel.ts:283`). Both are offered, and the refresh gives `?v=1` a new `firstSeen`, so it
+  is ordered after `?v=2` and can fall outside the three candidates tried: if `?v=2` has expired, the working `?v=1`
+  may never be tried.
+- A4 review #6 (accepted for A4). Y20's 5 s overlap assumes the process tree stops within the A3 kill grace
+  (`src/main/probe.ts:295`). If the tree kill fails, the probe settles when the grace ends and the old process
+  can keep running alongside the next one for longer than 5 s. This behavior predates A4.
+- A4 Y6. The recent-set check runs on the response. An eligible outgoing request can already occupy a bounded
+  Referer-map entry even if the response is later excluded or recognised as a repeat
+  (`extension/src/lib/candidates.ts`, `onSendHeaders` and `onHeadersReceived`). Confirm the performance expectation in M11.
+- **OPEN (pre-existing, separate PR).** Fetchly escapes only `%` in title-derived parts of yt-dlp's `-o` template. yt-dlp expands `$VAR` (also `%VAR%` on Windows), so a title such as `$TEMP` can send output to an absolute path outside the chosen folder.
+  Make those parts literal in both builders and test a `$` expression in the media basename (`src/main/jobs/queue.ts:269`, `src/main/ytdlp/args.ts:125`) and the one-shot plain-file name (`src/main/ytdlp/args.ts:177`).
+
 ## Missing Information
 <!-- Could not be inferred from code. -->
 
-- Extension: `extension/` is on `main` (A2) and listed in AGENTS.md, the gates and the sensitive areas. Still to
-  do: re-run project-setup (update) to add an `extension/AGENTS.md` + `extension/CLAUDE.md` pair (rules for
-  `extension/src/**`) and document the extension's side of the protocol in `docs/api-conventions.md`.
 - `/v1/hello`: the server stores no nonces and checks no timestamp; the nonce is chosen by the client. Confirm this
   is intended (the proof binds the port and the client checks freshness) and record it in ADR-004 if so.
 - `docs/observability.md` was not generated: the app has no logger and one log line. Confirm that is the intended
@@ -48,20 +64,139 @@
 ## Security Concerns
 <!-- Found during setup. Never include secret values. -->
 
+- `.ai/tools/review-diff.mjs` (project-setup tooling, PR #12): a hard-linked file can pass the protected-path check,
+  because the check looks at the path, not the file it points to (flagged by the automated security review on
+  2026-11-29). Fix upstream in project-setup: refuse any file with more than one hard link before reading it. Diffs for
+  review are made with `.ai/tools/git-safe.mjs diff` (commit ranges), which this does not affect.
 - `src/main/binaries.ts`, `get()`: tool downloads have no fetch timeout and no retry, so a stalled connection can
   leave the setup screen waiting indefinitely. (Availability, not integrity: checksums still gate every install.)
 - Not defended by design (stated in `README.md`): same-user programs can read `pairing.json` and the extension's
   storage; any local process can fill the server's 16 connections or hold its port.
+- `src/main/server/handoffRoutes.ts`, `checkedUrl` (A3): a hand-off URL may name any host, loopback and private
+  ranges included, and redirects are not re-checked, so a page can have the app probe an address on the user's
+  machine or network. Each probe needs the user's trusted click, and the page then reads `server answered N` (or a
+  fixed reason) in the toast: a status oracle (the status itself is an accepted residual, amendment 3, AM3-5). Owner
+  decision: refuse loopback, link-local and private targets for hand-offs (every redirect hop and the resolved
+  address, DNS rebinding included), or show only a generic `probe_failed` for them. A4's open A4-Q10 covers the same
+  residual. Found by an automated security review on 2026-11-29.
 - A3b NB2, deferred: `Queue.snapshot()` and the `fetchly:changed` push send whole jobs to the renderer, including the
   stored (query-free) Referer and the browser's User-Agent. The hand-off offer itself carries neither. Fix: project the
   renderer's job fields at both IPC boundaries, keeping the full snapshot for persistence.
 
+- A4-Q10 (plan 4.1). The candidate host rule skips directly excluded addresses before probing. It does no DNS
+  resolution or decoding of unlisted transition prefixes. yt-dlp was observed following redirects and fetching
+  manifest variants on internal hosts. The file probe sees the final URL after the target receives the request.
+  Download tools can make further requests with the hand-off headers. aria2 redirects and Chrome's own network
+  prompt were not measured. The tools run outside the browser. Pairing, a trusted click, one slot, the 3 s
+  per-tab throttle and three considered candidates limit exposure. The page can observe an outcome and timing
+  per click. The renderer receives the chosen URL. Decided on 2026-11-29 by the orchestrator, with the owner's
+  delegated authority: the plan's default residual is accepted for A4, with no code change (see Provisional
+  decisions). Follow-up: (b) re-validate every redirect hop on the file probe's fetch path (manual redirects with a
+  per-hop host check, at most 10 hops); (c) evaluate a filtering loopback proxy for yt-dlp and aria2, which would
+  also close redirects, manifest variants and DNS (a sensitive component with its own plan).
+- A4 classification (plan 4.3). yt-dlp echoes a decoded file stem or unsupported URL into text read by
+  `classifyError`. If every considered candidate looks protected, even an innocent name can produce a false
+  `protected` refusal. A candidate login reason is an ordinary failure. A tool that stops early can change the
+  final refusal to the fixed stopped text. Neither result creates a job. A server can also change what it serves
+  between the probe and the download, including serving HTML for an accepted file.
+
+- **A5 R1 (subdomains).** A redirect target can receive a cookie whose domain and path match both
+  hosts. yt-dlp's cookie jar may also send a host-only cookie to a subdomain. The file probe applies
+  the host-only rule at each hop. Check yt-dlp's behavior in the A5 manual checklist.
+- **A5 R2 (ffmpeg).** If yt-dlp delegates a signed-in stream to ffmpeg, cookies may appear on ffmpeg's
+  command line despite the native downloader preference. Same-user programs can read it, and Windows
+  command-line auditing can retain it. The A5 live-stream check records presence only.
+- **A5 R3 (sign-in status).** The page can read the toast after a right-click. The difference between
+  `opened` and `login_required` can reveal sign-in status at the clicked link's site.
+- **A5 R4 (roaming profile).** A crash can leave a cookie file in `%APPDATA%\fetchly\tmp`.
+  Profile roaming or backups can copy it before the next sweep. An ordinary Quit during a signed-in probe can do the
+  same: quit does not wait for the probe's process to close (A3), so its file waits for the next start's sweep
+  (review A5-15).
+- **A5 R5 (site content).** A site can put a cookie value into what it serves: a page title or thumbnail URL, a
+  `Content-Disposition` file name, or a redirect URL's last path segment. Fetchly shows and stores those like any site
+  data (the job title, the file name in `jobs.json`); it never copies a cookie into them itself (C4). Filtering by
+  matching held cookie values is unsound for short values and is not done (review A5-01, A5-02; orchestrator).
+- **A5 R6 (reserved folder, retarget after Add).** Add (`makeDownloadDir` in `src/main/reservedDir.ts`) makes each
+  missing folder on its own under the final path of the nearest existing folder, refuses a name that lstat does not
+  report as a plain folder, and queues the folder only once it exists, passes the reserved check again and resolves
+  to the folder made (A5 re-review BLOCKING 2 and NON-BLOCKING 3). The queue still keeps the pathname: a junction in
+  it retargeted to `tmp/` after Add sends the download there. Replacing an existing real folder of the final
+  path with a link during Add is also possible for someone who can retarget the user's junctions.
+  The owner accepted these four residuals from the Codex review of `1f9eb00` on 2026-12-05.
+
+  - If a junction on the path to Fetchly's `userData` parent moves to the ordinary parent between planning and mkdir,
+    mkdir can create the cookie folder before the final check refuses it (`src/main/reservedDir.ts:224`).
+  - After EEXIST at a missing component, libuv lstat can report a volume-GUID mount point as a directory.
+    Later folders are then created on the mounted volume (`src/main/reservedDir.ts:230`).
+  - Node treats the shareless UNC path `\\files` as absolute and resolves it to `C:\files`, but the queue stores
+    `\\files` (`src/main/reservedDir.ts:90`, `src/main/ipc.ts:317`).
+  - A U+0000 in a component cancelled by `..` passes the check. Node then refuses the yt-dlp `-P` argument at spawn
+    (`src/main/reservedDir.ts:176`).
+
+  Both BLOCKING findings from the review of `dda24cd` are fixed.
+
+  - Add checks the selected and playlist folders before creation. It reserves the data folder itself and the store
+    filenames, including their atomic-write names. Other entries such as `bin`, `aria2` and Electron's own folders remain unreserved by name.
+  - Cookie writes reject a folder spelling yt-dlp could expand or rewrite before opening the jar.
+
+  The following risks remain in `sweep()` in `src/main/logins/cookieFile.ts`.
+
+  - A file can be swapped between the header read and `rmSync`. The replacement can then be deleted.
+  - A jar-named regular file in `tmp/` would be swept if it starts with Fetchly's marker and is at most 1 MiB,
+    or starts with yt-dlp's saved header and is at most 16 MiB. A user download matching either rule qualifies.
+  - BLOCKING 1 from the review of `29e51b0`, accepted by the owner as a residual. The merged A5 (`main`
+    at `6097ccc`) wrote a Netscape header followed directly by cookie rows, without a Fetchly marker. If a crash
+    left a jar in that format before upgrade, this version never sweeps it. The user can delete it from
+    `%APPDATA%\fetchly\tmp`.
+
+  The same review recorded a NON-BLOCKING coverage gap. There is no Windows fixture for an 8.3 short alias or
+  for a chain of junctions reaching the reserved folder (`tests/ipc.test.ts:2218`).
+
+  The NON-BLOCKING Add finding also remains. If the plain folder `makeDownloadDir` made is renamed away and
+  replaced by another plain folder, the replacement is queued (`src/main/reservedDir.ts:236`).
+
+  The review of `905fb64` recorded four NON-BLOCKING playlist findings.
+
+  - Add builds `join(req.dir, folderName(probe.title))` before checking the path length (`src/main/ipc.ts:282`).
+  - The trailing-dot regex in `sanitizeName` can scan a long title repeatedly before truncation.
+    Add and the queue each run `folderName` (`src/main/ipc.ts:282`, `src/main/jobs/queue.ts:277`).
+  - Add creates the playlist folder immediately. It can take the name of a queued direct-file download
+    before that job writes its file (`src/main/ipc.ts:312`).
+  - Re-adding an older playlist with `%` or `$` in its title can create a second folder, such as `100 Hits`
+    beside `100% Hits`. Stored groups keep their original folder (`src/main/jobs/queue.ts:277`).
+
+  The owner accepted these four residuals from the final Codex review of `3c85b17` on 2026-12-05.
+
+  - **BLOCKING 1.** Add checks `touchesAppData` (`src/main/ipc.ts:292`) before `makeDownloadDir` (`src/main/ipc.ts:320`). If a parent junction moves to Fetchly's data folder between the calls, mkdir can create a `jobs.json.tmp` folder and subsequent `jobs.json` saves fail.
+    This is the same race as the reserved-folder check above. A possible fix is to check the data-folder policy inside `makeDownloadDir`'s plans (`src/main/reservedDir.ts:217-236`).
+  - **NON-BLOCKING.** `touchesAppData` calls `isReservedDir` for every store-named ancestor. Repeated `jobs.json` components cause repeated synchronous lookups on the main thread (`src/main/reservedDir.ts:264`).
+  - **NON-BLOCKING.** At close, `remove` checks only that `tmp/` is a plain directory. If another plain `tmp/` replaces it, `remove` can delete a same-named unmarked file there (`src/main/logins/cookieFile.ts:114`).
+  - **NON-BLOCKING.** `STORE_NAMES` (`src/main/reservedDir.ts:241`) duplicates the writers' names (`src/main/jobs/store.ts:43-44`, `src/main/server/pairing.ts:350`, `src/main/atomicFile.ts:10`).
+    The spec repeats those literals (`tests/reservedDir.test.ts:203`), so a writer rename could leave the reservation stale while the spec still passes.
+- **A5 R7 (reserved folder, no volume id).** A folder whose volume id Windows cannot give (libuv `dev` 0) is refused
+  as a destination (`chooseFolder`), fail-closed (A5 re-review BLOCKING 1). A share like that cannot be a download
+  folder; revisit if a user reports one.
+- **A5 re-review NON-BLOCKING 1.** Done: `plan` checks both raw lengths before the spelling check and `dirKey`.
+- **A5 re-review NON-BLOCKING 2.** A current-drive-rooted destination (`\downloads`) passes `isAbsoluteDir`; the check
+  resolves it on the current drive, but the queue stores `\downloads` as sent, which can name another folder after a
+  restart. Require a fully qualified destination at Add, or pass the resolved path through check, mkdir and queue.
+- **A5 fresh review NON-BLOCKING 1 (case-sensitive folders).** `makeDownloadDir` (`src/main/reservedDir.ts`) accepts the
+  made folder when `dirKey(now.real) === dirKey(at)`, a lower-cased compare. In a per-directory case-sensitive tree, a
+  junction moved during Add between two sibling trees whose names differ only by case, with the leaf existing in
+  both, can pass. Keep the volume and file id of the made or accepted leaf and compare them with the final folder;
+  give the regression fixture both leaves.
+- **A5 fresh review NON-BLOCKING 2 (separate failure specs).** Done in the same commit: `tests/reservedDir.test.ts`
+  injects `stat` failing after `realpath` worked, and `lstat` failing right after `mkdir` and after EEXIST.
+- **A5 R8 (folder spellings refused).** `isSpelledAsIs` refuses (`chooseFolder`) a destination the engines would read
+  differently: surrounding white space, `%`, `$`, a leading `~`, a `\\?\` or `\\.\` prefix, and a part ending in a dot
+  or white space or holding `<>:"|?*` (A5 fresh review BLOCKING 2). Both white-space checks use Python's set:
+  U+0009–U+000D, U+001C–U+001F, U+0020, U+0085, U+00A0, U+1680, U+2000–U+200A, U+2028, U+2029, U+202F,
+  U+205F and U+3000. A real folder like `C:\Games$` or `D:\100%` cannot
+  be a download folder; revisit if a user reports one (escape for yt-dlp instead of refusing).
+
 ## Inconsistencies
 <!-- Pattern / naming / config deviations. -->
 
-- `src/main/ipc.ts`: IPC error texts (`BAD_REQUEST`, `statusText`, `describe`) are English only. The renderer
-  translates job reasons through `S.reasons` but shows other `error` texts as they are (`App.tsx`), so an Arabic
-  user can see English errors. This conflicts with "every user-facing string has EN and AR".
 - `src/shared/protocol.ts`: error tokens `storage_unavailable` and `bad_site` are declared but not produced (planned
   Phase 2 routes). `busy`, `not_ready` and `unknown_request` are produced by the A3 hand-off routes.
 
@@ -79,11 +214,33 @@
   context-menu item's fields and survival (PA3-2) could not be automated, and no headless probe shows what Chrome and
   Edge draw for a toast inside a standalone SVG document (row 38).
 
+- A4 browser checks M1–M14 are in `docs/manual-checklist-phase2.md`. The following limits apply to the
+  fallback when the page probe itself cannot open the video (plan 3.3, `extension/src/lib/candidateModel.ts`).
+  - **R1.** On a single-page site, an old player still making requests after the address change can be offered
+    under the new page title (M3).
+  - **R2.** After a Chrome back/forward-cache restore or prerender activation without a main-frame request,
+    a late request from a departed subframe may be offered after the current top frame's candidates (M5, M6).
+  - **R3.** A departing subframe with no stored candidate can make its first qualifying request after navigation
+    and appear among the new page's subframe candidates.
+  - **R4.** Navigating an iframe can leave a nested iframe's entries until the tab navigates.
+  - **R5.** If a restored iframe retains a document ID already marked dead, its player may need a page reload
+    before its stream is offered. Document ID reuse on restore was not measured (M6).
+  - **R6.** A frame navigation request answered with 204 or an attachment can remove entries and mark live
+    subframes dead even though no navigation completed. A reload may be needed.
+  - **R7.** Rewriting the query starts a new epoch. Frame-0 candidates at least 3 s old and all subframe
+    candidates drop out of selection until requested again. With no stored page key, even the first hash change
+    after a tab's first candidate can do this.
+  - **R8.** If startup cleanup and the first navigation and address events are missed, a reused tab ID can expose
+    previous-session subframe entries under 30 minutes old to a top-frame click (M13).
+  - **R9.** Within a document, oldest-first selection can offer the first feed video or a preroll ad before the
+    clicked video (M12).
+
 ## Cleanup
 <!-- Dead code, stale config, missing tests. -->
 
 - Two `project-setup` copies are visible to Claude Code on the maintainer's machine (a user copy 3.2.0 and a
-  claude.ai-synced 3.1.0). Keep one, so later runs cannot load the older copy.
+  claude.ai-synced 3.1.0). The synced one was set to off in the user settings on 2026-11-24, but a session on
+  2026-11-29 still listed both. Keep one, so later runs cannot load the older copy.
 - A3 non-blocking follow-ups (from the A3a, A3b and A3c reviews):
   - `extension/src/content.ts`, `ensureToast`: the toast's inner elements come from `createElement`, so in a standalone
     SVG document (the manifest matches those) they are not XHTML elements: the close control is not a real button there
@@ -113,12 +270,11 @@
     `toolReason` use under `src/` needs an amendment (`tests/guards/appReasonBrand.test.ts`, rule 1). The marker A4 asks
     A5 and A6 to keep when `safeReason` rewrites a reason is a field or a further constructor parameter of `ProbeError`
     itself, with the branded first parameter kept, not a subclass (rule 3).
-  - A4 (its frozen plan is not changed by amendment 5): Y19 throws `ProbeError(UNREACHABLE)`, Y20's page-step rejection
-    `ProbeError(TIMED_OUT)`, Y23 row 3 `ProbeError(PROTECTED)`, and rows 2, 5 and 5a `NOT_INSTALLED`, `TIMED_OUT` and
-    `STOPPED_EARLY` by name; a literal there no longer compiles. `toolFailure(e)` compares `e.reason` with the exported
-    constants. Y23 row 4 (the page reason: `private`, `removed` or `unavailable in region`) rethrows the page step's
-    error or narrows the reason with `isAppReason`, never `toolReason`. A4's specs build a `ProbeError` from a constant,
-    `appText` (`tests/helpers.ts`) or `toolReason`.
+  - A5/A6: when `safeReason` rewrites a cookie-pass error, preserve the three-way `toolFailure` classification
+    in a typed field on `ProbeError` and read it in `toolFailure`. Keep passes 2 and 3 inside the page step.
+    The whole button resolver, including tool-gate waits, shares one 100 s deadline. A6 must leave time for
+    candidates or accept a page timeout with none tried. A slow page already leaves less time for fallback.
+    An 18 s poll call can miss a late result at the 120 s poll stop even after the dialog opened.
   - Branded reason types and `tests/guards/appReasonBrand.test.ts` (amendment 5, AM5-6), accepted limits: neither `tsc`
     nor the guard catches an `any` value as a `ProbeError` or `killOnce` argument; an assertion that reaches the brand
     without naming it (`as typeof UNREADABLE`, a type alias of `AppReason`, `as never`); a write to `reason` through
@@ -152,4 +308,80 @@
   PR #13 (`claude/extension-pair-docs`) is documentation only and does not touch the list. Default until the owner
   answers: the Lanes rows win and keep speed, time left and date added as row fields (C4 plan,
   `docs/plans/2026-11-24-lanes-c4-rows.md`). Decided by the orchestrator on 2026-11-29, not confirmed by the owner.
+- **A5 base (PROVISIONAL).** A5 started on A4's final head before PR #15 merged (orchestrator, 2026-11-29); main is
+  merged in after it lands. The frozen A5 plan's "neither the tests lane nor the implementation starts before A4
+  merges" is replaced by this; its A4-symbols table was re-checked against that head and matched.
+- **A5-Q1 through A5-Q9 and A3-Q18 (PROVISIONAL).** The defaults in section 12 of
+  `docs/plans/2026-11-29-phase2-a5-one-shot-cookies.md`, decided by the orchestrator, not confirmed by the owner.
+- **A5 review rule.** `src/main/server/**`, `src/shared/protocol.ts` and `extension/src/**` need the owner's
+  line-by-line review (`AGENTS.md`); for A5 the owner's standing decision replaces it with the Codex review-sensitive
+  pass (2026-11-29).
+- **A5 plan critique, non-blocking items not applied.** (1) A6 needs its own time budget or deadline for pass 3 inside
+  the hand-off slot; A5 leaves the menu slot at up to 110 s of probe time (DR2): two per-probe limits, not a resolver
+  deadline (A4 Y22 gives the menu none), so a wait for the tool gate before a probe is not counted. (2) The wording of the extension's menu item is
+  unchanged; review it when A6 adds "Use my login for this site". (3) Residuals R1 (Python's cookie jar sends a
+  host-only cookie to subdomains) and R2 (yt-dlp puts cookies on ffmpeg's command line for stream downloads) were not
+  probed; add manual checklist rows when A5's manual checklist is written. (4) The review-rule deviation above.
+- **A5 review (2026-11-29, decided by the orchestrator).** C29's "every regular file" is narrowed: the sweep deletes
+  only marked, jar-named regular files within the size limit (A5 R6). Add refuses `tmp/` itself as a download
+  folder (`chooseFolder`, A5-09). A `tmp/` that is itself a link or junction is neither written nor swept, and a file
+  whose folder became a link after the write is left to a later sweep (A5-08, A5-18). The reserved-folder check compares the folder each path names on
+  disk (the nearest existing ancestor resolved, links and junctions followed), so a junction to `tmp/` or to its parent
+  is refused too; this last fix (closure review pass 2) was tested but not re-reviewed by Codex.
+- **A5-21 fixed.** Add checks and makes the effective playlist folder before queue insertion. A playlist
+  titled `tmp` under Fetchly's userData returns `chooseFolder` and leaves a missing `tmp/` uncreated.
+- A pass-2 HTTP file-probe timeout
+  keeps the file probe's own `UNREACHABLE` (DR1, C17); the plan's section 8 row "Pass 2 times out: TIMED_OUT" holds
+  for the yt-dlp run only (A5-04). After C7's resend with `cookies: null`, the ordinary cookie-free outcome stands:
+  a gated file that redirects to HTML gives `probe_failed`, not `login_required` (A5-05). `toWireCookies` and
+  `isWireCookie` fail closed on hostile objects (A5-06, A5-07, A5-16).
+- **A4-Q1 through A4-Q23 (PROVISIONAL).** The owner's proxy took all 23 proposed defaults in the frozen
+  A4 plan. A4-Q10 (accepting the internal-host requests residual of section 4.1) was decided on 2026-11-29 by
+  the orchestrator with the owner's delegated authority, not pending the owner. Neither stage held the planned owner-review
+  stop. The A4 diff was not reviewed line by line by the owner. Codex review is the review of record.
+- **Amendment 5 §4 and A4.** This is implementation drift in notation, with no change to the frozen plan.
+  `ProbeError` takes only `AppReason | ToolReason`. Y19 uses `ProbeError(UNREACHABLE)`, Y20's page deadline
+  uses `ProbeError(TIMED_OUT)`, Y23 row 3 uses `ProbeError(PROTECTED)` and row 4 rethrows the page error.
+  Rows 2, 5 and 5a use `NOT_INSTALLED`, `TIMED_OUT` and `STOPPED_EARLY`. `toolFailure` compares the exported
+  constants. Specs construct errors from a constant, `appText` or `toolReason`.
+- **T10/Y16.** The implementation and spec use `reduceReferer(tabUrl)` for a missed Referer. A path quote
+  becomes `%22` and a query is discarded. A quote left in the host gives null. A quote anywhere in the tab
+  URL is therefore insufficient by itself to predict null.
+- **T5/Y25.** The renderer offer contains exactly `{ handoffId, url, probe }`. Only main's `peek` supplies
+  the resolved URL, probe and Referer plus the hand-off's User-Agent to Add.
+- **A4 implementation choices (PROVISIONAL).** Quit aborts the running button step and rejects immediately
+  with `STOPPED_EARLY`. The slot ignores that rejection. The file probe calls `acceptFinalUrl` before checking
+  status or HTML. Only requests passing Y1's send-time checks and Y5's path check enter the Referer map.
+  Both frame navigation types ignore prerender requests. Path suffix comparisons are case-sensitive and
+  MIME comparisons use lower case. Each committed record change updates `writtenAt` except a sweep.
+  Y13 lists transaction error as a completion event. The store listens for complete or abort, with the deadline
+  as its backstop (`extension/src/lib/candidateStore.ts:188`).
+  A write whose deadline expires with abort refused reports `invalidate: true` because the commit is uncertain.
+- **A4 review loop 1 (2026-11-29, decided by the orchestrator; drift from the frozen plan's wording).** A recent-set
+  hit is not used for a tab while a store write for that tab is pending, so changes keep listener order (Y10, Y13).
+  A `media` result reached through a candidate carries no thumbnail: the dialog would otherwise load a page-chosen
+  image URL, possibly on an internal host, outside the tools' accepted residual. A Y10 (b) refresh also takes the
+  incoming `kind` (Y10 lists the refreshed fields without it), and Y32 applies to a refresh. Y15 (c)'s slack moves only
+  entries seen at or before the address event. A record left with no entries keeps `pageKey: null` (Y15 (c) would
+  otherwise store a key with no stream; section 6 says the address goes with the last entry). A stored `pageKey` must
+  equal its own reduction, and a record under a key that is not a tab id is a wrong shape (Y13 step 5). The
+  candidate store reopens the database after a forced close. `sender.documentId` is read on the button path only
+  (DR12). A valid recent-set hit is checked before the response headers are read (Y6). In `probe.ts` a
+  `Content-Range` total or `Content-Length` that is not a safe integer gives `size: null`; this also reaches the
+  pasted-link file probe (the plan kept it unchanged): an infinite size was refused at Add, and a finite size above
+  `Number.MAX_SAFE_INTEGER` is now shown as unknown, because distinct header values can round to the same number.
+- **A4 review loop 2 (2026-11-29, decided by the orchestrator).** A recent-set hit is not used while any store write is
+  pending, for any tab (an add can evict another tab's record, Y11). When the candidate store loses or replaces its
+  database connection, the recent set's entries stop counting at once and the collector clears them (stream addresses
+  held in worker memory) before its next eligible lookup, unless another clear or a worker stop comes first. Requests
+  excluded by a Y1 check, a Y5 path suffix or a Y9 length or character check are rejected before a recent-set key is
+  built or a response header is read (Y6); a Y5 MIME exclusion needs the `Content-Type` header, so it builds one lookup
+  key and reads the headers first, and still makes no store update. Review pass 4 (a fresh Codex closure review of
+  `5f04940`): 0 BLOCKING. Declined: review pass 2 finding C (an empty record that still carries a page address, written by the code
+  before the loop-1 fix): no released build ever wrote such a record, since A4 was unreleased before that fix.
+  Review pass 3 closed with the Y5 segment path moved before the key (orchestrator fix, spec added to `review-2 D`).
+  Open, non-blocking: `tests/extension/candidates.test.ts` has no case for the in-flight generation guard in
+  `extension/src/lib/candidates.ts` (a write that completes after the connection was replaced must not add a recent-set
+  hit); add the ordering from review pass 3, finding 3 (hold an add, force a version change, deliver a response, release
+  the old add, empty the store, repeat, click).
 - A3-Q1 to Q29 are in section 11 of `docs/plans/2026-11-24-phase2-a3-handoff.md` (frozen).

@@ -9,9 +9,20 @@
  * - pageTitle: control characters removed, every lone surrogate replaced by U+FFFD, then cut to TITLE_MAX units with
  *   no half pair at the end; empty gives null.
  * - userAgent: the browser's when `isUserAgent` accepts it, else null.
- * - candidates [] and cookies null (A4 and A5 relax these on both sides).
+ * - candidates: for the button, the selection the worker read for the clicking frame (A4b, section 3.4), in that order;
+ *   for the menu always []. cookies null (A5 relaxes it on both sides).
  */
-import { TITLE_MAX, URL_MAX, isUserAgent, reduceReferer, type Handoff } from '../../../src/shared/protocol';
+import {
+  COOKIES_MAX,
+  TITLE_MAX,
+  URL_MAX,
+  isUserAgent,
+  isWireCookie,
+  reduceReferer,
+  type Candidate,
+  type Handoff,
+  type WireCookie,
+} from '../../../src/shared/protocol';
 import { CONTROL } from '../../../src/shared/text';
 
 export type MenuInfo = { linkUrl?: string | undefined; srcUrl?: string | undefined; frameUrl?: string | undefined; pageUrl?: string | undefined };
@@ -70,7 +81,7 @@ function isSendableUrl(v: unknown): v is string {
   return url.protocol === 'http:' || url.protocol === 'https:';
 }
 
-export function buildHandoff(input: HandoffSource, userAgent: unknown): BuildResult {
+export function buildHandoff(input: HandoffSource, userAgent: unknown, candidates: readonly Candidate[] = []): BuildResult {
   const url = input.source === 'button' ? input.tabUrl : (input.info.linkUrl ?? input.info.srcUrl);
   if (!isSendableUrl(url)) return { ok: false, reason: 'badLink' };
   const referer = input.source === 'button' ? null : reduceReferer(input.info.frameUrl ?? input.info.pageUrl);
@@ -82,8 +93,58 @@ export function buildHandoff(input: HandoffSource, userAgent: unknown): BuildRes
       pageTitle: cleanTitle(input.tabTitle),
       referer,
       userAgent: isUserAgent(userAgent) ? userAgent : null,
-      candidates: [],
+      candidates: input.source === 'button' ? [...candidates] : [],
       cookies: null,
     },
   };
+}
+
+/** One element of the browser cookie reader's answer as a wire cookie, or null when it cannot be one (C6). May throw. */
+function toWireCookie(raw: unknown): WireCookie | null {
+  if (typeof raw !== 'object' || raw === null) return null;
+  const c = raw as Record<string, unknown>;
+  // Frozen: a partitioned cookie is never sent.
+  if (c['partitionKey'] !== undefined) return null;
+  const domain = c['domain'];
+  const expirationDate = c['expirationDate'];
+  const mapped = {
+    name: c['name'],
+    value: c['value'],
+    domain: typeof domain === 'string' ? domain.toLowerCase() : domain,
+    hostOnly: c['hostOnly'],
+    path: c['path'],
+    secure: c['secure'],
+    httpOnly: c['httpOnly'],
+    expires: c['session'] === true ? null : typeof expirationDate === 'number' ? Math.floor(expirationDate) : undefined,
+  };
+  return isWireCookie(mapped) ? mapped : null;
+}
+
+/**
+ * A5 C6: the browser's cookies for a menu hand-off as wire cookies, in order. A non-array gives null. An element that
+ * is not an object, is partitioned, or does not pass isWireCookie once mapped is dropped (also one whose fields cannot
+ * be read). More than COOKIES_MAX left gives null, never a cut list. Never throws.
+ */
+export function toWireCookies(raw: unknown): WireCookie[] | null {
+  const list: WireCookie[] = [];
+  try {
+    if (!Array.isArray(raw)) return null;
+    const length: unknown = (raw as unknown[]).length;
+    // A proxy can answer any length; only a real array length is walked (review A5-16).
+    if (typeof length !== 'number' || !Number.isSafeInteger(length) || length < 0 || length > 2 ** 32 - 1) return null;
+    for (let i = 0; i < length; i += 1) {
+      let cookie: WireCookie | null;
+      try {
+        cookie = toWireCookie((raw as unknown[])[i]);
+      } catch {
+        cookie = null;
+      }
+      if (cookie !== null) list.push(cookie);
+      if (list.length > COOKIES_MAX) return null; // more than the cap: never a cut list, and no need to read further
+    }
+  } catch {
+    // A collection that cannot be read (a revoked proxy, a throwing length) sends nothing.
+    return null;
+  }
+  return list.length > COOKIES_MAX ? null : list;
 }

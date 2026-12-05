@@ -31,7 +31,7 @@ Fetchly has three error surfaces. Each has one shape; do not invent a fourth.
 - A handler that throws gets no answer: the socket is destroyed with zero bytes. Node's own parser errors give a
   bare 400, 408, 413 or 431 with no body.
 
-### Hand-off routes (A3)
+### Hand-off routes (A3 to A5)
 
 `src/main/server/handoffRoutes.ts`; both are token routes, registered after the A1 routes. A route's own body check
 runs after the server's checks and before the slot (`src/main/handoff.ts`) is asked. No error body names a field or
@@ -43,9 +43,19 @@ echoes a value.
 | Answer | When |
 |---|---|
 | `200 { requestId }` | Accepted; the link is being read. `requestId` is 22 base64url characters |
-| `400 bad_request` | A key missing or extra; `source` not `button` or `menu`; `url` empty, over 8192 UTF-16 units, not http(s), with userinfo or a control character; `referer` non-null for `button`, or not reducible (a query or fragment is dropped, not refused); `userAgent` not 1 to 512 printable ASCII characters; `pageTitle` empty, over 512 units or with a control character; `candidates` not `[]`; `cookies` not `null` (A4 and A5 relax the last two). `null` is accepted for `pageTitle`, `referer` and `userAgent` |
+| `400 bad_request` | A key missing or extra; `source` not `button` or `menu`; `url` empty, over 8192 UTF-16 units, not http(s), with userinfo or a control character; `referer` non-null for `button`, or not reducible (a query or fragment is dropped, not refused); `userAgent` not 1 to 512 printable ASCII characters; `pageTitle` empty, over 512 units or with a control character; invalid `candidates` or `cookies` (below). `null` is accepted for `pageTitle`, `referer` and `userAgent` |
 | `429 busy` | The slot is taken; the app window is shown |
 | `503 not_ready` | No queue yet |
+
+A menu requires an empty candidate array. A button accepts 0 to 20 objects, each with exactly `url`
+(same checks as the hand-off URL), `kind` (`file`, `hls` or `dash`), `referer` (null or reducible, at most
+2048 UTF-16 units before and after reduction), `contentType` (null or 1 to 255 printable ASCII characters)
+and `size` (null or a nonnegative safe integer). Any violation makes `checkedCandidates` fail. The hand-off
+route returns `BAD_REQUEST` and `server.ts` writes `400 { error: 'bad_request' }` via `sendJson`.
+
+A button requires `cookies: null`. A menu accepts null or at most 300 array elements, all passing
+`isWireCookie`. An invalid list makes `checkedCookies` return `undefined`, and the route returns the
+same `BAD_REQUEST` through `sendJson`. A valid list is filtered for the clicked URL before acceptance.
 
 `POST /v1/handoff/result` (limit 64 KiB). Body: exactly `{ requestId }` (else `400 bad_request`).
 
@@ -58,8 +68,32 @@ echoes a value.
 Outcomes the app produces (`OUTCOMES`, `src/shared/protocol.ts`): `opened` (the dialog was shown, not that a job was
 added), `app_busy` (the window declined: the app's own add dialog, or the install screen, was showing), `app_unresponsive` (no acknowledgement
 within 10 s, the window went away before showing the dialog, or the app quit), `protected`, `login_required`
-(`message` is `sign in needed`) and `probe_failed`. `no_video` and `login_expired` are in the list but not produced yet
-(A4, A6). `message` is `''` except for `login_required` and `probe_failed`.
+(messages below), `no_video` and `probe_failed`. Only `login_expired` is still reserved (A6).
+`opened`, `app_busy`, `app_unresponsive` and `protected` carry an empty message.
+
+For `LOGIN_REQUIRED`, `onFailed` in `handoff.ts` uses the message `sign in needed`. When the signed-in
+probe returns a playlist, `runPasses` throws `ProbeError(PLAYLIST_SIGN_IN)`. For that reason `onFailed`
+uses the exact `PLAYLIST_SIGN_IN` text below. Both go through `end` and `setDone` to the result route,
+where `server.ts` writes `200 { state: 'done', outcome: 'login_required', message }` via `sendJson`.
+The extension shows the same localised `loginRequired` toast for both.
+
+For a button, the page result wins immediately on success, protection, login required, a tool failure or an
+unexpected exception. After an ordinary page probe failure, `fallback.ts` tries up to three ranked candidates.
+The first usable candidate wins. The remaining outcomes follow this order.
+
+| Condition | Outcome and exact message |
+|---|---|
+| A candidate reports the missing tool before its deadline (Y23 row 2, stop immediately) | `probe_failed` · `yt-dlp is not installed` |
+| Every considered candidate reports protection, with at least one considered | `protected` · empty string |
+| Page reason is `private`, `removed` or `unavailable in region` | `probe_failed` · the same page reason |
+| A considered candidate exceeded its deadline or had too little budget to start (row 5) | `probe_failed` · `timed out reading the link` (also the page's 100 s deadline) |
+| A candidate reported an early stop before its deadline (row 5a) | `probe_failed` · `yt-dlp stopped before it could read the link. Try again.` |
+| Otherwise, including an ordinary page failure with an empty selection | `no_video` · `no downloadable video found on this page` |
+
+`onFailed` in `handoff.ts` maps `NoVideo` to `NO_VIDEO_MESSAGE`, maps protection directly and sends the
+three fixed tool reasons through `safeMessage`. `setDone` stores the outcome and message. The result route
+reads that entry and `server.ts` writes it as JSON with status 200. For `no_video`, the content script
+uses the localised `noVideo` toast. Only `probe_failed` shows the returned message below its title.
 
 The `probe_failed` `message` takes this path (X19): `safeMessage` (`src/main/handoff.ts`) gives the probe's reason
 (`ProbeError.reason`) only when `isAppReason` (`src/main/appReason.ts`, re-exported by `src/main/probe.ts`) says it is
@@ -75,15 +109,16 @@ its own key (`PRIVATE` is a key, `private` its value), and is exported from ther
 | Text | Source |
 |---|---|
 | The reasons of the `RULES` rows: `protected`, `login required`, `unavailable in region`, `private`, `removed`, `disk full`, `cannot write to folder`, `unsupported site` | `PROTECTED`, `LOGIN_REQUIRED`, `REGION_BLOCKED`, `PRIVATE`, `REMOVED`, `DISK_FULL`, `CANNOT_WRITE`, `UNSUPPORTED_SITE` (`appReason.ts`), one per row of `RULES` (`src/main/ytdlp/parse.ts`); `RULE_REASONS` is built from `RULES`. `parse.ts` re-exports the first two |
+| `download failed (details hidden because a sign-in was used)` | `SIGN_IN_HIDDEN` in `appReason.ts`. For a cookie run, `safeReason` (probe) and `safeClassify` (engine) use it when no classifier rule supplies an allowed app text. A menu probe reaches `probe_failed` through `safeMessage`. The engine emits a retryable failure with this reason. |
+| `playlists behind a sign-in need Use my login for this site` | `PLAYLIST_SIGN_IN` in `appReason.ts`. A pass-2 playlist produces the `login_required` result described above. |
 | `download failed` | `GENERIC_FAILURE` (`appReason.ts`, re-exported by `parse.ts`): `classifyError` when no `ERROR:` line has a message |
 | `yt-dlp stopped before it could read the link. Try again.`, `could not read the video information`, `timed out reading the link`, `yt-dlp is not installed` | `STOPPED_EARLY`, `UNREADABLE`, `TIMED_OUT`, `NOT_INSTALLED` (`appReason.ts`, re-exported by `src/main/probe.ts`) |
-| `could not reach the server`, `this link is a web page, not a file` | `UNREACHABLE`, `WEB_PAGE` (`appReason.ts`, re-exported by `probe.ts`): the plain-file request |
+| `could not reach the server`, `this link is a web page, not a file` | `UNREACHABLE`, `WEB_PAGE` (`appReason.ts`, re-exported by `probe.ts`): the plain-file request. `menu` can return `WEB_PAGE` through `safeMessage`. For `button`, HTML on the page step goes through fallback and an ordinary miss ends as `no_video` |
 | `server answered N`, N from 100 to 999 | `serverAnswered(status)` (`appReason.ts`, re-exported by `probe.ts`); `isAppReason` accepts exactly `/^server answered [1-9][0-9]{2}$/`. N is the one value chosen outside Fetchly (the status the site sent) |
 
 A tool line that is exactly one of these texts passes, since what reaches the page is then Fetchly's own text.
 `unsupported site` is on the list although `probeUrl` never throws it (a link yt-dlp calls unsupported is tried as a
-plain file). A thrown value that is not a `ProbeError` also gives `UNREADABLE`. `protected` and `login required` never
-pass through `safeMessage`: they become their own outcomes. The checks that came first (a string, at most 300 UTF-16
+plain file). An unexpected page-step exception gives `UNREADABLE`. An unexpected candidate exception is an ordinary miss. Page protection and login have their own outcomes. A candidate login reason is an ordinary miss, and candidate protection requires the entire considered set to report it. The checks that came first (a string, at most 300 UTF-16
 units, no control or bidi character, no `://`, none of `/ \ ? # & = %`) stay in front of the list as defence in depth.
 
 The app's own add dialog is not filtered: `linkProblem` (`describe`, `src/main/ipc.ts`) still carries the raw
@@ -106,7 +141,7 @@ extends `ProbeError`; the accepted set is built only from `TEXTS`. So an honest 
 silently falling to `UNREADABLE`. Neither `tsc` nor the guard catches the accepted limits listed in `TODO.md`
 (amendment 5, AM5-6). Neither is a security boundary; `isAppReason` in `safeMessage` is.
 
-The extension turns these answers into toasts (`extension/src/lib/handoff.ts`, by status and token together, never by
+The extension turns these answers into toasts (`extension/src/lib/handoff.ts` and `contentModel.ts`, by status and token together, never by
 the status alone):
 
 | Answer | Toast key |
@@ -119,6 +154,11 @@ the status alone):
 | `wrong_shape`, and anything not listed (`400`, `403 bad_host`, `404 not_found`, `405`, `413`, `415`, status 0) | `mismatch` |
 | `done` outcomes `opened`, `app_busy`, `app_unresponsive`, `no_video`, `protected`, `login_required`, `login_expired`, `probe_failed` | `opened`, `appBusy`, `appUnresponsive`, `noVideo`, `protectedLink`, `loginRequired`, `loginExpired`, `probeFailed` |
 
+For a button with candidates, a local `too_large_local` means the client sent nothing. The worker calls once
+with an empty candidate list. For a menu with a cookie array, the worker calls once with `cookies: null`.
+`runPasses` then uses the cookie-free probe result. For example, a file probe ending in `WEB_PAGE` reaches
+`probe_failed` through `onFailed` and `safeMessage`, even for a gated link. An HTTP 413 from the app is final.
+
 A `probe_failed` toast shows `message` under its title only when it is 1 to 300 units with no control or bidi
 character; an outcome outside `OUTCOMES` is `mismatch`.
 
@@ -127,11 +167,30 @@ that is not a wire reply. See `critical-modules.md`, section 1.
 
 ## 2. IPC (renderer-facing)
 
-- Every handler returns `Result<T>` = `{ ok: true, value }` or `{ ok: false, error: string }`
-  (`src/shared/types.ts`). `guarded()` in `src/main/ipc.ts` turns anything thrown into `{ ok: false }`.
-- `error` texts are English constants in `ipc.ts` (`BAD_REQUEST`, `statusText`, `describe`). The renderer shows
-  them as they are, except job reasons, which `reasonText` translates through `S.reasons` (keyed by the English
-  text). A new user-visible error that is not a job reason is therefore not translated: see `TODO.md`.
+- A handler that reports a failure as an error returns `Result<T>` = `{ ok: true, value, warning? }` or `{ ok:
+  false } & ErrorInfo` (`src/shared/types.ts`). The others answer raw values (`ipc.ts`): `status`, `snapshot`,
+  `getSettings`, `pairings`, `binaries`, `pickFolder` and `startupNotice` (`null` for a cancelled pick or no
+  notice), and the four hand-off calls (`handoffTake` a `HandoffOffer` or `null`; `handoffShown`, `handoffDeclined`
+  and `handoffClose` a boolean; a stale hand-off id is a raw `false`). `ErrorInfo` is `{ error, code?, detail? }`:
+  `error` is the English text, `code` an `ErrorCode`, `detail` the raw OS or tool message a detail code puts into
+  its text. `guarded()` in `src/main/ipc.ts` turns anything thrown into `{ ok: false }` (`describe`: `invalidLink`,
+  `linkProblem` with the probe reason, else `unexpected` with the message as detail). Text without a code is still
+  possible: install and yt-dlp update errors (`installBinaries`, `updateYtDlp`) stay English by design, an engine
+  error status may carry none, and an unknown pairing-store refusal would be passed on as it is (`pairingRefusal`;
+  `open()` has only the two refusals it maps today).
+- Codes live in `src/shared/errors.ts`: `ERROR_CODES` gives each code a kind (`fixed`, `detail`, `port`,
+  `reason`) and `ERROR_TEXT` the English text of every code that is not a `reason` (a `reason` code's `error` is
+  the reason token), from which main builds those failures. Engine and server error statuses carry the same
+  `code` (with `detail` or `port`).
+- The window turns them into text in one place, `src/renderer/src/errors.ts` (`errorText`, `statusMessage`,
+  `noticeText`), through `S.errors` in English and Arabic; `reason` codes go through `S.reasons`. A code the
+  window does not know, or one missing its detail or port, shows the text as it came (English, inside one isolate
+  in Arabic).
+  `tests/renderer/consumers.test.ts` checks that neither a `.tsx` file under `src/renderer/src` nor `banners.ts`
+  reads `.error` or `.message`; another `.ts` helper is not scanned.
+- A new user-visible error: add a code and its kind to `ERROR_CODES`, its English text to `ERROR_TEXT` (no
+  `ERROR_TEXT` entry for a `reason` code), and its Arabic text to `S.errors` in `strings.ar.ts`. The bare save error of the download list keeps its
+  `SAVE_FAILED_PREFIX` and is split by `saveErrorText`.
 
 ## 3. In the window
 

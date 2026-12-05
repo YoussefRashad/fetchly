@@ -1,3 +1,5 @@
+import { randomBytes } from 'node:crypto';
+import { closeSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, rmSync, statSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
 import { app, BrowserWindow, dialog, ipcMain, powerMonitor, shell, type MessageBoxOptions, type Tray } from 'electron';
 import { resolveLang, type Lang } from '../shared/i18n';
@@ -7,12 +9,15 @@ import { Binaries } from './binaries';
 import { EngineHost } from './engineHost';
 import { FileEngine, startAria2 } from './engines/file';
 import { MediaEngine } from './engines/media';
-import { composeExtras, noSignIn } from './extras';
+import { createResolver } from './fallback';
 import { markFromInternet } from './fileSafety';
 import { createHandoff, type Handoffs } from './handoff';
 import { createHandlers, type Handlers } from './ipc';
 import type { Queue } from './jobs/queue';
 import { Store } from './jobs/store';
+import { createCookieFiles } from './logins/cookieFile';
+import { createOneShot } from './logins/oneShot';
+import { a5Extras, killThenSweep, resolverProbe } from './logins/wiring';
 import { probeUrl, validateUrl } from './probe';
 import { createQueueLifecycle } from './queueLifecycle';
 import { a3Routes } from './server/handoffRoutes';
@@ -124,6 +129,28 @@ async function main(): Promise<void> {
   // (probe, version check, yt-dlp update) wait for it instead of being ended by it.
   const tools = new ToolGate();
 
+  // A5: the cookie file of each yt-dlp process given a one-shot sign-in lives in tmp/ until that process closes (C18).
+  // A folder that cannot be made is not an error here: every later write then fails closed (C29).
+  const tmpDir = join(userData, 'tmp');
+  try {
+    mkdirSync(tmpDir, { recursive: true });
+  } catch {
+    // Cookie runs fail closed: a probe stops early, a download fails and may be retried.
+  }
+  const cookieFiles = createCookieFiles(tmpDir, {
+    randomBytes,
+    openSync,
+    writeSync,
+    closeSync,
+    rmSync,
+    readdirSync,
+    lstatSync,
+    statSync,
+    readSync,
+  });
+  /** A5: the one-shot cookies held for jobs, in main memory only (C21). */
+  const oneShot = createOneShot();
+
   /** The last value from queue.onSaveState: the text of the last failed write of jobs.json, or null. */
   let saveError: string | null = null;
 
@@ -137,7 +164,7 @@ async function main(): Promise<void> {
     initial: loaded.snapshot,
     settings: () => settings,
     engines: (daemon) => ({
-      media: new MediaEngine({ command: binaries.path('yt-dlp'), prefixArgs: [] }, binaries.path('ffmpeg')),
+      media: new MediaEngine({ command: binaries.path('yt-dlp'), prefixArgs: [] }, binaries.path('ffmpeg'), { cookieFiles }),
       file: new FileEngine(daemon.rpc, { daemonAlive: () => daemon.alive() }),
     }),
     send,
@@ -150,14 +177,17 @@ async function main(): Promise<void> {
       pushStatus();
     },
     markDownloaded: (path, url) => void markFromInternet(path, url),
-    // A3's sign-in step: a job stored with a one-run sign-in cannot start (A5 replaces the step).
-    extrasFor: composeExtras(noSignIn),
+    // A5's sign-in step: a job added with a one-shot sign-in starts with the cookies held for it, or fails when none are.
+    extrasFor: a5Extras(oneShot),
+    // Only the current queue's lists drop the held cookies of removed and done jobs (C21).
+    retainOneShot: (jobs) => oneShot.retain(jobs),
   });
 
   const engines = new EngineHost<Queue>({
     toolsInstalled: async () => (await binaries.status()).every((b) => b.installed),
-    // A previous run that was killed may have left its tools writing to the partial files.
-    killStrays: () => tools.exclusive(() => killStrays(binDir)),
+    // A previous run that was killed may have left its tools writing to the partial files. Once they are gone, the
+    // cookie files they may have left in tmp/ are swept too (C29); no cookie probe runs during it (tools.shared).
+    killStrays: () => tools.exclusive(killThenSweep(() => killStrays(binDir), cookieFiles.sweep)),
     startAria2: () => startAria2(binaries.path('aria2c'), join(userData, 'aria2')),
     createQueue: lifecycle.createQueue,
     wireQueue: lifecycle.wireQueue,
@@ -167,11 +197,23 @@ async function main(): Promise<void> {
   });
   host = engines;
 
-  // The browser hand-off slot (A3). Its probe runs under tools.shared, like the pasted-link probe, so the stray
-  // cleanup (exclusive) cannot end it; it needs only yt-dlp, so a queue rebuilt meanwhile does not touch it.
+  // The browser hand-off slot (A3) and its resolver (A4: the page, then a button hand-off's candidates, within 100 s).
+  // Each probe runs under tools.shared, like the pasted-link probe, so the stray cleanup (exclusive) cannot end it; it
+  // needs only yt-dlp, so a queue rebuilt meanwhile does not touch it. Waiting behind the cleanup counts against the
+  // resolver's budget, whose timers are its own.
   const slot = createHandoff({
-    probe: (url, headers, signal) =>
-      tools.shared(() => probeUrl(url, { command: binaries.path('yt-dlp'), prefixArgs: [] }, fetch, 30000, { headers, signal })),
+    resolve: createResolver({
+      // A page's pass 2 (A5) also gets the one-shot cookies and tmp/'s cookie files.
+      probe: resolverProbe({
+        probeUrl: (...a) => tools.shared(() => probeUrl(...a)),
+        exe: () => ({ command: binaries.path('yt-dlp'), prefixArgs: [] }),
+        fetch,
+        cookieFiles,
+      }),
+      now: serverDeps.now,
+      setTimer: serverDeps.setTimer,
+      clearTimer: serverDeps.clearTimer,
+    }),
     hasQueue: () => engines.queue() !== null,
     showWindow,
     notify: () => send('fetchly:handoff'),
@@ -182,10 +224,12 @@ async function main(): Promise<void> {
   });
   handoff = slot;
 
-  // The browser server: the A1 routes, then the A3 routes, then the one awaited start (A5 sweeps tmp/ before this line).
+  // The browser server: the A1 routes, then the A3 routes, then the one awaited start.
   // Its status is decided (listening, portBusy or error) before any handler or window exists.
   for (const route of a1Routes({ pairing, appVersion: app.getVersion(), engine: () => engines.status().state })) register(route);
   for (const route of a3Routes({ handoff: slot })) register(route);
+  // A5 (C29): cookie files a crashed run left in tmp/ are deleted before any hand-off can arrive.
+  cookieFiles.sweep();
   const server = await startServer(settings.serverPort, {
     ...serverDeps,
     // A server that fails after it started (or does not start) changes the status: the window is told,
@@ -272,6 +316,9 @@ async function main(): Promise<void> {
       },
     },
     handoff: slot,
+    oneShot,
+    reservedDir: tmpDir,
+    appDataDir: userData,
     confirmPortChange: async (count) => {
       const t = shellStrings(lang());
       const options: MessageBoxOptions = {

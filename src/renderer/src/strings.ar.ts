@@ -101,6 +101,9 @@ export const AR: Strings = {
     'the sign-in sent with this link was not kept; send it again from the browser':
       'لم يُحتفظ بتسجيل الدخول المرسل مع هذا الرابط؛ أرسله مرة أخرى من المتصفح',
     'could not start the download': 'تعذّر بدء التنزيل',
+    'download failed (details hidden because a sign-in was used)': 'فشل التنزيل (التفاصيل مخفية لأنه تم استخدام تسجيل دخول)',
+    'playlists behind a sign-in need Use my login for this site':
+      'قوائم التشغيل التي تتطلب تسجيل الدخول تحتاج إلى «استخدام تسجيل الدخول لهذا الموقع»',
     'This link from the browser is no longer open. Send it again from the browser.':
       'هذا الرابط المرسل من المتصفح لم يعد مفتوحًا. أرسله مرة أخرى من المتصفح.',
     'could not reach the server': 'تعذّر الوصول إلى الخادم',

@@ -28,7 +28,44 @@ planned routes: the frozen `docs/superpowers/plans/2026-11-22-phase2-architectur
 | `/v1/handoff` | token | `{ source, url, pageTitle, referer, userAgent, candidates, cookies }` | `{ requestId }` |
 | `/v1/handoff/result` | token | `{ requestId }` | `{ state: 'pending' }` or `{ state: 'done', outcome, message }` |
 
-The hand-off routes' errors, outcomes and the extension's toasts: `.ai/context/error-contract.md`.
+A `button` sends the tab URL, a null top-level `referer` and an array of 0 to 20 candidates in selection
+order. A `menu` sends the clicked link or media URL, may include a reduced frame/page Referer and requires
+`candidates: []`. A button requires `cookies: null` (even an empty array is invalid). A menu accepts
+`null` or an array of 0 to 300 cookies. Every element must pass `isWireCookie` in `src/shared/protocol.ts`.
+
+A wire cookie has exactly eight fields. `name` and `value` use printable ASCII, exclude semicolons and
+together contain 1 to 4096 characters. The name also excludes equals signs. `domain` is at most 255
+characters, with lowercase ASCII letters, digits, underscores or hyphens in each dot-separated label.
+A leading dot is allowed only for a domain cookie. `path` starts with a slash and contains at most 1024
+printable ASCII characters including that slash. `hostOnly`, `secure` and `httpOnly` are booleans.
+`expires` is null for a session cookie or a nonnegative safe integer in Unix seconds.
+
+`checkedCookies` in `handoffRoutes.ts` rejects the whole hand-off for a malformed list, an invalid
+element or a count over 300. The route returns `BAD_REQUEST` and `server.ts` writes
+`400 { error: 'bad_request' }` through `sendJson`. For a valid list, `cookiesFor(link, list)` keeps only
+cookies matching the hand-off URL's host, path and secure scheme, in order. An empty match is `[]`.
+The server enforces the 512 KiB hand-off body limit before these checks.
+
+Each candidate is a JSON object with exactly these keys.
+
+| Key | Accepted value |
+|---|---|
+| `url` | HTTP(S) string, 1 to 8192 UTF-16 units, no userinfo or characters matched by `CONTROL` |
+| `kind` | `file`, `hls` or `dash` |
+| `referer` | `null` or an HTTP(S) string accepted by `reduceReferer`, at most 2048 units before and after reduction to origin and path |
+| `contentType` | `null` or 1 to 255 printable ASCII characters (space included) |
+| `size` | `null` or a nonnegative safe integer in bytes. The extension uses Content-Length for 200 and the total in Content-Range for 206 |
+
+`checkedCandidates` in `handoffRoutes.ts` rejects the whole hand-off on any invalid element. The route returns
+`400 { error: 'bad_request' }` through `server.ts` (`sendJson`). The server enforces the 512 KiB body limit
+first (`refuse` writes `413 { error: 'too_large' }`). Duplicate URLs and excluded hosts pass shape validation.
+
+A menu probes only the clicked link. It tries without cookies first and can make a second, signed-in pass.
+For a button, `createResolver` (`src/main/fallback.ts`) gives the page and up to three
+ranked candidates one shared 100 s, including tool-gate waits. The acknowledgement and polling deadlines are
+separate. When the resolver ends with `NoVideo`, the slot stores the result and the result route returns
+`200 { state: 'done', outcome: 'no_video', message: 'no downloadable video found on this page' }` through
+`sendJson`. Outcome precedence and toasts are in `.ai/context/error-contract.md`.
 
 Pairing flow: the user opens a code in **Settings → Browser** (`<port>-<code>`, 5 minutes) and types it into
 the extension, which calls `/v1/pair` once and keeps the token. The server proof answered by `/v1/hello` is
@@ -46,6 +83,40 @@ Extension messages (not HTTP): a content script sends `fetchly:handoff {}` and `
 worker, which answers a poll with `pending`, `done`, `stop` or `wait`; the worker sends `fetchly:track { requestId }`
 and `fetchly:toast { toast }` to frame 0 of the tab. Exact keys, senders and limits: `.ai/context/critical-modules.md`,
 section 1.
+
+### The extension's side (`extension/src/lib/client.ts`)
+
+Rules: `extension/AGENTS.md`. Design: the frozen `docs/plans/2026-11-23-phase2-a2-*.md` (pairing) and
+`docs/plans/2026-11-2*-phase2-a3-*.md` (hand-off). Only the service worker calls the client; the content script
+reaches the app through the worker's `fetchly:handoff` and `fetchly:poll` messages.
+
+- Pairing: the popup's code is normalized in the service worker before anything is sent
+  (`normalizePairingString`, `lib/pairingInput.ts`: trimmed, ASCII letters upper-cased, and after the first `-`
+  the letter O read as 0 and I or L as 1), then parsed with the shared `parsePairingString`
+  (`src/shared/protocol.ts`). `pair(port, code, label)` calls `/v1/pair` once; the service worker stores the record
+  (`lib/messages.ts`).
+- Every later call (`call(path, body)`): read the record, send `/v1/hello` with a fresh 32-byte nonce, verify the
+  proof with WebCrypto, then send at most one request with the bearer token. A proof older than 5 s on either
+  clock, or one checked after a wall clock that went backwards, is not used (`stale_proof`); the request is not
+  made.
+- Each fetch: `credentials: 'omit'`, `cache: 'no-store'`, `redirect: 'manual'`, `referrerPolicy: 'no-referrer'`,
+  aborted after 5 s (headers and body together). At most 64 KiB of a response is read; more counts as not JSON. A
+  request body over its path's limit (`BODY_LIMIT`, or `LARGE_BODY_LIMIT` for `/v1/handoff`, set by the worker)
+  is `too_large_local` and is not sent.
+- A failed `call` or `callWith` is a `CallResult` kind (`pair` returns a `PairResult`), not a throw (only a
+  programming error throws a fixed text: a path that may not be requested or a body that is not JSON; `pair` also
+  throws on a port that is not a server port): `not_paired`, `storage_blocked`, `app_not_running`, `wrong_program`
+  (hello was not a valid proof), `unpaired` (hello answered `unknown_pairing`), `stale_proof`, `too_large_local`,
+  `wrong_shape` or `refused` with the status and error token.
+- Of the client's methods only `call` deletes the stored record, and only on `401 bad_token` or `403 bad_origin`
+  after a right proof. Outside the client, Unpair removes it (`messages.ts`) and a read drops a record of another
+  shape (`store.ts`).
+- No retry (`client.ts`, E8e): a request is sent at most once. The popup shows the state and the user presses Check
+  again. A hand-off POST is never sent again; only its result is read again: frame 0 sends `fetchly:poll` to the
+  worker 2 s after each reply, and the worker makes at most one `/v1/handoff/result` call per accepted poll (a
+  throttled `wait` makes none). Polling ends at `done`, at a final `stop`, at the fourth recoverable failure in a
+  row, at 120 s, at `pagehide`, or when a new `track` replaces the run (`contentModel.ts`). The worker allows one
+  hand-off per tab per 3000 ms and one poll call per tab in flight, at most one per 1000 ms (`handoff.ts`).
 
 ## IPC (window to main)
 

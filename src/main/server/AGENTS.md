@@ -5,7 +5,8 @@ Applies to work under `src/main/server/`, and to `src/shared/protocol.ts`, which
 files serve. The root AGENTS.md still applies.
 
 This is the browser-facing trust boundary: the local HTTP server, its routes and the pairing store. Treat every
-change here, and every change to the extension's client side (`extension/src/**`), as **sensitive**: the owner reviews the diff line by line before it is committed.
+change here, and every change to the extension's client side (`extension/src/**`, see `extension/AGENTS.md`), as
+**sensitive**: the owner reviews the diff line by line before it is committed.
 
 Rules, each enforced by the code today:
 
@@ -24,12 +25,14 @@ Rules, each enforced by the code today:
   port.
 - Nothing about a request is logged. The one log line names the route path and a sanitized error name, never a
   message, stack, header or body (`server.ts`).
-- Every body is checked for its exact key set (`routes.ts`). New fields are a protocol change: update
-  `src/shared/protocol.ts`, `docs/api-conventions.md` and the specs in `tests/server/` together.
+- Every body is checked for its exact key set (`routes.ts`, and `handoffRoutes.ts` for the two hand-off
+  routes). New fields are a protocol change: update `src/shared/protocol.ts`, `docs/api-conventions.md` and the
+  specs in `tests/server/` together.
 - `pairing.json` holds derived key material. Its format is migration-class (see `docs/persistence.md`):
   a format change keeps older files loadable or sets them aside with a notice, and needs the owner's review.
 - Changing the listening port clears every pairing (`ipc.ts`, `setSettings`). Keep the port part of the pairing.
-- The threat model and the planned routes (hand-off, logins) are in the frozen
+- The threat model and the planned work (A5: cookies in the hand-off body; A6: `/v1/logins`; the hand-off
+  itself is built, A3) are in the frozen
   `docs/superpowers/plans/2026-11-22-phase2-architecture.md`, sections 2 and 3. Read it before adding a route;
   do not edit it.
 

@@ -26,8 +26,8 @@ and lists such items as `skipped: protected`.
 - **Videos and playlists.** Probe a link, pick a quality (by height, or audio
   only), choose which playlist items to keep, and download them into one
   folder, numbered in playlist order.
-- **Direct files.** Any HTTP(S) file link goes to aria2 with several
-  connections per download.
+- **Direct files.** Ordinary HTTP(S) files download over several connections with aria2.
+  Files that need the sign-in from a browser hand-off download on one connection with yt-dlp.
 - **Pause, resume, cancel and retry** for a single download or a whole
   playlist. Partial data is kept, and an interrupted download continues
   after a crash or a reboot.
@@ -219,7 +219,7 @@ Then open `chrome://extensions` (or `edge://extensions`), turn on
 folder. Open the Fetchly icon's popup, type the pairing string from
 **Settings → Browser → Pair a browser**, and press **Pair**.
 
-- The extension asks for two permissions, and nothing else:
+- The extension asks for website access and three browser permissions.
   - **Website access** to `http://*/*` and `https://*/*` (and to
     `http://127.0.0.1/*`, where Fetchly listens). It lets a small script run in
     the pages you open, to draw the "Download with Fetchly" button over a
@@ -229,8 +229,13 @@ folder. Open the Fetchly icon's popup, type the pairing string from
     address and title. Only the `http://127.0.0.1/*` part is needed to reach
     Fetchly. The script never calls Fetchly itself and never holds the token.
   - **Context menu** (`contextMenus`): adds "Download with Fetchly" to the
-    right-click menu. The extension does not ask for cookies, tabs, storage or
-    scripting, and it sends no cookies.
+    right-click menu.
+  - **Read network requests** (`webRequest`) lets the background worker recognise
+    video streams from their addresses and headers, even before pairing. It
+    observes requests without changing them. The button sends stream addresses
+    to Fetchly only when you click it.
+  - **Cookies** (`cookies`) lets the worker read the clicked link's cookies when you choose
+    the right-click menu item. The video button and its stream candidates carry no cookies.
 - **The video button.** On a page with a video at least 200 × 120 px and in
   view, a "Download with Fetchly" button sits 8 px inside the video's top
   corner (the right corner, or the left one in a right-to-left page). It
@@ -239,18 +244,31 @@ folder. Open the Fetchly icon's popup, type the pairing string from
   in the page. Only a real click works: a page that clicks the button from its
   own script does nothing. After a click the button stays disabled until the
   status message appears, or for 5 s.
+  On sites yt-dlp cannot read directly, Fetchly can try HLS, DASH or a video file
+  the player requested. Protected video is refused. Stream addresses that point
+  directly at this PC or the local network are skipped, but a server can still
+  redirect the download tools there. The extension cannot see streams fetched
+  through the page's own service worker. If the site changes videos without
+  loading a new page, the previous video can be offered under the new page's title.
+  The add dialog shows the video title or file name. The resolved stream address
+  is hidden, so even if the tab address and dialog title look right, you cannot
+  tell the two videos apart before pressing Add.
 - **The menu item.** Right-click a link, a video or an audio element on an
   http(s) page and choose "Download with Fetchly". The link's address is used;
   a video or audio with no link uses its source. A `blob:` or `data:` source
   cannot be sent, and the message says so. The menu item needs no script in
   the page, so it also works on a page that was open before the extension was
-  reloaded.
+  reloaded. Choosing the menu item sends the link's eligible cookies to Fetchly for this
+  one download. Fetchly tries the link without them first. If the site requires sign-in,
+  Fetchly can use them for a single video or file. A site that requires partitioned cookies
+  cannot use this sign-in. If you quit Fetchly before the download finishes, send the link
+  again from the browser.
 - **A hand-off opens Fetchly's normal add dialog.** Fetchly reads the link,
   then brings its window forward (also from the tray) and opens the same dialog
   as for a pasted link, with the same quality and folder choices. Nothing is
   downloaded until you press Add. A message in the page follows the steps:
   "Fetchly is reading the link…", then "Opened in Fetchly", or the reason it
-  could not (protected, needs a sign-in, could not be read, or "Still working"
+  could not (no downloadable video found, protected, needs a sign-in, could not be read, or "Still working"
   after 2 minutes). For a link that could not be read, the message may add a
   short reason. It is always one of Fetchly's own fixed texts (for example
   "could not read the video information" or "server answered 404"), never the
@@ -266,14 +284,21 @@ folder. Open the Fetchly icon's popup, type the pairing string from
   extension also ignores a second link sent from the same tab within 3 s. If Fetchly
   is closed or restarted while a link is being read, the message says so; send
   the link again.
-- **The page address and the browser's User-Agent are kept with the download.**
+- **Headers kept with the download.**
   A link sent from the menu keeps the address of the page (or frame) that held
-  it, without its query or fragment, as the Referer, and every sent link keeps
-  the browser's User-Agent. The Referer is kept only when it can be sent (plain
+  it, without its query or fragment, as the Referer, and the browser's User-Agent is kept when it is sendable. The Referer is kept only when it can be sent (plain
   ASCII, no `"`); otherwise the link is sent without one. Both are stored in
   `jobs.json` and sent as headers when Fetchly reads the link and when the
-  download runs, so that a link that checks them still works. A link sent from
-  the video button carries no Referer.
+  download runs. The button sends no Referer for the page itself. A stream
+  uses its own reduced Referer. For repeat requests to the same stream address
+  on the same page, the first request headers the extension sees decide whether
+  Fetchly sends that Referer or omits it because the browser withheld it.
+  That decision holds for as long as the stored entry does: it changes only
+  when the entry is refreshed (another page or frame requests the address,
+  or it is requested again after 30 minutes or from before the page moved to
+  another address) or a rotating stream address replaces it. An address
+  change alone does not change it. If the extension
+  missed the request headers, it uses the reduced tab address when available.
 - **After the extension reloads.** A page that was already open when you
   reloaded or updated the extension, or turned it off and on, keeps a dead copy
   of the script. Its button stays visible until you click it; that click
@@ -281,9 +306,20 @@ folder. Open the Fetchly icon's popup, type the pairing string from
   again. A page opened before the extension was first installed has no script
   either: no button, and no message after a menu click (the link is still
   sent). The menu item works in both cases without a reload.
-- The extension does not use the browser's extension storage: the pairing (the port and
-  the token) is kept in the extension's own IndexedDB, which web pages and
-  other extensions cannot open.
+- **What the extension stores.** The pairing is kept in the extension's own
+  IndexedDB. A separate database keeps the addresses of video streams and the
+  tab's address, per tab, in the extension's own storage. Closing the tab
+  removes its record. The extension removes a stream address within about
+  35 minutes of the tab's last request for it if the browser keeps making
+  requests the extension watches and cleanup succeeds. Media requests, XHR/fetch
+  requests, and page and frame loads count. Images and stylesheets do not.
+  Without that activity, or if cleanup fails, the address can stay until a
+  later watched request triggers a successful cleanup. A stream the page
+  keeps requesting, such as a live stream, stays
+  stored for as long as it does. When the last stored stream address ages out,
+  the tab's address is removed with it. If navigation removes the last stream,
+  the next cleanup removes the empty record. After the browser is closed,
+  stored addresses stay on disk until it next runs.
 - **Moving the `extension` folder, or changing the port in Fetchly, means
   pairing again.** A moved folder is a new extension with an empty store; the
   popup then says "Not paired". After a port change it says Fetchly is not
@@ -302,6 +338,25 @@ folder. Open the Fetchly icon's popup, type the pairing string from
 - If the popup keeps saying "Another operation is running" (بالعربي: «عملية أخرى قيد التنفيذ»),
   an earlier step is stuck. Turn the extension off and on in the
   browser's extensions page, then open the popup again.
+
+### Privacy of a right-click sign-in
+
+- **R1.** A redirect can take the download to a second host covered by the same domain cookie.
+  yt-dlp may also send a host-only cookie to a subdomain, even though the browser restricts it
+  to the original host.
+- **R2.** If yt-dlp hands a signed-in stream to ffmpeg, as can happen with live video, cookies
+  may appear on ffmpeg's command line. Programs running as your Windows user can read them,
+  and Windows command-line auditing can retain them when enabled.
+- **R3.** The page can read the status message. The difference between "Opened in Fetchly" and
+  "This link needs a sign-in" can reveal whether you are signed in at the clicked link's site.
+- **R4.** Each yt-dlp process that uses the sign-in gets a temporary cookie file under
+  `%APPDATA%\fetchly\tmp`. If Fetchly crashes, profile roaming or backups can copy a
+  leftover file before Fetchly next cleans the folder.
+
+**Downgrading.** Keep Fetchly at A3 or later while your download list contains jobs that used
+a browser sign-in. Earlier builds drop the sign-in flag when saving and can try a signed-in
+file through aria2 without its cookies. A3 can load the list and will ask you to send the link
+again if you try to start one of those jobs.
 
 ## Develop
 

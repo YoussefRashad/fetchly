@@ -36,7 +36,14 @@ extension --HTTP POST 127.0.0.1:<port>--> main (local server)
 | `ytdlp/args.ts`, `ytdlp/parse.ts` | yt-dlp argument building and output parsing |
 | `probe.ts` | URL validation and "what is this link" probe (takes the hand-off's Referer and User-Agent; a timeout, cap or abort ends it by a tree kill); `ProbeError`, built only from an `AppReason` or a `ToolReason`; re-exports the probe's reason texts, `serverAnswered` and `isAppReason`, which live in `appReason.ts` |
 | `appReason.ts` | X19: every fixed reason text (one `as const` table, `TEXTS`), exported as the branded `AppReason`; `isAppReason`, the allowlist of the hand-off's `probe_failed` message, built once from that table; `serverAnswered`; `toolReason`, which marks a text that may be a tool's own line (`ToolReason`). Imports nothing from the project |
-| `handoff.ts` | ⚠ The hand-off slot (one browser hand-off at a time, probe to dialog) and the result table the extension polls |
+| `fallback.ts` | ⚠ Candidate host checks and ranking, page and candidate resolution, shared button deadline and outcome precedence |
+| `handoff.ts` | ⚠ The hand-off slot (one browser hand-off at a time, resolver to dialog) and the result table the extension polls |
+| `logins/passes.ts` | Selects the second probe pass and refuses playlists that need one-shot sign-in |
+| `logins/cookiesFor.ts` | Filters cookies for a URL and builds the file probe's per-hop Cookie header |
+| `logins/cookieFile.ts` | Writes one Netscape cookie file per yt-dlp process, removes it and sweeps leftovers |
+| `logins/oneShot.ts` | Holds cookies by job ID in main memory and supplies them at start |
+| `logins/safeReason.ts` | Maps cookie-run probe and engine diagnostics to fixed Fetchly reasons |
+| `logins/wiring.ts` | Wires the sign-in step, signed-in probe and sweep after successful stray cleanup |
 | `windowRecovery.ts` | Shows the window; reloads one whose renderer crashed; `closed` and crash callbacks that ignore a replaced window |
 | `extras.ts` | Per-job headers (`headersFor`: Referer and User-Agent) and the sign-in step behind `QueueDeps.extrasFor` |
 | `killTree.ts` | Ends a child process and its descendants (`taskkill /T /F`); used by the media engine and the probe |
@@ -63,12 +70,15 @@ extension --HTTP POST 127.0.0.1:<port>--> main (local server)
 
 | Path | Role |
 |---|---|
-| `manifest.json` | Permissions (`contextMenus`; http, https and loopback host access) and the content script entry |
-| `src/service-worker.ts` | Worker start: builds the client and store, registers the popup handlers and the hand-off handlers at the top level |
+| `manifest.json` | Permissions (`contextMenus`, `cookies`, non-blocking `webRequest`; http, https and loopback host access) and the content script entry |
+| `src/service-worker.ts` | Worker start: builds the client and both stores, registers popup, hand-off and candidate listeners at the top level |
 | `src/popup.ts`, `src/lib/{popupModel,view,pairingInput}.ts` | The popup: pairing form and status |
 | `src/lib/store.ts`, `client.ts`, `messages.ts` | ⚠ The token store (IndexedDB), the one `call` to the app (hello proof, token, no retry), the popup's message handlers |
 | `src/lib/handoff.ts` | ⚠ Worker side of the hand-off: message checks, the X12 and X20 throttles, the context-menu item, the poll reply, result-to-toast mapping |
-| `src/lib/handoffInput.ts` | Pure: builds the `Handoff` body from a button click or a menu click |
+| `src/lib/handoffInput.ts` | Builds the hand-off and converts eligible browser cookies to the wire format |
+| `src/lib/candidateModel.ts` | Classifies responses, validates per-tab records and selects candidates for the clicking document |
+| `src/lib/candidateStore.ts` | ⚠ Ordered IndexedDB transactions, per-tab limits, click reads and age sweeps |
+| `src/lib/candidates.ts` | ⚠ Observes request headers, correlates Referers, handles navigation and cleanup |
 | `src/lib/contentModel.ts` | Pure: poll loop, toast state, click gate, video choice, button placement, worker-message checks |
 | `src/content.ts` | ⚠ The content script: DOM glue only (button, toast, observers, teardown); built as a classic script |
 | `src/lib/strings.ts` | EN and AR texts for the popup, the button, the menu item and the toasts |
@@ -80,6 +90,12 @@ extension --HTTP POST 127.0.0.1:<port>--> main (local server)
 |---|---|
 | `tests/` | Vitest specs mirroring `src/main` (`jobs/`, `engines/`, `server/`, `ytdlp/`, `renderer/`), and `extension/` for the extension |
 | `tests/fakes/` | `fake-ytdlp.mjs` (scripted child process) and `fake-aria2.ts` (in-process RPC stand-in) |
+| `tests/fallback.test.ts` | Candidate host rules, ranking, resolver budgets and outcome precedence |
+| `tests/handoffResolver.ts` | Controlled resolver for slot and IPC specs, with separate page and resolved values |
+| `tests/extension/candidateModel.test.ts` | Response classification, per-tab changes, document selection and aging |
+| `tests/extension/candidateStore.test.ts` | IndexedDB transaction order, record limits, deadlines and failures |
+| `tests/extension/candidates.test.ts` | Worker listeners, Referer tracking, recent requests and button hand-off |
+| `tests/extension/fakeIdb.ts` | A4b store and collector specs opt into `ordered: true` to start overlapping readwrite transactions in creation order. A2 uses the original default |
 | `tests/helpers.ts`, `tests/wait.ts` | `makeJob`, `makeSettings`, `appText` (an app text typed `AppReason` for a spec's `ProbeError`; throws on anything `isAppReason` refuses), `waitFor`, `sleep` |
 | `tests/appReason.test.ts` | `isAppReason`: only Fetchly's own fixed reasons pass (X19), so the page receives one of the table's values or `server answered N`; a tool line passes only when it is word for word one of them (it is then that text), every other tool text fails; every `RULE_REASONS` entry is accepted (run time, which `tsc` does not prove); `toolReason` and `ProbeError` keep their text |
 | `tests/guards/appReasonBrand.test.ts` | Guard spec (amendment 5): parses every `.ts` and `.tsx` file under `src/` with `ts.createSourceFile` and checks what `tsc` cannot: `toolReason` called once, only in `probe.ts`; no assertion or type predicate naming `AppReason` or `ToolReason` outside `appReason.ts`; no subclass of `ProbeError`; the accepted set built once from `TEXTS`. Catches honest mistakes, not a security boundary |

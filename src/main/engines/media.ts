@@ -1,11 +1,15 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { readdirSync, rmSync, statSync } from 'node:fs';
 import { basename, join } from 'node:path';
+import type { WireCookie } from '../../shared/protocol';
 import type { Job } from '../../shared/types';
+import { GENERIC_FAILURE, UNSUPPORTED_SITE, WEB_PAGE } from '../appReason';
 import { killTree } from '../killTree';
+import type { CookieFiles } from '../logins/cookieFile';
+import { safeClassify } from '../logins/safeReason';
 import type { ProbeHeaders } from '../probe';
-import { downloadArgs, heightProbeArgs } from '../ytdlp/args';
-import { classifyError, parseLine, parseProbe } from '../ytdlp/parse';
+import { downloadArgs, heightProbeArgs, plainFileArgs } from '../ytdlp/args';
+import { classifyError, parseLine, parseProbe, type Classified } from '../ytdlp/parse';
 import type { Engine, EngineEvent, EngineListener, StartContext } from './engine';
 
 /** How to launch a program: `command` plus arguments that always come first. */
@@ -26,6 +30,11 @@ export interface MediaEngineOptions {
    * downloads with no known height. A finite number of 0 or more; not validated (only specs set it).
    */
   probeOutputCap?: number;
+  /**
+   * A5 C24: where the cookie file of each yt-dlp process given a one-shot sign-in is written. Absent: a start with
+   * cookies fails (GENERIC_FAILURE, retryable) and spawns nothing.
+   */
+  cookieFiles?: CookieFiles;
 }
 
 interface Running {
@@ -38,6 +47,9 @@ interface Running {
 }
 
 type MediaJob = Job & { baseName: string; quality: NonNullable<Job['quality']> };
+
+/** Hands a job back to the queue: its final event, or null for none. */
+type Release = (ev: EngineEvent | null) => void;
 
 const STDERR_CAP = 64 * 1024;
 /**
@@ -79,13 +91,27 @@ const byLowerCase = (a: string, b: string): number => {
 };
 
 /**
- * The two headers of a start. Only `referer` and `userAgent` are read: A3's engines never touch `cookies`.
- * headerArgs checks each value again and drops one that is not valid.
+ * The two headers of a start. Only `referer` and `userAgent` are read here; the cookies go only into cookie files
+ * (cookiesOf). headerArgs checks each value again and drops one that is not valid.
  */
 function headersOf(ctx: StartContext): ProbeHeaders | null {
   const extras = ctx.extras;
   return extras === null ? null : { referer: extras.referer, userAgent: extras.userAgent };
 }
+
+/** A5 C24: the one-shot cookies of a start; null when it has none. Read only to write each process's cookie file. */
+function cookiesOf(ctx: StartContext): readonly WireCookie[] | null {
+  const extras = ctx.extras;
+  return extras !== null && extras.cookies !== null ? extras.cookies.cookies : null;
+}
+
+/** A5 C17, C24: every failure of a start given cookies is classified by safeClassify (no tool text reaches an event). */
+function classify(stderr: string, cookies: readonly WireCookie[] | null): Classified {
+  return cookies === null ? classifyError(stderr) : safeClassify(stderr);
+}
+
+/** A5 C24: a cookie file that could not be written, or a cookie process that could not be spawned. */
+const COOKIE_START_FAILED = { outcome: 'failed', reason: GENERIC_FAILURE, retryable: true } as const;
 
 /** The height a height check reports: a number, null for none, or 'unreadable'. */
 function readHeight(stdout: string): number | null | 'unreadable' {
@@ -105,6 +131,7 @@ export class MediaEngine implements Engine {
   private readonly stopTimeoutMs: number;
   private readonly kill: (child: ChildProcess) => void;
   private readonly probeOutputCap: number;
+  private readonly cookieFiles: CookieFiles | undefined;
 
   constructor(
     private readonly ytdlp: Exe,
@@ -115,6 +142,7 @@ export class MediaEngine implements Engine {
     this.stopTimeoutMs = opts.stopTimeoutMs ?? 10000;
     this.kill = opts.kill ?? killTree;
     this.probeOutputCap = opts.probeOutputCap ?? PROBE_OUTPUT_CAP;
+    this.cookieFiles = opts.cookieFiles;
   }
 
   on(listener: EngineListener): void {
@@ -126,14 +154,32 @@ export class MediaEngine implements Engine {
    * known height and no data yet first runs a height check; a height found is reported as
    * `probed` and decides the container. Height-check output over the output cap is not read:
    * the check is ended and the job downloads with no known height (no `probed`, no error).
+   * A5: a start with cookies gives each yt-dlp process its own cookie file (C24); a `file` job runs in plain-file mode,
+   * only with a file name and a one-shot sign-in (C25).
    */
   start(job: Job, ctx: StartContext): void {
-    if (job.baseName === null || job.quality === null) {
+    /** What runs once the engine owns the job; null when this engine cannot run it. */
+    let begin: ((entry: Running, release: Release) => void) | null = null;
+    if (job.kind === 'file') {
+      // C25: a plain file only with its name and a one-shot sign-in; any other file job is aria2's.
+      const fileName = job.fileName;
+      if (fileName !== null && ctx.extras?.cookies?.origin === 'oneShot') {
+        begin = (entry, release) => this.plainFile(job, fileName, ctx, entry, release);
+      }
+    } else if (job.baseName !== null && job.quality !== null) {
+      const media: MediaJob = { ...job, baseName: job.baseName, quality: job.quality };
+      begin = (entry, release) => {
+        const needsHeight =
+          media.quality.kind === 'best' && !ctx.settings.preferMp4Max1080 && media.sourceHeight === null && media.bytesDone === 0;
+        if (needsHeight) this.checkHeight(media, ctx, entry, release);
+        else this.download(media, ctx, entry, release, media.sourceHeight);
+      };
+    }
+    if (begin === null) {
       this.emit({ jobId: job.id, type: 'error', outcome: 'failed', reason: 'not a media download', retryable: false });
       return;
     }
     if (this.running.has(job.id)) return;
-    const media: MediaJob = { ...job, baseName: job.baseName, quality: job.quality };
 
     let resolveReleased!: () => void;
     let released = false;
@@ -153,10 +199,7 @@ export class MediaEngine implements Engine {
       resolveReleased();
     };
 
-    const needsHeight =
-      media.quality.kind === 'best' && !ctx.settings.preferMp4Max1080 && media.sourceHeight === null && media.bytesDone === 0;
-    if (needsHeight) this.checkHeight(media, ctx, entry, release);
-    else this.download(media, ctx, entry, release, media.sourceHeight);
+    begin(entry, release);
   }
 
   /**
@@ -185,9 +228,23 @@ export class MediaEngine implements Engine {
     return stopping;
   }
 
-  /** Stops the job, then deletes exactly its partial files. Rejects, deleting nothing, when the stop fails. */
+  /**
+   * Stops the job, then deletes exactly its partial files. Rejects, deleting nothing, when the stop fails. A plain-file
+   * job's partial files are exactly `<fileName>.part` and `<fileName>.ytdl` (C27).
+   */
   async discard(job: Job): Promise<void> {
     await this.stop(job.id);
+    if (job.kind === 'file') {
+      if (job.fileName === null) return;
+      for (const name of [`${job.fileName}.part`, `${job.fileName}.ytdl`]) {
+        try {
+          rmSync(join(job.dir, name), { force: true });
+        } catch {
+          // A file still locked by a dying process is left behind rather than failing the cancel.
+        }
+      }
+      return;
+    }
     if (job.baseName === null) return;
     let names: string[];
     try {
@@ -216,6 +273,69 @@ export class MediaEngine implements Engine {
     });
   }
 
+  /**
+   * Starts one yt-dlp process of a start and makes it the entry's child. With no cookies: spawnYtdlp, as before A5.
+   * With cookies (C18, C24): first a cookie file of its own (synchronously, so a stop right after start finds the
+   * child); no `cookieFiles`, a failed write or a synchronous spawn throw releases the job with GENERIC_FAILURE
+   * (retryable) and returns null, the file already removed. The file is removed at the process's `close`, or at once on
+   * an `error` with no pid; never read back. No `close` at all leaves it to the `tmp/` sweep.
+   */
+  private launch(
+    jobId: string,
+    entry: Running,
+    release: Release,
+    cookies: readonly WireCookie[] | null,
+    args: (cookieFile: string | null) => string[],
+  ): ChildProcess | null {
+    if (cookies === null) {
+      const child = this.spawnYtdlp(args(null));
+      entry.child = child;
+      return child;
+    }
+    return this.launchSignedIn(jobId, entry, release, cookies, args);
+  }
+
+  /** launch for a process given cookies: its own cookie file first (see launch). */
+  private launchSignedIn(
+    jobId: string,
+    entry: Running,
+    release: Release,
+    cookies: readonly WireCookie[],
+    args: (cookieFile: string) => string[],
+  ): ChildProcess | null {
+    const failed = (): null => {
+      release({ jobId, type: 'error', ...COOKIE_START_FAILED });
+      return null;
+    };
+    const files = this.cookieFiles;
+    if (files === undefined) return failed();
+    let path: string;
+    try {
+      path = files.write(cookies);
+    } catch {
+      return failed(); // its text is never used
+    }
+    let removed = false;
+    const remove = (): void => {
+      if (removed) return;
+      removed = true;
+      files.remove(path);
+    };
+    let child: ChildProcess;
+    try {
+      child = this.spawnYtdlp(args(path));
+    } catch {
+      remove();
+      return failed();
+    }
+    child.on('close', remove);
+    child.on('error', () => {
+      if (child.pid === undefined) remove();
+    });
+    entry.child = child;
+    return child;
+  }
+
   private killChild(child: ChildProcess): void {
     try {
       this.kill(child);
@@ -230,9 +350,10 @@ export class MediaEngine implements Engine {
    * no known height, whatever the time limit, the exit code or a signal say. Every other failure ends the
    * job without a download.
    */
-  private checkHeight(job: MediaJob, ctx: StartContext, entry: Running, release: (ev: EngineEvent | null) => void): void {
-    const child = this.spawnYtdlp(heightProbeArgs(job.url, headersOf(ctx)));
-    entry.child = child;
+  private checkHeight(job: MediaJob, ctx: StartContext, entry: Running, release: Release): void {
+    const cookies = cookiesOf(ctx);
+    const child = this.launch(job.id, entry, release, cookies, (cookieFile) => heightProbeArgs(job.url, headersOf(ctx), cookieFile));
+    if (child === null) return;
 
     const chunks: Buffer[] = [];
     let size = 0;
@@ -286,7 +407,7 @@ export class MediaEngine implements Engine {
         if (timedOut) {
           return release({ jobId: job.id, type: 'error', outcome: 'failed', reason: 'timed out reading the link', retryable: true });
         }
-        if (code !== 0) return release({ jobId: job.id, type: 'error', ...classifyError(stderr) });
+        if (code !== 0) return release({ jobId: job.id, type: 'error', ...classify(stderr, cookies) });
         const height = readHeight(Buffer.concat(chunks).toString('utf8'));
         if (height === 'unreadable') {
           return release({
@@ -307,10 +428,11 @@ export class MediaEngine implements Engine {
     job: MediaJob,
     ctx: StartContext,
     entry: Running,
-    release: (ev: EngineEvent | null) => void,
+    release: Release,
     sourceHeight: number | null,
   ): void {
-    const child = this.spawnYtdlp(
+    const cookies = cookiesOf(ctx);
+    const child = this.launch(job.id, entry, release, cookies, (cookieFile) =>
       downloadArgs({
         url: job.url,
         quality: job.quality,
@@ -322,9 +444,10 @@ export class MediaEngine implements Engine {
         rateLimitBytes: ctx.rateLimitBytes,
         sourceHeight,
         headers: headersOf(ctx),
+        cookieFile,
       }),
     );
-    entry.child = child;
+    if (child === null) return;
 
     let stdoutBuf = '';
     let stderr = '';
@@ -365,9 +488,77 @@ export class MediaEngine implements Engine {
     child.on('close', (code) => {
       if (stdoutBuf !== '') onLine(stdoutBuf);
       if (entry.stopping !== null) return release(null);
-      if (code !== 0) return release({ jobId: job.id, type: 'error', ...classifyError(stderr) });
+      if (code !== 0) return release({ jobId: job.id, type: 'error', ...classify(stderr, cookies) });
       const done = file ?? this.findFinished(job);
       if (done) return release({ jobId: job.id, type: 'done', fileName: basename(done.path), actualHeight: done.height });
+      release({ jobId: job.id, type: 'error', outcome: 'failed', reason: 'finished without a file', retryable: false });
+    });
+  }
+
+  /**
+   * A5 C25, C26: a file job with a one-shot sign-in, downloaded by yt-dlp as a plain file under exactly `fileName` in
+   * the job's folder (no height check, no `probed`). Exit 0 is `done` only when that name is a regular file (an already
+   * finished file included); the printed path is not used. A failure is classified by safeClassify; `unsupported site`
+   * (an HTML answer) becomes "this link is a web page, not a file", not retried.
+   */
+  private plainFile(job: Job, fileName: string, ctx: StartContext, entry: Running, release: Release): void {
+    const cookies = cookiesOf(ctx);
+    if (cookies === null) {
+      // The start guard requires a one-shot sign-in, so this is not reached; never a yt-dlp run without one.
+      release({ jobId: job.id, type: 'error', outcome: 'failed', reason: 'not a media download', retryable: false });
+      return;
+    }
+    const child = this.launchSignedIn(job.id, entry, release, cookies, (cookieFile) =>
+      plainFileArgs({ url: job.url, dir: job.dir, fileName, cookieFile, rateLimitBytes: ctx.rateLimitBytes, headers: headersOf(ctx) }),
+    );
+    if (child === null) return;
+
+    let stdoutBuf = '';
+    let stderr = '';
+    const onLine = (line: string): void => {
+      if (entry.stopping !== null) return;
+      const parsed = parseLine(line);
+      if (parsed.type !== 'progress') return;
+      const { bytesDone, bytesTotal, speed, eta } = parsed;
+      this.emit({ jobId: job.id, type: 'progress', bytesDone, bytesTotal, speed, eta });
+    };
+    child.stdout?.setEncoding('utf8');
+    child.stdout?.on('data', (chunk: string) => {
+      stdoutBuf += chunk;
+      let nl = stdoutBuf.indexOf('\n');
+      while (nl !== -1) {
+        onLine(stdoutBuf.slice(0, nl));
+        stdoutBuf = stdoutBuf.slice(nl + 1);
+        nl = stdoutBuf.indexOf('\n');
+      }
+    });
+    child.stderr?.setEncoding('utf8');
+    child.stderr?.on('data', (chunk: string) => {
+      stderr = (stderr + chunk).slice(-STDERR_CAP);
+    });
+
+    child.on('error', () => {
+      // Only a failed spawn ends the job here; a running process ends with 'close'.
+      if (child.pid !== undefined) return;
+      release({ jobId: job.id, type: 'error', outcome: 'failed', reason: 'yt-dlp is not installed', retryable: false });
+    });
+
+    child.on('close', (code) => {
+      if (stdoutBuf !== '') onLine(stdoutBuf);
+      if (entry.stopping !== null) return release(null);
+      if (code !== 0) {
+        const c = safeClassify(stderr);
+        // P7g: an HTML answer at run time is a web page, not a file; nothing was saved.
+        if (c.reason === UNSUPPORTED_SITE) return release({ jobId: job.id, type: 'error', outcome: 'failed', reason: WEB_PAGE, retryable: false });
+        return release({ jobId: job.id, type: 'error', ...c });
+      }
+      let saved: boolean;
+      try {
+        saved = statSync(join(job.dir, fileName)).isFile();
+      } catch {
+        saved = false; // gone, or never written
+      }
+      if (saved) return release({ jobId: job.id, type: 'done', fileName, actualHeight: null });
       release({ jobId: job.id, type: 'error', outcome: 'failed', reason: 'finished without a file', retryable: false });
     });
   }

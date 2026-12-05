@@ -4,7 +4,7 @@ import { extname, join, win32 } from 'node:path';
 import { ERROR_TEXT, SAVE_FAILED_PREFIX } from '../../shared/errors';
 import type { AddRequest, Group, GroupVerb, Job, JobVerb, Result, Settings, Snapshot } from '../../shared/types';
 import { ExtrasError, type Engine, type EngineEvent, type RunExtras } from '../engines/engine';
-import { dirKey, freeName, itemBaseName, nameConflicts, sanitizeName } from '../naming';
+import { dirKey, folderName, freeName, itemBaseName, nameConflicts } from '../naming';
 import { ACTIVE, canApply, transition, type JobEvent } from './state';
 import type { Store } from './store';
 import { isUsableDoneName } from './validate';
@@ -93,6 +93,14 @@ export interface QueueAdd extends AddRequest {
 }
 
 const TERMINAL = new Set(['done', 'failed', 'skipped']);
+
+/**
+ * A5 C23: whether the job runs under yt-dlp (the media engine): every media job, and a file job added with a one-shot
+ * sign-in (plain-file mode). Every other file job runs under aria2, which never gets a cookie.
+ */
+export function usesYtdlp(job: Job): boolean {
+  return job.kind === 'media' || (job.kind === 'file' && job.oneShotLogin);
+}
 
 /** The names already used in one folder during one `add` call. */
 interface FolderNames {
@@ -184,7 +192,12 @@ export class Queue {
     this.retune();
   }
 
-  add(req: QueueAdd): void {
+  /**
+   * Adds the jobs of one checked request. For a `file` or `media` probe, `onLoneJob` (when given) is called with the new
+   * job's id before the job is listed and before the commit that may start it; a throw from it reaches the caller and
+   * leaves the queue unchanged. It is never called for a playlist (A5 C20).
+   */
+  add(req: QueueAdd, onLoneJob?: (id: string) => void): void {
     const createdAt = this.now();
     const base = {
       url: req.url,
@@ -225,7 +238,7 @@ export class Queue {
     if (probe.kind === 'file') {
       const ext = extname(probe.fileName);
       const stem = ext === '' ? probe.fileName : probe.fileName.slice(0, -ext.length);
-      this.jobs.push({
+      const job: Job = {
         ...base,
         id: randomUUID(),
         groupId: null,
@@ -239,9 +252,13 @@ export class Queue {
         index: null,
         bytesTotal: probe.size,
         resumable: probe.resumable,
-      });
+      };
+      // C20: called before the job is listed, so what it holds is there before this commit can start the job; a throw
+      // leaves the list unchanged.
+      onLoneJob?.(job.id);
+      this.jobs.push(job);
     } else if (probe.kind === 'media') {
-      this.jobs.push({
+      const job: Job = {
         ...base,
         id: randomUUID(),
         groupId: null,
@@ -252,10 +269,12 @@ export class Queue {
         baseName: name(req.dir, itemBaseName(probe.title, null, null), ''),
         index: null,
         sourceHeight: largestHeight(probe.heights),
-      });
+      };
+      onLoneJob?.(job.id);
+      this.jobs.push(job);
     } else {
       // The folder name is not made unique: adding a playlist twice puts both in one folder.
-      const group: Group = { id: randomUUID(), title: probe.title, url: req.url, dir: join(req.dir, sanitizeName(probe.title)), createdAt };
+      const group: Group = { id: randomUUID(), title: probe.title, url: req.url, dir: join(req.dir, folderName(probe.title)), createdAt };
       const selected = req.selectedIndexes === null ? null : new Set(req.selectedIndexes);
       // Pad by the size of the whole playlist so numbers match the site whatever was selected.
       const total = probe.entries.reduce((max, e) => Math.max(max, e.index), 0);
@@ -448,7 +467,7 @@ export class Queue {
   /** A limit restart, queued by setSettings. It looks again when it runs; a stop that is not confirmed leaves the job running. */
   private async restartVerb(id: string): Promise<Result<null>> {
     const job = this.find(id);
-    if (!job || job.kind !== 'media' || (job.state !== 'probing' && job.state !== 'downloading')) return ok();
+    if (!job || !usesYtdlp(job) || (job.state !== 'probing' && job.state !== 'downloading')) return ok();
     if (this.limits.get(id) === this.share()) return ok();
     try {
       await this.media.stop(id);
@@ -781,15 +800,15 @@ export class Queue {
   }
 
   /**
-   * After a settings save: a file job whose share changed, or whose last limit aria2 did not confirm,
-   * is re-limited; a video still probing or downloading is restarted.
+   * After a settings save: an aria2 job whose share changed, or whose last limit aria2 did not confirm,
+   * is re-limited; a yt-dlp job (usesYtdlp) still probing or downloading is restarted.
    */
   private retune(): void {
     if (this.closed) return;
     const limit = this.share();
     for (const job of this.jobs) {
       if (!ACTIVE.has(job.state) || this.limits.get(job.id) === limit) continue;
-      if (job.kind === 'file') this.sendLimit(job.id, limit);
+      if (!usesYtdlp(job)) this.sendLimit(job.id, limit);
       else if (job.state !== 'merging') void this.enqueue(job.id, () => this.restartVerb(job.id));
     }
   }
@@ -839,7 +858,7 @@ export class Queue {
   }
 
   private engineOf(job: Job): Engine {
-    return job.kind === 'media' ? this.media : this.file;
+    return usesYtdlp(job) ? this.media : this.file;
   }
 
   private find(id: string): Job | undefined {

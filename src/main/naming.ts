@@ -30,6 +30,14 @@ export function sanitizeName(raw: string): string {
   return name;
 }
 
+/**
+ * The folder name of a playlist: `sanitizeName` of its title, with the characters yt-dlp expands or strips in its `-P`
+ * folder (`%`, `$`, U+0085, a leading `~`) taken out first, so the folder passes `isSpelledAsIs` (A5 final review).
+ */
+export function folderName(title: string): string {
+  return sanitizeName(title.replace(/[%$\u0085]/gu, ' ')).replace(/^~/u, '_');
+}
+
 /** `NN - title` inside a playlist, the bare title outside one. */
 export function itemBaseName(title: string, index: number | null, total: number | null): string {
   const clean = sanitizeName(title);
