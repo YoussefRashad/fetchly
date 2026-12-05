@@ -31,8 +31,10 @@
 - A4 Y6. The recent-set check runs on the response. An eligible outgoing request can already occupy a bounded
   Referer-map entry even if the response is later excluded or recognised as a repeat
   (`extension/src/lib/candidates.ts`, `onSendHeaders` and `onHeadersReceived`). Confirm the performance expectation in M11.
-- **OPEN (pre-existing, separate PR).** Fetchly escapes only `%` in title-derived parts of yt-dlp's `-o` template. yt-dlp expands `$VAR` (also `%VAR%` on Windows), so a title such as `$TEMP` can send output to an absolute path outside the chosen folder.
-  Make those parts literal in both builders and test a `$` expression in the media basename (`src/main/jobs/queue.ts:269`, `src/main/ytdlp/args.ts:125`) and the one-shot plain-file name (`src/main/ytdlp/args.ts:177`).
+- **yt-dlp output names fixed.** Both `downloadArgs` and `plainFileArgs` pass the joined folder and name through
+  `literalTemplate` in `src/main/ytdlp/args.ts`. See the [literal names plan](docs/plans/2026-12-05-ytdlp-literal-names.md).
+- Compare the media path printed at `after_move` with `join(dir, baseName + ext)` and fail the job if they differ.
+  This would also catch stored names containing `|`, `?`, `*`, `<`, `>` or `"`, which yt-dlp replaces with `#`.
 
 ## Missing Information
 <!-- Could not be inferred from code. -->
@@ -45,6 +47,8 @@
 ## Security Concerns
 <!-- Found during setup. Never include secret values. -->
 
+- **yt-dlp profile paths (deferred).** `--ffmpeg-location` and `--cookies` carry paths under the Windows profile
+  folder. Its name can contain `$` or `%`, so yt-dlp's variable expansion can make either argument point elsewhere.
 - `.ai/tools/review-diff.mjs` (project-setup tooling, PR #12): a hard-linked file can pass the protected-path check,
   because the check looks at the path, not the file it points to (flagged by the automated security review on
   2026-11-29). Fix upstream in project-setup: refuse any file with more than one hard link before reading it. Diffs for
@@ -219,6 +223,8 @@
 ## Cleanup
 <!-- Dead code, stale config, missing tests. -->
 
+- On every yt-dlp update, check the [literal names plan's probe rows](docs/plans/2026-12-05-ytdlp-literal-names.md)
+  against the real yt-dlp executable. Use a local `--load-info-json` fixture, run offline and skip the check when the executable is absent.
 - Two `project-setup` copies are visible to Claude Code on the maintainer's machine (a user copy 3.2.0 and a
   claude.ai-synced 3.1.0). The synced one was set to off in the user settings on 2026-11-24, but a session on
   2026-11-29 still listed both. Keep one, so later runs cannot load the older copy.

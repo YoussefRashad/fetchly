@@ -24,12 +24,12 @@ a stream, cookies may appear on ffmpeg's command line. File lifetime and cleanup
 |---|---|---|
 | Link probe (`probeArgs`) | `-J --flat-playlist --no-warnings [--add-headers Referer:<r>] [--add-headers User-Agent:<ua>] -- <url>`, run with `spawn`, 64 MiB stdout cap | 30 s; on "unsupported site" or a generic direct link, falls back to an HTTP Range probe (20 s) |
 | Height probe (`heightProbeArgs`) | `-J --no-playlist --no-warnings [--add-headers Referer:<r>] [--add-headers User-Agent:<ua>] -- <url>`, before a Best download with no known height | 30 s |
-| Download (`downloadArgs`) | `--no-playlist --newline --progress --no-warnings --continue --no-overwrites --retries 3`, `--ffmpeg-location`, `-P <dir> -o <base>.%(ext)s`, a `FETCHLY_PROGRESS` progress template, `--print after_move:FETCHLY_FILE ...`, format and merge flags, optional subtitles and `--limit-rate`, then the optional `--add-headers Referer:<r>` and `--add-headers User-Agent:<ua>` elements, then `-- <url>` | none (stopped by the user or the queue) |
+| Download (`downloadArgs`) | `--no-playlist --newline --progress --no-warnings --continue --no-overwrites --retries 3`, `--ffmpeg-location`, `-o <literal dir\base>.%(ext)s`, a `FETCHLY_PROGRESS` progress template, `--print after_move:FETCHLY_FILE ...`, format and merge flags, optional subtitles and `--limit-rate`, then the optional `--add-headers Referer:<r>` and `--add-headers User-Agent:<ua>` elements, then `-- <url>` | none (stopped by the user or the queue) |
 
 **Plain-file mode.** For a file job that used cookies, `plainFileArgs` runs yt-dlp on one
 connection with `--use-extractors generic`, `--fixup never` and `--continue`. It never passes
-`--no-part`. The output template names the exact destination file, with literal percent signs
-escaped. This mode skips the height check, format selection, merge, subtitles and downloader
+`--no-part`. It passes the folder and full file name together through `literalTemplate`, so yt-dlp treats
+`$`, `%` and a leading `~` literally. This mode skips the height check, format selection, merge, subtitles and downloader
 override. A zero exit succeeds only if that destination is a regular file. A stop keeps partial
 data. Discard removes only the job's `.part` and `.ytdl` files after stopping it.
 
@@ -81,6 +81,7 @@ merging). If yt-dlp exits 0 without printing a path, the engine looks for `<base
 - Retry and resume reuse the partial data: `--continue`, a fixed `baseName`, and the height probe is skipped once
   bytes have arrived. A stop keeps the partial files. This is resume from the same output name, not a proven
   idempotent operation against the site; a site change between attempts can still fail the job.
+  A download started under an expanded name before this change starts over under the literal name when resumed.
 
 ## Stop and cancel
 

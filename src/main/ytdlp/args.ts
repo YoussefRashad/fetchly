@@ -12,6 +12,30 @@ const PROGRESS_TEMPLATE = `download:${PROGRESS_PREFIX} %(progress.downloaded_byt
 const PRINT_FILE = `after_move:${FILE_PREFIX} %(height)s %(filepath)s`;
 
 /**
+ * Two template fields that yield nothing. Two, not one: every `%` of an escaped text then stays in a closed pair, so
+ * a lone field's `%` can never pair with a later `%` and let a `%NAME%` expand.
+ */
+const E = '%(fetchly_nothing|)s%(fetchly_nothing|)s';
+
+/**
+ * The `-o` value under which yt-dlp writes exactly `text` (callers append `.%(ext)s` themselves). yt-dlp runs
+ * expanduser and expandvars on `-o` before it fills the fields, so a `$NAME`, `${NAME}`, `%NAME%` or leading `~`
+ * would become an environment path, and `$$` has no plain escape there. The result starts with E (no leading `~`
+ * home folder, no leading `TYPE:` typed template); then, in one pass, `%` becomes `%%` and `$` becomes `$` + E (a
+ * `$` before a `%` is copied as a plain `$`). One pass so E's own `%` is never doubled; never `replaceAll('$', '$$')`
+ * (in a JS replacement `$$` is one `$`).
+ */
+export function literalTemplate(text: string): string {
+  let out = E;
+  for (const c of text) {
+    if (c === '%') out += '%%';
+    else if (c === '$') out += `$${E}`;
+    else out += c;
+  }
+  return out;
+}
+
+/**
  * The headers a start may send, each checked again whatever its source: a Referer only when it equals its own
  * reduction (reduceReferer), a User-Agent only when isUserAgent; any other value, a non-string included, becomes
  * null. Reads `referer` and `userAgent` only. Never throws.
@@ -118,11 +142,10 @@ export function downloadArgs(o: DownloadOptions): string[] {
     '3',
     '--ffmpeg-location',
     o.ffmpegPath,
-    '-P',
-    o.dir,
     '-o',
-    // A literal % in the title must not be read as a template field.
-    `${o.baseName.replaceAll('%', '%%')}.%(ext)s`,
+    // No -P: the folder and the name reach yt-dlp literally, through the one escape of literalTemplate. join cannot
+    // leave the folder: baseName is one segment, never `.` or `..`.
+    `${literalTemplate(join(o.dir, o.baseName))}.%(ext)s`,
     '--progress-template',
     PROGRESS_TEMPLATE,
     '--print',
@@ -156,9 +179,9 @@ export interface PlainFileOptions {
 
 /**
  * A5 C25: yt-dlp as a plain-file downloader (a file job with a one-shot sign-in): the generic extractor only, no
- * post-processing, resumable partial data (`--continue`, the `.part` file kept), the exact output name with every `%`
- * doubled so it is never read as a template field. Never `--no-part`, a format, a merge, a remux, an extraction,
- * ffmpeg or subtitles; no `--downloader`.
+ * post-processing, resumable partial data (`--continue`, the `.part` file kept), the folder and the exact output name
+ * passed literally through literalTemplate (no template field, no `$`, `%` or leading `~` expansion). Never
+ * `--no-part`, a format, a merge, a remux, an extraction, ffmpeg or subtitles; no `--downloader`.
  */
 export function plainFileArgs(o: PlainFileOptions): string[] {
   const args = [
@@ -174,7 +197,8 @@ export function plainFileArgs(o: PlainFileOptions): string[] {
     '--fixup',
     'never',
     '-o',
-    join(o.dir, o.fileName).replaceAll('%', '%%'),
+    // fileName is never `.` or `..`, so join cannot leave the folder.
+    literalTemplate(join(o.dir, o.fileName)),
     '--progress-template',
     PROGRESS_TEMPLATE,
     '--print',
