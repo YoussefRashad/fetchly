@@ -4,7 +4,7 @@ import { extname, join, win32 } from 'node:path';
 import { ERROR_TEXT, SAVE_FAILED_PREFIX } from '../../shared/errors';
 import type { AddRequest, Group, GroupVerb, Job, JobVerb, Result, Settings, Snapshot } from '../../shared/types';
 import { ExtrasError, type Engine, type EngineEvent, type RunExtras } from '../engines/engine';
-import { dirKey, freeName, itemBaseName, nameConflicts, sanitizeName } from '../naming';
+import { dirKey, folderName, freeName, itemBaseName, nameConflicts } from '../naming';
 import { ACTIVE, canApply, transition, type JobEvent } from './state';
 import type { Store } from './store';
 import { isUsableDoneName } from './validate';
@@ -274,7 +274,7 @@ export class Queue {
       this.jobs.push(job);
     } else {
       // The folder name is not made unique: adding a playlist twice puts both in one folder.
-      const group: Group = { id: randomUUID(), title: probe.title, url: req.url, dir: join(req.dir, sanitizeName(probe.title)), createdAt };
+      const group: Group = { id: randomUUID(), title: probe.title, url: req.url, dir: join(req.dir, folderName(probe.title)), createdAt };
       const selected = req.selectedIndexes === null ? null : new Set(req.selectedIndexes);
       // Pad by the size of the whole playlist so numbers match the site whatever was selected.
       const total = probe.entries.reduce((max, e) => Math.max(max, e.index), 0);

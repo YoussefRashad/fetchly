@@ -3,18 +3,26 @@ import * as fs from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createCookieFiles, netscape } from '../../src/main/logins/cookieFile';
+import { createCookieFiles, JAR_MARKER, JAR_MAX_BYTES, netscape } from '../../src/main/logins/cookieFile';
 import { cookie } from './fixtures';
 
 const deps = {
   randomBytes, openSync: fs.openSync, writeSync: fs.writeSync, closeSync: fs.closeSync,
-  rmSync: fs.rmSync, readdirSync: fs.readdirSync, lstatSync: fs.lstatSync, statSync: fs.statSync, jobDirs: () => []
+  rmSync: fs.rmSync, readdirSync: fs.readdirSync, lstatSync: fs.lstatSync, statSync: fs.statSync, readSync: fs.readSync
 };
+const marker = '# Netscape HTTP Cookie File\n# Fetchly one-shot cookie jar v1\n';
+const cap = 1_048_576;
+
 describe('C18 Netscape format', () => {
+  it('exports the complete two-line prefix and the byte limit', () => {
+    expect(JAR_MARKER).toBe(marker);
+    expect(JAR_MAX_BYTES).toBe(cap);
+    expect(netscape([])).toBe(marker);
+  });
   it('writes ordered LF-terminated rows and all seven columns', () => {
     expect(netscape([cookie, { ...cookie, hostOnly: false, secure: false, httpOnly: true, expires: 37, name: '', path: '/p' },
       { ...cookie, hostOnly: false, domain: '.a.example' }])).toBe([
-        '# Netscape HTTP Cookie File', 'a.example\tFALSE\t/\tTRUE\t0\ta5-fixture-name\tfixture-marker',
+        '# Netscape HTTP Cookie File', '# Fetchly one-shot cookie jar v1', 'a.example\tFALSE\t/\tTRUE\t0\ta5-fixture-name\tfixture-marker',
         '#HttpOnly_.a.example\tTRUE\t/p\tFALSE\t37\t\tfixture-marker',
         '.a.example\tTRUE\t/\tTRUE\t0\ta5-fixture-name\tfixture-marker', '',
       ].join('\n'));
@@ -78,121 +86,70 @@ describe('C18/C29 temporary files', () => {
   });
   const jar = (digit: string) => `c-${digit.repeat(32)}.txt`;
 
-  describe('sweep guard for queued destinations', () => {
+  it.each([0, 1])('enforces the encoded write limit at cap + %i bytes', extra => {
+    const row = { ...cookie, value: '' };
+    // A multibyte value keeps the character count below the cap even when the byte count exceeds it.
+    const room = cap + extra - Buffer.byteLength(netscape([row]));
+    row.value = 'é'.repeat(Math.floor(room / 2)) + 'x'.repeat(room % 2);
+    const open = vi.fn(fs.openSync);
+    const files = createCookieFiles(root, { ...deps, openSync: open });
+    if (extra === 0) {
+      const path = files.write([row]);
+      expect(fs.statSync(path).size).toBe(cap);
+      files.sweep();
+      expect(fs.existsSync(path)).toBe(false);
+    } else {
+      expect(() => files.write([row])).toThrow(/^cookie file not written$/u);
+      expect(open).not.toHaveBeenCalled();
+      expect(fs.readdirSync(root)).toEqual([]);
+    }
+  });
+
+  describe('sweep root identity', () => {
     const jars = [jar('a'), jar('b')];
     const sweepId = { dev: 1n, ino: 2n };
-    const otherId = { dev: 1n, ino: 3n };
     type Identity = Pick<fs.BigIntStats, 'dev' | 'ino'>;
 
     function statFor(lookup: (path: fs.PathLike) => Identity): typeof fs.statSync {
       // Only the two bigint identity fields are relevant to this guard.
       return lookup as typeof fs.statSync;
     }
-    function failedStatAt(folder: string, code: string | undefined) {
-      return statFor(path => {
-        if (path === folder) throw Object.assign(Error(), { code });
-        return sweepId;
-      });
-    }
     function remainingJars() {
       return jars.filter(name => fs.existsSync(join(root, name)));
     }
     beforeEach(() => {
-      for (const name of jars) fs.writeFileSync(join(root, name), 'keep');
-    });
-
-    it.each([
-      ['returns null', (): null => null],
-      ['throws', () => { throw Error('queue unavailable'); }],
-    ] as const)('keeps every jar when jobDirs %s', (_condition, jobDirs) => {
-      createCookieFiles(root, { ...deps, jobDirs }).sweep();
-      expect(remainingJars()).toEqual(jars);
-    });
-
-    it('keeps every jar for a matching spelling despite case, trailing separator and distinct stat identities', () => {
-      const jobDirs = () => [root.toUpperCase() + '\\'];
-      const statSync = statFor(path => path === root ? sweepId : otherId);
-      createCookieFiles(root, { ...deps, jobDirs, statSync }).sweep();
-      expect(remainingJars()).toEqual(jars);
-    });
-
-    describe.each(['ENOENT', 'distinct ids'])('when stat of a rewritten job folder gives %s', result => {
-      it.each([
-        ['trailing U+0085', 'other\u0085'], ['trailing dot', 'other.'], ['trailing space', 'other '],
-        ['percent', '%TEMP%'], ['dollar', '$HOME'], ['leading tilde', '~/other'],
-        ['extended path', '\\\\?\\C:\\other'],
-      ])('keeps every jar for a later job with %s', (_spelling, folder) => {
-        const jobDirs = () => ['ordinary', folder];
-        const statSync = statFor(path => {
-          if (path === folder && result === 'ENOENT') throw Object.assign(Error(), { code: 'ENOENT' });
-          return path === root ? sweepId : otherId;
-        });
-        createCookieFiles(root, { ...deps, jobDirs, statSync }).sweep();
-        expect(remainingJars()).toEqual(jars);
-      });
-    });
-
-    it('keeps every jar for a later destination with the same bigint identity under a different name', () => {
-      const alias = join(root, 'alias');
-      const other = join(root, 'other');
-      const stat = vi.fn((path: fs.PathLike) => path === other ? otherId : sweepId);
-      createCookieFiles(root, { ...deps, jobDirs: () => [other, alias], statSync: statFor(stat) }).sweep();
-      expect(remainingJars()).toEqual(jars);
-      for (const path of [root, alias]) expect(stat).toHaveBeenCalledWith(path, { bigint: true });
+      for (const name of jars) fs.writeFileSync(join(root, name), marker);
     });
 
     it.each(['ENOENT', 'ENOTDIR', 'EACCES'])('keeps every jar when sweep folder stat throws %s', code => {
-      const statSync = failedStatAt(root, code);
-      createCookieFiles(root, { ...deps, statSync }).sweep();
+      const io = { ...deps, statSync: () => { throw Object.assign(Error(), { code }); } };
+      const list = vi.spyOn(io, 'readdirSync');
+      createCookieFiles(root, io).sweep();
+      expect(list).not.toHaveBeenCalled();
       expect(remainingJars()).toEqual(jars);
     });
 
-    it.each([
-      ['sweep', 'dev'], ['sweep', 'ino'], ['job', 'dev'], ['job', 'ino'],
-    ] as const)('keeps every jar when the %s folder reports zero %s', (folder, field) => {
-      const job = join(root, 'other');
-      const unknown = folder === 'sweep' ? root : job;
-      const statSync = statFor(path => path === unknown ? { ...otherId, [field]: 0n } : sweepId);
-      createCookieFiles(root, { ...deps, statSync, jobDirs: () => [job] }).sweep();
+    it.each(['dev', 'ino'] as const)('keeps every jar when the sweep folder reports zero %s', field => {
+      const statSync = statFor(() => ({ ...sweepId, [field]: 0n }));
+      const io = { ...deps, statSync };
+      const list = vi.spyOn(io, 'readdirSync');
+      createCookieFiles(root, io).sweep();
+      expect(list).not.toHaveBeenCalled();
       expect(remainingJars()).toEqual(jars);
     });
 
-    it.each(['EACCES', 'EPERM', 'EIO', undefined])('keeps every jar when job folder stat fails with %s', code => {
-      const job = join(root, 'other');
-      const statSync = failedStatAt(job, code);
-      createCookieFiles(root, { ...deps, statSync, jobDirs: () => [job] }).sweep();
-      expect(remainingJars()).toEqual(jars);
-    });
-
-    it.each(['ENOENT', 'ENOTDIR'])('deletes both jars when job folder stat throws %s', code => {
-      const job = join(root, 'missing');
-      const statSync = failedStatAt(job, code);
-      createCookieFiles(root, { ...deps, statSync, jobDirs: () => [job] }).sweep();
-      expect(remainingJars()).toEqual([]);
-    });
-
-    it.each(['ENOENT', 'ENOTDIR'])('checks the next job after a missing destination reports %s', code => {
-      const missing = join(root, 'missing');
-      const alias = join(root, 'alias');
-      const statSync = failedStatAt(missing, code);
-      createCookieFiles(root, { ...deps, statSync, jobDirs: () => [missing, alias] }).sweep();
-      expect(remainingJars()).toEqual(jars);
-    });
-
-    it.each([
-      ['device only', { dev: 2n, ino: 2n }],
-      ['inode only', otherId],
-    ] as const)('deletes both jars when the job folder differs by %s', (_field, id) => {
-      const job = join(root, 'other');
-      fs.mkdirSync(job);
-      const statSync = statFor(path => path === job ? id : sweepId);
-      createCookieFiles(root, { ...deps, statSync, jobDirs: () => [job] }).sweep();
-      expect(remainingJars()).toEqual([]);
-    });
-
-    it('deletes both jars when the queue is empty', () => {
-      createCookieFiles(root, deps).sweep();
-      expect(remainingJars()).toEqual([]);
+    it.each([32_767, 32_768])('checks the root length boundary at %i before filesystem I/O', length => {
+      const io = { ...deps, statSync: statFor(() => sweepId) };
+      const lstat = vi.spyOn(io, 'lstatSync').mockReturnValue(fs.lstatSync(root));
+      const stat = vi.spyOn(io, 'statSync');
+      const list = vi.spyOn(io, 'readdirSync').mockReturnValue([]);
+      createCookieFiles('x'.repeat(length), io).sweep();
+      if (length === 32_767) expect(list).toHaveBeenCalledOnce();
+      else {
+        expect(lstat).not.toHaveBeenCalled();
+        expect(stat).not.toHaveBeenCalled();
+        expect(list).not.toHaveBeenCalled();
+      }
     });
 
     it.each(['dev', 'ino'] as const)('never lists the root if its %s changes after the guard read', field => {
@@ -221,7 +178,7 @@ describe('C18/C29 temporary files', () => {
     it.each(['dev', 'ino', 'link', 'stat error'] as const)(
       'stops after one delete when the root re-check encounters a transient %s change', fault => {
         const names = [...jars, jar('c')];
-        fs.writeFileSync(join(root, jar('c')), 'keep');
+        fs.writeFileSync(join(root, jar('c')), marker);
         const remove = vi.fn(fs.rmSync);
         let inspectCount = 0;
         // The fault lasts only while the second entry is being handled. Continuing would delete the third.
@@ -254,20 +211,6 @@ describe('C18/C29 temporary files', () => {
       expect(remainingJars()).toEqual([]);
       expect(stat).toHaveBeenCalledTimes(4);
       expect(stat.mock.calls).toEqual(Array.from({ length: 4 }, () => [root, { bigint: true }]));
-    });
-
-    it('reads jobDirs once per sweep and deletes both jars after the queue becomes empty', () => {
-      let destinations: readonly string[] = [root];
-      const jobDirs = vi.fn(() => destinations);
-      const files = createCookieFiles(root, { ...deps, jobDirs });
-      expect(jobDirs).not.toHaveBeenCalled();
-      files.sweep();
-      expect(remainingJars()).toEqual(jars);
-      expect(jobDirs).toHaveBeenCalledTimes(1);
-      destinations = [];
-      files.sweep();
-      expect(remainingJars()).toEqual([]);
-      expect(jobDirs).toHaveBeenCalledTimes(2);
     });
   });
 
@@ -337,19 +280,88 @@ describe('C18/C29 temporary files', () => {
     expect(fs.readFileSync(stale, 'utf8')).toBe('keep');
   });
 
+  it('does not list a regular file used as the sweep root', () => {
+    const file = join(root, 'tmp');
+    fs.writeFileSync(file, marker);
+    const io = { ...deps };
+    const list = vi.spyOn(io, 'readdirSync');
+    createCookieFiles(file, io).sweep();
+    expect(list).not.toHaveBeenCalled();
+    expect(fs.existsSync(file)).toBe(true);
+  });
+
   it('sweeps only the exact names write makes and preserves user files and near misses', () => {
     const keep = ['old.txt', 'a', 'download.zip', `c-${'a'.repeat(31)}.txt`, jar('b').toUpperCase(), jar('c') + '.part'];
-    for (const name of keep) fs.writeFileSync(join(root, name), name);
+    for (const name of keep) fs.writeFileSync(join(root, name), marker);
     const files = createCookieFiles(root, deps);
     const stale = files.write([cookie]);
     files.sweep();
     expect(fs.existsSync(stale)).toBe(false);
-    for (const name of keep) expect(fs.readFileSync(join(root, name), 'utf8')).toBe(name);
+    for (const name of keep) expect(fs.readFileSync(join(root, name), 'utf8')).toBe(marker);
   });
+
+  it.each([
+    ['only the Netscape header', '# Netscape HTTP Cookie File\n'],
+    ['a different second line', '# Netscape HTTP Cookie File\n' + 'x'.repeat(80)],
+    ['different case', marker.replace('Fetchly', 'fetchly')],
+    ['CRLF', marker.replaceAll('\n', '\r\n')],
+    ['empty', ''],
+    ['short by one byte', marker.slice(0, -1)],
+    ['one byte over the limit', marker.padEnd(cap + 1, 'x')],
+  ])('preserves a jar-shaped file with %s', (_condition, body) => {
+    const names = [jar('a'), jar('b')];
+    const path = join(root, names[0]!);
+    const valid = join(root, names[1]!);
+    fs.writeFileSync(path, body);
+    fs.writeFileSync(valid, marker);
+    const open = vi.fn(fs.openSync);
+    const close = vi.fn(fs.closeSync);
+    const list = (() => names) as unknown as typeof fs.readdirSync;
+    createCookieFiles(root, { ...deps, readdirSync: list, openSync: open, closeSync: close }).sweep();
+    expect(fs.existsSync(path)).toBe(true);
+    expect(fs.existsSync(valid)).toBe(false);
+    expect(close.mock.calls.map(([fd]) => fd)).toEqual(open.mock.results.map(result => result.value));
+    if (Buffer.byteLength(body) < Buffer.byteLength(marker) || Buffer.byteLength(body) > cap) {
+      expect(open.mock.calls.map(([file]) => file)).toEqual([valid]);
+    }
+  });
+
+  it.each(['open error', 'read error', 'short read', 'close error'])(
+    'preserves the first jar on %s and still sweeps the next one', fault => {
+      const names = [jar('a'), jar('b')];
+      const paths = names.map(name => join(root, name));
+      for (const path of paths) fs.writeFileSync(path, marker + 'body');
+      const open = vi.fn(fs.openSync);
+      const io = { ...deps };
+      const read = vi.spyOn(io, 'readSync');
+      const close = vi.fn(fs.closeSync);
+      if (fault === 'open error') open.mockImplementationOnce(() => { throw Error('denied'); });
+      if (fault === 'read error') read.mockImplementationOnce(() => { throw Error('unreadable'); });
+      if (fault === 'short read') read.mockImplementationOnce((_fd, buffer) => {
+        // Even a buffer containing the marker cannot vouch for bytes the read did not return.
+        Buffer.from(buffer.buffer, buffer.byteOffset, buffer.byteLength).write(marker);
+        return Buffer.byteLength(marker) - 1;
+      });
+      if (fault === 'close error') close.mockImplementationOnce(fd => { fs.closeSync(fd); throw Error('close failed'); });
+      const list = (() => names) as unknown as typeof fs.readdirSync;
+      createCookieFiles(root, { ...io, readdirSync: list, openSync: open, closeSync: close }).sweep();
+      expect(paths.map(path => fs.existsSync(path))).toEqual([true, false]);
+      expect(open.mock.calls).toEqual(paths.map(path => [path, 'r']));
+      const opened = open.mock.results.filter(result => result.type === 'return').map(result => result.value);
+      expect(read.mock.calls.map(([fd]) => fd)).toEqual(opened);
+      expect(close.mock.calls.map(([fd]) => fd)).toEqual(opened);
+      // Node accepts both readSync(fd, buffer, offset, length, position) and readSync(fd, buffer, options).
+      for (const args of read.mock.calls as unknown as [number, Uint8Array, number | fs.ReadOptions | undefined, number?][]) {
+        const [, buffer, offsetOrOptions, length] = args;
+        const requested = typeof offsetOrOptions === 'number' ? length : offsetOrOptions?.length ?? buffer.byteLength;
+        expect(requested).toBe(Buffer.byteLength(marker));
+      }
+    },
+  );
 
   it('removes later jars when one directory entry cannot be inspected', () => {
     const blocked = jar('a');
-    for (const name of [blocked, jar('b')]) fs.writeFileSync(join(root, name), '');
+    for (const name of [blocked, jar('b')]) fs.writeFileSync(join(root, name), marker);
     const files = createCookieFiles(root, { ...deps, lstatSync: ((path: fs.PathLike) => {
       if (path === join(root, blocked)) throw Error('access denied');
       return fs.lstatSync(path);
@@ -359,7 +371,7 @@ describe('C18/C29 temporary files', () => {
   });
   it('checks the directory entry itself before removing a jar-shaped link to a regular file', () => {
     const path = join(root, jar('a'));
-    fs.writeFileSync(path, '');
+    fs.writeFileSync(path, marker);
     // Models lstat on a file symlink without requiring Windows' Create Symbolic Links privilege.
     const link = Object.assign(Object.create(fs.lstatSync(path)), { isFile: () => false, isSymbolicLink: () => true });
     const stat = vi.fn((entry: fs.PathLike) => entry === path ? link : fs.lstatSync(entry));
@@ -374,7 +386,7 @@ describe('C18/C29 temporary files', () => {
     fs.mkdirSync(nested);
     fs.writeFileSync(child, 'keep');
     fs.symlinkSync(nested, join(root, jar('c')), 'junction');
-    for (const file of [jar('a'), jar('b')]) fs.writeFileSync(join(root, file), '');
+    for (const file of [jar('a'), jar('b')]) fs.writeFileSync(join(root, file), marker);
     const files = createCookieFiles(root, {
       ...deps, rmSync(path, options) {
         if (path === join(root, jar('a'))) throw Error('busy');

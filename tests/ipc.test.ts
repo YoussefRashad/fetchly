@@ -1576,6 +1576,19 @@ describe('with the real handlers, Queue and Store (C1, C2, C3)', () => {
 
   const reload = () => new Store(realData, REAL_DOWNLOADS).load();
 
+  it('creates the effective playlist folder and queues every item there', async () => {
+    const destination = join(realData, 'downloads');
+    const folder = join(destination, '100 Hits');
+    const { handlers, queue } = real({ reservedDir: join(realData, 'tmp') });
+    const add = vi.spyOn(queue, 'add');
+    expect(await handlers.add(request({ dir: destination, probe: { ...list, title: '100% Hits' } }))).toEqual(ACCEPTED);
+    expect(add).toHaveBeenCalledTimes(1);
+    expect(readdirSync(destination)).toEqual(['100 Hits']);
+    const { jobs, groups } = queue.snapshot();
+    expect(groups.map(group => group.dir)).toEqual([folder]);
+    expect(jobs.map(job => job.dir)).toEqual([folder, folder]);
+  });
+
   describe('C1: the loader checks a url the way IPC does', () => {
     const ITEM_URLS: [string, string][] = [
       ['a leading space', ' https://example.com/item'],
@@ -2211,6 +2224,43 @@ describe('add with a handoffId (A3, M2)', () => {
       symlinkSync(target, junction, 'junction');
       return { target, junction };
     }
+
+    it.each(['sent', 'stored'])('refuses a %s playlist titled tmp in userData before creating tmp or queueing', async origin => {
+      const reservedDir = join(dir, 'tmp');
+      const playlist = { ...list, title: 'tmp' };
+      const handoff = { ...stubSlot(), peek: () => ({ ...stored, probe: playlist }) };
+      const handlers = createHandlers({ ...deps(), reservedDir, handoff });
+      const req = origin === 'sent' ? request({ probe: playlist }) : withId(LIVE, { probe: media });
+      expect(await handlers.add(req)).toEqual(failure('Choose a download folder', 'chooseFolder'));
+      expect(existsSync(reservedDir)).toBe(false);
+      expect(added).toEqual([]);
+    });
+
+    it('returns cannotWriteFolder if the effective playlist folder cannot be created', async () => {
+      const folder = join(realpathSync.native(dir), '100 Hits');
+      const handlers = createHandlers({ ...deps(), reservedDir: join(dir, 'tmp') });
+      const fs = await vi.importActual<typeof import('node:fs')>('node:fs');
+      vi.mocked(mkdirSync).mockImplementation((path, options) => {
+        if (path === folder) throw Object.assign(Error('denied'), { code: 'EACCES' });
+        return fs.mkdirSync(path, options);
+      });
+      try {
+        const result = await handlers.add(request({ probe: { ...list, title: '100% Hits' } }));
+        expect(result).toEqual(failure('cannot write to folder', 'cannotWriteFolder'));
+        expect(added).toEqual([]);
+        expect(existsSync(folder)).toBe(false);
+      } finally {
+        vi.mocked(mkdirSync).mockImplementation(fs.mkdirSync);
+      }
+    });
+
+    it('queues a single video titled tmp in userData without making a playlist folder', async () => {
+      const reservedDir = join(dir, 'tmp');
+      const handlers = createHandlers({ ...deps(), reservedDir });
+      expect(await handlers.add(request({ probe: { ...media, title: 'tmp' } }))).toEqual(ACCEPTED);
+      expect(added.map(job => job.dir)).toEqual([dir]);
+      expect(existsSync(reservedDir)).toBe(false);
+    });
 
     it.each(['pasted link', 'one-shot hand-off'])('refuses a junction to the reserved folder for a %s', async origin => {
       const { target, junction } = junctionTo('tmp');

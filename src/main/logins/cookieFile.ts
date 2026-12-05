@@ -3,11 +3,10 @@
  * closes; and the sweep of `tmp/`. All synchronous, so a start that writes a file spawns in the same turn. No error text
  * here ever holds a cookie field; nothing is logged.
  */
-import type { closeSync, lstatSync, openSync, readdirSync, rmSync, statSync, writeSync } from 'node:fs';
+import type { closeSync, lstatSync, openSync, readdirSync, readSync, rmSync, statSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
 import type { WireCookie } from '../../shared/protocol';
-import { dirKey } from '../naming';
-import { isSpelledAsIs } from '../reservedDir';
+import { MAX_DIR_LENGTH } from '../reservedDir';
 
 /** The file I/O the cookie files use; injected so specs can make each step fail. */
 export interface CookieFileDeps {
@@ -18,10 +17,10 @@ export interface CookieFileDeps {
   rmSync: typeof rmSync;
   readdirSync: typeof readdirSync;
   lstatSync: typeof lstatSync;
-  /** Called as `statSync(path, { bigint: true })`: the volume and file id of the folder and of each job's folder. */
+  /** Called as `statSync(path, { bigint: true })`: the volume and file id of the folder. */
   statSync: typeof statSync;
-  /** The destination folder of every job in the queue (any state); null when no job list is available. */
-  jobDirs: () => readonly string[] | null;
+  /** Reads the start of a candidate file, to find Fetchly's marker. */
+  readSync: typeof readSync;
 }
 
 /** One-process cookie files in one folder. */
@@ -31,13 +30,21 @@ export interface CookieFiles {
   /** Removes the file at `path`. Idempotent; never throws. */
   remove(path: string): void;
   /**
-   * Deletes every regular file directly in the folder whose name is one `write` makes (`c-<32 hex>.txt`); no recursion,
-   * no link followed, nothing when the folder itself is a link. Never throws.
+   * Deletes every regular file directly in the folder that `write` made: a name of the form `c-<32 hex>.txt`, at most
+   * JAR_MAX_BYTES, starting with JAR_MARKER. No recursion, no link followed, nothing when the folder itself is a link,
+   * and it stops when the folder changes during the sweep. Never throws.
    */
   sweep(): void;
 }
 
 const HEADER = '# Netscape HTTP Cookie File';
+/** Line 2 of every file `write` makes: a comment yt-dlp skips, which the sweep looks for (A5 final review). */
+const MARKER_LINE = '# Fetchly one-shot cookie jar v1';
+/** The first bytes of every file `write` makes. The sweep deletes no file that does not start with exactly these. */
+export const JAR_MARKER = `${HEADER}\n${MARKER_LINE}\n`;
+const MARKER_BYTES = Buffer.from(JAR_MARKER, 'utf8');
+/** The largest file `write` makes and the sweep deletes. */
+export const JAR_MAX_BYTES = 1_048_576;
 /** A tab, CR or LF would split a row. */
 const ROW_BREAK = /[\t\r\n]/u;
 /** The fixed text of a field that cannot be written; it names no field and holds no value. */
@@ -58,7 +65,7 @@ const FIELDS: readonly (keyof WireCookie)[] = ['name', 'value', 'domain', 'hostO
  * any field holds a tab, CR or LF (C1 already refuses them; this is the defence behind it).
  */
 export function netscape(cookies: readonly WireCookie[]): string {
-  const rows = [HEADER];
+  const rows = [HEADER, MARKER_LINE];
   for (const c of cookies) {
     for (const key of FIELDS) {
       if (ROW_BREAK.test(String(c[key]))) throw new Error(NOT_WRITABLE);
@@ -92,34 +99,42 @@ export function createCookieFiles(dir: string, deps: CookieFileDeps): CookieFile
     }
   };
 
-  /**
-   * This folder's volume and file id when no job's destination may be this folder (review A5 R6 backstop), read at sweep
-   * time; null otherwise. Fail closed: null when there is no job list, when this folder's ids are unavailable, or when a
-   * job folder is spelled in a way the engines rewrite (`isSpelledAsIs`), has the same spelling, the same volume and file
-   * id, ids of 0, or ids that cannot be read for a reason other than its absence (ENOENT, ENOTDIR).
-   */
-  const sweepableId = (): { dev: bigint; ino: bigint } | null => {
+  /** This folder's volume and file id, read once per sweep; null when unavailable (an id of 0 is unknown). */
+  const rootId = (): { dev: bigint; ino: bigint } | null => {
     try {
-      const dirs = deps.jobDirs();
-      if (dirs === null) return null;
       const own = deps.statSync(dir, { bigint: true });
-      if (own.dev === 0n || own.ino === 0n) return null;
-      const blocked = dirs.some((jobDir) => {
-        // yt-dlp gets a job folder verbatim and rewrites such a spelling: the folder stat names is not the one it uses.
-        if (!isSpelledAsIs(jobDir)) return true;
-        if (dirKey(jobDir) === dirKey(dir)) return true;
-        try {
-          const st = deps.statSync(jobDir, { bigint: true });
-          return st.dev === 0n || st.ino === 0n || (st.dev === own.dev && st.ino === own.ino);
-        } catch (err) {
-          const code = (err as NodeJS.ErrnoException | null)?.code;
-          return code !== 'ENOENT' && code !== 'ENOTDIR';
-        }
-      });
-      return blocked ? null : { dev: own.dev, ino: own.ino };
+      return own.dev === 0n || own.ino === 0n ? null : { dev: own.dev, ino: own.ino };
     } catch {
       return null;
     }
+  };
+
+  /**
+   * Whether the regular file at `path` (lstat `size`) is one `write` made: within the size bounds and starting with
+   * exactly JAR_MARKER, read with one bounded read. Any failure (open, read or close) is false; the file is always closed.
+   */
+  const isOwnJar = (path: string, size: number): boolean => {
+    if (size < MARKER_BYTES.length || size > JAR_MAX_BYTES) return false;
+    let fd: number;
+    try {
+      fd = deps.openSync(path, 'r');
+    } catch {
+      return false;
+    }
+    let own: boolean;
+    try {
+      const head = Buffer.alloc(MARKER_BYTES.length);
+      const read = deps.readSync(fd, head, 0, head.length, 0);
+      own = read === head.length && head.equals(MARKER_BYTES);
+    } catch {
+      own = false;
+    }
+    try {
+      deps.closeSync(fd);
+    } catch {
+      return false; // a file that cannot be closed is left for a later sweep
+    }
+    return own;
   };
 
   /** The folder is still the plain directory whose ids the guard read: it has not been swapped since (A5 final review). */
@@ -146,6 +161,8 @@ export function createCookieFiles(dir: string, deps: CookieFileDeps): CookieFile
   return {
     write(cookies) {
       const bytes = Buffer.from(netscape(cookies), 'utf8');
+      // The sweep deletes nothing larger: a bigger file would stay in tmp/ after a crash.
+      if (bytes.length > JAR_MAX_BYTES) throw new Error(NOT_WRITTEN);
       if (!rootIsPlain()) throw new Error(NOT_WRITTEN);
       const path = join(dir, `c-${deps.randomBytes(16).toString('hex')}.txt`);
       let fd: number;
@@ -183,12 +200,12 @@ export function createCookieFiles(dir: string, deps: CookieFileDeps): CookieFile
     remove,
 
     sweep() {
+      if (dir.length > MAX_DIR_LENGTH) return;
       // A linked folder is never swept: its listing would be another folder's files.
       if (!rootIsPlain()) return;
-      // A job may download into this folder (an Add check misjudged, TODO.md A5 R6): then nothing is deleted.
-      const id = sweepableId();
+      const id = rootId();
       if (id === null) return;
-      // tmp/ (or a link above it) swapped after the guard would list and delete in another folder: each step re-checks
+      // tmp/ (or a link above it) swapped after its ids were read would list and delete in another folder: each step re-checks
       // and the sweep stops at the first change (A5 final review; a swap between a check and its call is TODO.md A5 R6).
       if (!stillSame(id)) return;
       let names: string[];
@@ -203,7 +220,10 @@ export function createCookieFiles(dir: string, deps: CookieFileDeps): CookieFile
         const path = join(dir, name);
         try {
           // lstat: the entry itself, so a link (or junction) is never followed and never removed.
-          if (!deps.lstatSync(path).isFile()) continue;
+          const entry = deps.lstatSync(path);
+          if (!entry.isFile()) continue;
+          // Only a file Fetchly wrote: a download (or anything else) given a jar name is never deleted (A5 final review).
+          if (!isOwnJar(path, entry.size)) continue;
           if (!stillSame(id)) return;
           deps.rmSync(path, { force: true });
         } catch {

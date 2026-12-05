@@ -1,5 +1,4 @@
 import { readFileSync } from 'node:fs';
-import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 
@@ -156,20 +155,21 @@ describe('C31 main composition', () => {
     expect(violations(readFileSync('src/main/index.ts', 'utf8'))).toEqual([]);
   });
 
-  it.each([null, 'jobs.json.corrupt-1'])('provides job folders before and after queue creation with recovery %s', recoveredCorrupt => {
+  it('wires readSync and statSync from node:fs into the cookie files without consulting job folders', () => {
     const sf = ts.createSourceFile('index.ts', readFileSync('src/main/index.ts', 'utf8'), ts.ScriptTarget.Latest, true);
     const main = sf.statements.filter(ts.isFunctionDeclaration).find(fn => named(fn.name, 'main'))!;
     const files = descendants(main).filter(ts.isCallExpression).find(c => named(c.expression, 'createCookieFiles'));
-    const provider = property(files?.arguments[1], 'jobDirs');
-    expect(provider).toBeDefined();
-    // Exercise the wired callback in isolation, with the same loaded state across both sweeps.
-    const loaded = { recoveredCorrupt, snapshot: { jobs: recoveredCorrupt === null ? [{ dir: 'saved' }] : [] } };
-    const scope = { loaded, lastQueue: null as { snapshot(): typeof loaded.snapshot } | null };
-    const jobDirs = runInNewContext(ts.transpile('(' + provider!.getText(sf) + ')', { target: ts.ScriptTarget.ES2022 }),
-      scope) as () => readonly string[] | null;
-    expect(jobDirs()).toEqual(recoveredCorrupt === null ? ['saved'] : null);
-    scope.lastQueue = { snapshot: () => ({ jobs: [{ dir: 'queued' }] }) };
-    expect(jobDirs()).toEqual(recoveredCorrupt === null ? ['saved', 'queued'] : null);
+    const io = files?.arguments[1];
+    expect(io && ts.isObjectLiteralExpression(io) && io.properties.some(p => named(p.name, 'jobDirs'))).toBe(false);
+    const bindings = sf.statements.filter(ts.isImportDeclaration)
+      .filter(decl => ts.isStringLiteral(decl.moduleSpecifier) && decl.moduleSpecifier.text === 'node:fs')
+      .map(decl => decl.importClause?.namedBindings);
+    for (const key of ['readSync', 'statSync']) {
+      const value = property(io, key);
+      expect(bindings.some(binding => binding && (ts.isNamedImports(binding)
+        ? binding.elements.some(spec => named(spec.propertyName ?? spec.name, key) && named(value, spec.name.text))
+        : member(value, binding.name.text, key)))).toBe(true);
+    }
   });
 });
 

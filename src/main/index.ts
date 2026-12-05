@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { closeSync, lstatSync, mkdirSync, openSync, readdirSync, rmSync, statSync, writeSync } from 'node:fs';
+import { closeSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, rmSync, statSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
 import { app, BrowserWindow, dialog, ipcMain, powerMonitor, shell, type MessageBoxOptions, type Tray } from 'electron';
 import { resolveLang, type Lang } from '../shared/i18n';
@@ -137,8 +137,6 @@ async function main(): Promise<void> {
   } catch {
     // Cookie runs fail closed: a probe stops early, a download fails and may be retried.
   }
-  /** The last queue built (wired or not, closed or not): its jobs outlive a failed wiring until the next queue. */
-  let lastQueue: Queue | null = null;
   const cookieFiles = createCookieFiles(tmpDir, {
     randomBytes,
     openSync,
@@ -148,10 +146,7 @@ async function main(): Promise<void> {
     readdirSync,
     lstatSync,
     statSync,
-    // A5 R6 backstop: every job folder, read at sweep time; the sweep of tmp/ deletes nothing while any may be tmp/.
-    // A jobs.json set aside as corrupt in this run held jobs no list shows: no list is trustworthy then (null).
-    jobDirs: () =>
-      loaded.recoveredCorrupt !== null ? null : [...loaded.snapshot.jobs, ...(lastQueue?.snapshot().jobs ?? [])].map((j) => j.dir),
+    readSync,
   });
   /** A5: the one-shot cookies held for jobs, in main memory only (C21). */
   const oneShot = createOneShot();
@@ -174,7 +169,6 @@ async function main(): Promise<void> {
     }),
     send,
     attachTray: (queue) => {
-      lastQueue = queue;
       if (tray) attachQueue(tray, queue, showWindow, lang);
     },
     onSaveState: (error) => {

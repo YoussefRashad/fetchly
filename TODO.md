@@ -99,11 +99,9 @@
   missing folder on its own under the final path of the nearest existing folder, refuses a name that lstat does not
   report as a plain folder, and queues the folder only once it exists, passes the reserved check again and resolves
   to the folder made (A5 re-review BLOCKING 2 and NON-BLOCKING 3). The queue still keeps the pathname: a junction in
-  it retargeted to `tmp/` after Add sends the download there, and a file the sweep's `c-<32 hex>.txt` pattern matches
-  can be deleted. Replacing an existing real folder of the final path with a link during Add is not covered either.
-  Both need someone who can retarget the user's own junctions (and, for the sweep, name the download). Follow-up:
-  have the sweep skip any file that is a current job's destination file (orchestrator).
-  The owner accepted these four residuals from the Codex review of `1f9eb00` on 2026-12-05, with the sweep guard below as the backstop against losing a download to a misjudged folder.
+  it retargeted to `tmp/` after Add sends the download there. Replacing an existing real folder of the final
+  path with a link during Add is also possible for someone who can retarget the user's junctions.
+  The owner accepted these four residuals from the Codex review of `1f9eb00` on 2026-12-05.
 
   - If a junction on the path to Fetchly's `userData` parent moves to the ordinary parent between planning and mkdir,
     mkdir can create the cookie folder before the final check refuses it (`src/main/reservedDir.ts:224`).
@@ -114,17 +112,14 @@
   - A U+0000 in a component cancelled by `..` passes the check. Node then refuses the yt-dlp `-P` argument at spawn
     (`src/main/reservedDir.ts:176`).
 
-  The planned sweep guard preserves every jar when any queued job uses the sweep folder, including through an alias.
-  Residuals from the final review of `a253a92`:
+  The sweep deletes only jar-named regular files within the size limit that carry Fetchly's marker.
+  Two risks remain in `sweep()` in `src/main/logins/cookieFile.ts`.
 
-  - A corrupt `jobs.json` blocks the sweep only in the run that sets it aside. A later run uses the new,
-    possibly empty list (`src/main/index.ts:152`).
-  - The root can still be swapped between the last check and `rmSync` for each jar
-    (`src/main/logins/cookieFile.ts:187`).
-  - NON-BLOCKING: `makeDownloadDir` compares the final path. If the plain folder it made is renamed away and
-    replaced by another plain folder, the replacement is queued (`src/main/reservedDir.ts:236`).
-  - NON-BLOCKING: the startup sweep checks job folders synchronously even when there are no jars.
-    An offline share can stall startup (`src/main/logins/cookieFile.ts:108`).
+  - A file can be swapped between the marker read and `rmSync`. The replacement can then be deleted.
+  - A download in `tmp/` with a jar name, within the size limit and starting with the exact marker would be swept.
+
+  The NON-BLOCKING Add finding also remains. If the plain folder `makeDownloadDir` made is renamed away and
+  replaced by another plain folder, the replacement is queued (`src/main/reservedDir.ts:236`).
 - **A5 R7 (reserved folder, no volume id).** A folder whose volume id Windows cannot give (libuv `dev` 0) is refused
   as a destination (`chooseFolder`), fail-closed (A5 re-review BLOCKING 1). A share like that cannot be a download
   folder; revisit if a user reports one.
@@ -270,17 +265,14 @@
   host-only cookie to subdomains) and R2 (yt-dlp puts cookies on ffmpeg's command line for stream downloads) were not
   probed; add manual checklist rows when A5's manual checklist is written. (4) The review-rule deviation above.
 - **A5 review (2026-11-29, decided by the orchestrator).** C29's "every regular file" is narrowed: the sweep deletes
-  only `c-<32 hex>.txt` names (the ones `write` makes), and Add refuses `tmp/` itself as a download folder
-  (`chooseFolder`), so a new download never lands where the sweep looks (A5-09). Residual: a job added before A5 to a
-  folder the user had created at `%APPDATA%etchly	mp` whose file is named exactly like a jar would be swept. A
-  `tmp/` that is itself a link or junction is neither written nor swept, and a file whose folder became a link after
-  the write is left to a later sweep (A5-08, A5-18). The reserved-folder check compares the folder each path names on
+  only marked, jar-named regular files within the size limit (A5 R6). Add refuses `tmp/` itself as a download
+  folder (`chooseFolder`, A5-09). A `tmp/` that is itself a link or junction is neither written nor swept, and a file
+  whose folder became a link after the write is left to a later sweep (A5-08, A5-18). The reserved-folder check compares the folder each path names on
   disk (the nearest existing ancestor resolved, links and junctions followed), so a junction to `tmp/` or to its parent
   is refused too; this last fix (closure review pass 2) was tested but not re-reviewed by Codex.
-- **A5 review open item (NON-BLOCKING, A5-21).** A playlist whose sanitized title is `tmp`, added with Fetchly's own
-  `%APPDATA%etchly` as the download folder, writes its items into `tmp/`. Their numbered names never match a jar
-  name, so the sweep keeps them, but they share the cookie folder. Fix: check the playlist's effective folder (as
-  `queue.ts` builds it) against the reserved folder before queue insertion. A pass-2 HTTP file-probe timeout
+- **A5-21 fixed.** Add checks and makes the effective playlist folder before queue insertion. A playlist
+  titled `tmp` under Fetchly's userData returns `chooseFolder` and leaves a missing `tmp/` uncreated.
+- A pass-2 HTTP file-probe timeout
   keeps the file probe's own `UNREACHABLE` (DR1, C17); the plan's section 8 row "Pass 2 times out: TIMED_OUT" holds
   for the yt-dlp run only (A5-04). After C7's resend with `cookies: null`, the ordinary cookie-free outcome stands:
   a gated file that redirects to HTML gives `probe_failed`, not `login_required` (A5-05). `toWireCookies` and

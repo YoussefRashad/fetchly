@@ -29,7 +29,7 @@ import type { QueueAdd } from './jobs/queue';
 import { normalizeSettings } from './jobs/store';
 import type { OneShot } from './logins/oneShot';
 import { copyQuality, everyPosition, isAbsoluteDir, isLangList, isQuality } from './jobs/validate';
-import { sanitizeFileName } from './naming';
+import { folderName, sanitizeFileName } from './naming';
 import { InvalidUrl, ProbeError } from './probe';
 import { isReservedDir, makeDownloadDir } from './reservedDir';
 import { FOUR_PAIRED_TEXT, NOT_LISTENING_TEXT, type PairingStore } from './server/pairing';
@@ -278,7 +278,10 @@ export function createHandlers(deps: HandlerDeps) {
         }
         if (!isAbsoluteDir(req.dir)) return fail('chooseFolder');
         // The cookie folder is Fetchly's own: a download there could be swept (review A5-09).
-        if (deps.reservedDir !== undefined && isReservedDir(req.dir, deps.reservedDir)) return fail('chooseFolder');
+        // A playlist downloads into a folder named after its title: that folder is checked and made too (A5-21).
+        const folders = probe.kind === 'playlist' ? [req.dir, join(req.dir, folderName(probe.title))] : [req.dir];
+        const reserved = deps.reservedDir;
+        if (reserved !== undefined && folders.some((folder) => isReservedDir(folder, reserved))) return fail('chooseFolder');
         if (!isLangList(req.subtitleLangs)) return fail('subtitleLangs');
         let quality: Quality | null = null;
         if (probe.kind !== 'file') {
@@ -305,9 +308,11 @@ export function createHandlers(deps: HandlerDeps) {
           }
         } else {
           // One folder at a time, no link followed, and `dir` checked again once made (A5 re-review, pass 3).
-          const made = makeDownloadDir(req.dir, deps.reservedDir);
-          if (made === 'cannotWrite') return fail('cannotWriteFolder');
-          if (made === 'refused') return fail('chooseFolder');
+          for (const folder of folders) {
+            const made = makeDownloadDir(folder, deps.reservedDir);
+            if (made === 'cannotWrite') return fail('cannotWriteFolder');
+            if (made === 'refused') return fail('chooseFolder');
+          }
         }
         const queued: QueueAdd = {
           url,

@@ -36,6 +36,7 @@ import { createHandlers, type HandlerDeps } from '../src/main/ipc';
 import { Queue } from '../src/main/jobs/queue';
 import { Store } from '../src/main/jobs/store';
 import { parseSnapshotFile } from '../src/main/jobs/validate';
+import { JAR_MARKER } from '../src/main/logins/cookieFile';
 import { InvalidUrl, ProbeError, probeUrl, validateUrl as realValidateUrl, type ProbeHeaders } from '../src/main/probe';
 import { parseProbe } from '../src/main/ytdlp/parse';
 import type { Handoff } from '../src/shared/protocol';
@@ -978,7 +979,7 @@ it.each(['absent','stale file','mkdir failure'])('C29 startup with %s still wire
   const tmp = join(dir,'tmp');
   if (mode === 'stale file') {
     mkdirSync(tmp);
-    writeFileSync(join(tmp, `c-${'a'.repeat(32)}.txt`), 'orphan');
+    writeFileSync(join(tmp, `c-${'a'.repeat(32)}.txt`), JAR_MARKER);
     writeFileSync(join(tmp, 'old.txt'), 'user download');
   }
   if (mode === 'mkdir failure') writeFileSync(tmp,'occupied');
