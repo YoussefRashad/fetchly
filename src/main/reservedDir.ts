@@ -104,6 +104,10 @@ function locate(dir: string, fs: DirFs): Located {
       const real = fs.realpath(at);
       const target = fs.stat(at);
       if (!target.isDirectory() || target.ino === 0n || target.dev === 0n) return UNKNOWN;
+      // realpath and stat are two lookups: a link retargeted between them would pair one folder's final path with
+      // another's ids. The final path must name the folder whose ids were read (A5 re-review, fresh pass B1).
+      const named = fs.stat(real);
+      if (named.dev !== target.dev || named.ino !== target.ino) return UNKNOWN;
       names.reverse();
       return { kind: 'found', real, dev: target.dev, ino: target.ino, missing: names.map(fold), names };
     } catch {
@@ -142,8 +146,32 @@ export function creationPath(dir: string, reserved: string, fs: DirFs = nodeDirF
   return at === null ? null : win32.join(at.real, ...at.names);
 }
 
+/** A drive spelling (`C:`), the only place a colon may stand. */
+const DRIVE = /^[A-Za-z]:$/u;
+/** Characters yt-dlp's sanitize_path replaces in a path part on Windows (`<>:"|?*`), and Win32 refuses. */
+const REWRITTEN_CHAR = /[<>:"|?*]/u;
+
+/**
+ * Whether the download engines use `dir` as spelled (A5 re-review, fresh pass B2). The check compares the folder Windows
+ * resolves; yt-dlp gets `dir` verbatim as `-P` and first strips the whole string, expands `~`, `%VAR%` and `$VAR`,
+ * then replaces a part's trailing dot or space and `<>:"|?*` with `#`. So `…\tmp ` (an existing folder) becomes
+ * `…\tmp` there. Refused, existing or missing: surrounding white space, `%`, `$`, a leading `~`, an extended or
+ * device prefix (`\\?\`, `\\.\`), and any part (but `.` and `..`) that ends in a dot or white space or holds
+ * `<>:"|?*`, except the drive.
+ */
+export function isSpelledAsIs(dir: string): boolean {
+  if (dir !== dir.trim() || /[%$]/u.test(dir) || dir.startsWith('~')) return false;
+  if (/^[\\/]{2}[?.][\\/]/u.test(dir)) return false;
+  return dir.split(/[\\/]/u).every((part, i) => {
+    if (part === '' || part === '.' || part === '..') return true;
+    if (i === 0 && DRIVE.test(part)) return true;
+    return !/[.\s]$/u.test(part) && !REWRITTEN_CHAR.test(part);
+  });
+}
+
 /** `dir` located when it is not (and cannot be) the reserved folder; null otherwise. */
 function plan(dir: string, reserved: string, fs: DirFs): (Located & { kind: 'found' }) | null {
+  if (!isSpelledAsIs(dir)) return null;
   if (dirKey(dir) === dirKey(reserved)) return null;
   const a = locate(dir, fs);
   if (a.kind === 'unknown') return null;

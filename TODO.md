@@ -112,6 +112,17 @@
 - **A5 re-review NON-BLOCKING 2.** A current-drive-rooted destination (`\downloads`) passes `isAbsoluteDir`; the check
   resolves it on the current drive, but the queue stores `\downloads` as sent, which can name another folder after a
   restart. Require a fully qualified destination at Add, or pass the resolved path through check, mkdir and queue.
+- **A5 fresh review NON-BLOCKING 1 (case-sensitive folders).** `makeDownloadDir` (`src/main/reservedDir.ts`) accepts the
+  made folder when `dirKey(now.real) === dirKey(at)`, a lower-cased compare. In a per-directory case-sensitive tree, a
+  junction moved during Add between two sibling trees whose names differ only by case, with the leaf existing in
+  both, can pass. Keep the volume and file id of the made or accepted leaf and compare them with the final folder;
+  give the regression fixture both leaves.
+- **A5 fresh review NON-BLOCKING 2 (separate failure specs).** Done in the same commit: `tests/reservedDir.test.ts`
+  injects `stat` failing after `realpath` worked, and `lstat` failing right after `mkdir` and after EEXIST.
+- **A5 R8 (folder spellings refused).** `isSpelledAsIs` refuses (`chooseFolder`) a destination the engines would read
+  differently: surrounding white space, `%`, `$`, a leading `~`, a `\\?\` or `\\.\` prefix, and a part ending in a dot
+  or white space or holding `<>:"|?*` (A5 fresh review BLOCKING 2). A real folder like `C:\Games$` or `D:\100%` cannot
+  be a download folder; revisit if a user reports one (escape for yt-dlp instead of refusing).
 
 ## Inconsistencies
 <!-- Pattern / naming / config deviations. -->

@@ -3,6 +3,7 @@ import { dirKey } from '../src/main/naming';
 import {
   creationPath,
   isReservedDir,
+  isSpelledAsIs,
   makeDownloadDir,
   MAX_DIR_LENGTH,
   MAX_MISSING_PARTS,
@@ -196,7 +197,7 @@ describe('isReservedDir', () => {
 
 describe('creationPath', () => {
   it('the final path of the nearest existing ancestor plus the missing folders as spelled', () => {
-    const { fs } = fakeFs({ ...DATA, 'C:\\j': dir('C:\\dl', 30n) });
+    const { fs } = fakeFs({ ...DATA, 'C:\\j': dir('C:\\dl', 30n), 'C:\\dl': dir('C:\\dl', 30n) });
     expect(creationPath('C:\\j\\New\\Sub', RESERVED, fs)).toBe('C:\\dl\\New\\Sub');
     expect(creationPath('C:\\j', RESERVED, fs)).toBe('C:\\dl');
   });
@@ -296,5 +297,107 @@ describe('makeDownloadDir', () => {
       { before: (_path, t) => t.set(dirKey('C:\\j'), dir('C:\\data', 10n)) },
     );
     expect(makeDownloadDir('C:\\j\\tmp', RESERVED, fs)).toBe('refused');
+  });
+});
+
+describe('locate pairs one folder only (A5 re-review, fresh pass B1)', () => {
+  it('refuses when the final path names a folder other than the one whose ids were read', () => {
+    // C:\j was followed to ids 7/50, but realpath gave a UNC spelling of C:\data (ids 7/10), the reserved parent.
+    const { fs } = fakeFs({ ...DATA, 'C:\\j': dir('\\\\host\\data', 50n), '\\\\host\\data': dir('\\\\host\\data', 10n) });
+    expect(isReservedDir('C:\\j\\tmp', RESERVED, fs)).toBe(true);
+    expect(isReservedDir('C:\\j\\videos', RESERVED, fs)).toBe(true);
+  });
+
+  it('refuses when only the volume id differs between the final path and the followed folder', () => {
+    const { fs } = fakeFs({ ...DATA, 'C:\\j': dir('\\\\host\\data', 10n, 8n), '\\\\host\\data': dir('\\\\host\\data', 10n) });
+    expect(isReservedDir('C:\\j\\videos', RESERVED, fs)).toBe(true);
+  });
+
+  it('refuses when the final path cannot be looked up', () => {
+    const { fs } = fakeFs({ ...DATA, 'C:\\j': dir('C:\\gone', 30n) });
+    expect(isReservedDir('C:\\j\\videos', RESERVED, fs)).toBe(true);
+  });
+
+  it('refuses when stat fails after realpath worked (NON-BLOCKING 2)', () => {
+    const base = fakeFs({ ...DATA, 'C:\\dl': dir('C:\\dl', 30n) }).fs;
+    const fs: DirFs = {
+      ...base,
+      stat(path) {
+        if (dirKey(path) === dirKey('C:\\dl')) throw errno('EACCES');
+        return base.stat(path);
+      },
+    };
+    expect(base.realpath('C:\\dl')).toBe('C:\\dl');
+    expect(isReservedDir('C:\\dl\\videos', RESERVED, fs)).toBe(true);
+  });
+});
+
+describe('isSpelledAsIs (A5 re-review, fresh pass B2)', () => {
+  it.each([
+    'C:\\downloads',
+    'C:\\Users\\me\\Videos\\New folder',
+    'C:/downloads/sub',
+    'C:\\a\\.\\b',
+    'C:\\a\\..\\b',
+    '\\\\host\\share\\dl',
+    'C:\\',
+    'C:\\name.with.dots\\x',
+  ])('accepts %s', (d) => {
+    expect(isSpelledAsIs(d)).toBe(true);
+  });
+
+  it.each([
+    ['a trailing space on the leaf', 'C:\\data\\tmp '],
+    ['a trailing dot on the leaf', 'C:\\data\\tmp.'],
+    ['a trailing space mid-path', 'C:\\data \\tmp'],
+    ['a trailing tab', 'C:\\data\\tmp\t'],
+    ['leading white space', ' C:\\data'],
+    ['a %VAR%', 'C:\\%APPDATA%\\x'],
+    ['a $VAR', 'C:\\$HOME\\x'],
+    ['a leading ~', '~\\Downloads'],
+    ['an extended prefix', '\\\\?\\C:\\data\\tmp'],
+    ['a device prefix', '\\\\.\\C:\\data'],
+    ['a device prefix with no drive', '\\\\.\\UNC\\host\\share\\dl'],
+    ['a forward-slash device prefix', '//./pipe/dl'],
+    ['a stream colon', 'C:\\data\\tmp:x'],
+    ['a colon mid-path', 'C:\\a\\C:\\b'],
+    ['a wildcard', 'C:\\data\\t?p'],
+    ['an angle bracket', 'C:\\data\\<tmp>'],
+    ['a pipe', 'C:\\data\\a|b'],
+    ['a double quote', 'C:\\data\\"tmp"'],
+  ])('refuses %s', (_name, d) => {
+    expect(isSpelledAsIs(d)).toBe(false);
+  });
+
+  it('refuses an existing folder the engine would read as the reserved folder', () => {
+    // An existing `tmp ` (made through \\?\) has its own ids; yt-dlp strips -P and writes to `tmp`.
+    const { fs } = fakeFs({ ...DATA, 'C:\\data\\tmp ': dir('C:\\data\\tmp ', 60n) });
+    expect(isReservedDir('C:\\data\\tmp ', RESERVED, fs)).toBe(true);
+    expect(makeDownloadDir('C:\\data\\tmp ', RESERVED, makeFs({ ...DATA, 'C:\\data\\tmp ': dir('C:\\data\\tmp ', 60n) }).fs)).toBe('refused');
+  });
+});
+
+describe('makeDownloadDir lstat failure (NON-BLOCKING 2)', () => {
+  it.each([
+    ['after mkdir', false],
+    ['after EEXIST', true],
+  ])('refuses, and makes no child, when lstat fails right %s', (_name, taken) => {
+    const v = 'C:\\data\\v';
+    const made = makeFs(DATA, {
+      // EEXIST: someone made `v` first.
+      before: (path, t) => {
+        if (taken && dirKey(path) === dirKey(v)) t.set(dirKey(v), dir(v, 70n));
+      },
+    });
+    const fs: MakeFs = {
+      ...made.fs,
+      lstat(path) {
+        // The check's lstat calls run before any mkdir; the one after making `v` fails.
+        if (made.made.length > 0 && dirKey(path) === dirKey(v)) throw errno('EACCES');
+        return made.fs.lstat(path);
+      },
+    };
+    expect(makeDownloadDir('C:\\data\\v\\w', RESERVED, fs)).toBe('refused');
+    expect(made.made).toEqual([v]);
   });
 });

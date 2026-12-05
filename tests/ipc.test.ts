@@ -2373,6 +2373,22 @@ describe('add with a handoffId (A3, M2)', () => {
       expect(added.map(job => job.dir)).toEqual([folder]);
     });
 
+    it.each([
+      ['a trailing space', (d: string) => `${d} `],
+      ['a trailing dot mid-path', (d: string) => join(`${d}.`, 'x')],
+      ['an extended prefix', (d: string) => `\\\\?\\${d}`],
+      ['a %VAR%', (d: string) => join(d, '%TEMP%')],
+    ])('refuses a folder spelled with %s, which the engines read differently (A5 re-review B2)', async (_name, spell) => {
+      const reservedDir = join(realpathSync.native(dir), 'tmp');
+      mkdirSync(reservedDir);
+      const handlers = createHandlers({ ...deps(), reservedDir });
+      vi.mocked(mkdirSync).mockClear();
+
+      expect(await handlers.add(request({ dir: spell(reservedDir) }))).toEqual(failure('Choose a download folder', 'chooseFolder'));
+      expect(mkdirSync).not.toHaveBeenCalled();
+      expect(added).toEqual([]);
+    });
+
     it('queues a subfolder under a junction to the reserved folder', async () => {
       const { target, junction } = junctionTo('tmp');
       const folder = join(junction, 'downloads');
