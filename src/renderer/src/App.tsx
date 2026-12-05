@@ -106,11 +106,14 @@ export function App() {
       const step = receiveStep(prevSnapshot.current, next, cancelMarks.current);
       prevSnapshot.current = next;
       cancelMarks.current = step.marks;
+      if (
+        isDocumentHidden(document.visibilityState) &&
+        (toastsRef.current.shown.length > 0 || toastsRef.current.waiting.length > 0)
+      ) {
+        hideToasts();
+      }
       if (step.events.length > 0) {
         if (isDocumentHidden(document.visibilityState)) {
-          if (toastsRef.current.shown.length > 0 || toastsRef.current.waiting.length > 0) {
-            hideToasts();
-          }
           held.current = holdHidden(held.current, step.events, seenAt);
         } else {
           updateToasts(toastArrive(toastsRef.current, step.events.map((event) => ({ event, seenAt })), seenAt));

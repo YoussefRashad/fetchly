@@ -52,7 +52,12 @@
 - Lanes C6 review NON-BLOCKING (Codex, `1031e1c`). The window uses the default session
   (`src/main/index.ts:55`), so Chromium's disk HTTP cache can retain a cacheable thumbnail. Amendment 2 A3
   accepts this provisionally. The owner can opt for an in-memory session partition for the window. Probe that
-  main-process change before adopting it.
+  main-process change before adopting it. The Add sheet loads a media probe's thumbnail before the user chooses
+  Download, so the owner's cache decision should also cover images retained after the user closes a probe
+  without adding a job.
+- Lanes C6 review NON-BLOCKING (`96de71f`). The `receive` case in `tests/renderer/toastAmendment2.test.ts:142`
+  still passes when the pending-hide check is nested under the events-count guard. Add a behavioural test
+  that receives a hidden snapshot with no new finish and verifies that its one waiting toast is held.
 
 - A4 review #8 (R1). The add dialog shows the title or file name, so a previous video with the new page's title
   is indistinguishable. Show the resolved address the dialog already receives (`src/renderer/src/components/AddDialog.tsx:94`).
