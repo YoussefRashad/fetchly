@@ -31,6 +31,8 @@
 - A4 Y6. The recent-set check runs on the response. An eligible outgoing request can already occupy a bounded
   Referer-map entry even if the response is later excluded or recognised as a repeat
   (`extension/src/lib/candidates.ts`, `onSendHeaders` and `onHeadersReceived`). Confirm the performance expectation in M11.
+- **OPEN (pre-existing, separate PR).** Fetchly escapes only `%` in title-derived parts of yt-dlp's `-o` template. yt-dlp expands `$VAR` (also `%VAR%` on Windows), so a title such as `$TEMP` can send output to an absolute path outside the chosen folder.
+  Make those parts literal in both builders and test a `$` expression in the media basename (`src/main/jobs/queue.ts:269`, `src/main/ytdlp/args.ts:125`) and the one-shot plain-file name (`src/main/ytdlp/args.ts:177`).
 
 ## Missing Information
 <!-- Could not be inferred from code. -->
@@ -143,6 +145,15 @@
     before that job writes its file (`src/main/ipc.ts:312`).
   - Re-adding an older playlist with `%` or `$` in its title can create a second folder, such as `100 Hits`
     beside `100% Hits`. Stored groups keep their original folder (`src/main/jobs/queue.ts:277`).
+
+  The owner accepted these four residuals from the final Codex review of `3c85b17` on 2026-12-05.
+
+  - **BLOCKING 1.** Add checks `touchesAppData` (`src/main/ipc.ts:292`) before `makeDownloadDir` (`src/main/ipc.ts:320`). If a parent junction moves to Fetchly's data folder between the calls, mkdir can create a `jobs.json.tmp` folder and subsequent `jobs.json` saves fail.
+    This is the same race as the reserved-folder check above. A possible fix is to check the data-folder policy inside `makeDownloadDir`'s plans (`src/main/reservedDir.ts:217-236`).
+  - **NON-BLOCKING.** `touchesAppData` calls `isReservedDir` for every store-named ancestor. Repeated `jobs.json` components cause repeated synchronous lookups on the main thread (`src/main/reservedDir.ts:264`).
+  - **NON-BLOCKING.** At close, `remove` checks only that `tmp/` is a plain directory. If another plain `tmp/` replaces it, `remove` can delete a same-named unmarked file there (`src/main/logins/cookieFile.ts:114`).
+  - **NON-BLOCKING.** `STORE_NAMES` (`src/main/reservedDir.ts:241`) duplicates the writers' names (`src/main/jobs/store.ts:43-44`, `src/main/server/pairing.ts:350`, `src/main/atomicFile.ts:10`).
+    The spec repeats those literals (`tests/reservedDir.test.ts:203`), so a writer rename could leave the reservation stale while the spec still passes.
 - **A5 R7 (reserved folder, no volume id).** A folder whose volume id Windows cannot give (libuv `dev` 0) is refused
   as a destination (`chooseFolder`), fail-closed (A5 re-review BLOCKING 1). A share like that cannot be a download
   folder; revisit if a user reports one.
