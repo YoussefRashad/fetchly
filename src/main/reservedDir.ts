@@ -150,27 +150,40 @@ export function creationPath(dir: string, reserved: string, fs: DirFs = nodeDirF
 const DRIVE = /^[A-Za-z]:$/u;
 /** Characters yt-dlp's sanitize_path replaces in a path part on Windows (`<>:"|?*`), and Win32 refuses. */
 const REWRITTEN_CHAR = /[<>:"|?*]/u;
+/**
+ * White space as Python's str.isspace() and str.strip() see it, which is what yt-dlp strips (A5 fresh review): \s plus
+ * U+001C-U+001F and U+0085, which JavaScript's \s and trim() miss. \s also holds U+FEFF, which Python keeps; refusing
+ * it too only refuses more.
+ */
+function isPySpace(ch: string | undefined): boolean {
+  if (ch === undefined) return false;
+  const code = ch.charCodeAt(0);
+  return (code >= 0x1c && code <= 0x1f) || code === 0x85 || /\s/u.test(ch);
+}
 
 /**
  * Whether the download engines use `dir` as spelled (A5 re-review, fresh pass B2). The check compares the folder Windows
  * resolves; yt-dlp gets `dir` verbatim as `-P` and first strips the whole string, expands `~`, `%VAR%` and `$VAR`,
- * then replaces a part's trailing dot or space and `<>:"|?*` with `#`. So `…\tmp ` (an existing folder) becomes
- * `…\tmp` there. Refused, existing or missing: surrounding white space, `%`, `$`, a leading `~`, an extended or
- * device prefix (`\\?\`, `\\.\`), and any part (but `.` and `..`) that ends in a dot or white space or holds
+ * then replaces a part's trailing dot or white space (as Python sees it) and `<>:"|?*` with `#`. So `…\tmp ` (an
+ * existing folder) becomes `…\tmp` there. Refused, existing or missing: surrounding white space, `%`, `$`, a leading
+ * `~`, an extended or device prefix (`\\?\`, `\\.\`), and any part (but `.` and `..`) that ends in a dot or white space or holds
  * `<>:"|?*`, except the drive.
  */
 export function isSpelledAsIs(dir: string): boolean {
-  if (dir !== dir.trim() || /[%$]/u.test(dir) || dir.startsWith('~')) return false;
+  if (isPySpace(dir[0]) || isPySpace(dir.at(-1)) || /[%$]/u.test(dir) || dir.startsWith('~')) return false;
   if (/^[\\/]{2}[?.][\\/]/u.test(dir)) return false;
   return dir.split(/[\\/]/u).every((part, i) => {
     if (part === '' || part === '.' || part === '..') return true;
     if (i === 0 && DRIVE.test(part)) return true;
-    return !/[.\s]$/u.test(part) && !REWRITTEN_CHAR.test(part);
+    const last = part.at(-1);
+    return last !== '.' && !isPySpace(last) && !REWRITTEN_CHAR.test(part);
   });
 }
 
 /** `dir` located when it is not (and cannot be) the reserved folder; null otherwise. */
 function plan(dir: string, reserved: string, fs: DirFs): (Located & { kind: 'found' }) | null {
+  // Raw lengths first: the spelling check and dirKey walk the whole string (A5 re-review NON-BLOCKING 1).
+  if (dir.length > MAX_DIR_LENGTH || reserved.length > MAX_DIR_LENGTH) return null;
   if (!isSpelledAsIs(dir)) return null;
   if (dirKey(dir) === dirKey(reserved)) return null;
   const a = locate(dir, fs);

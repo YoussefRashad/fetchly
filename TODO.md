@@ -106,9 +106,7 @@
 - **A5 R7 (reserved folder, no volume id).** A folder whose volume id Windows cannot give (libuv `dev` 0) is refused
   as a destination (`chooseFolder`), fail-closed (A5 re-review BLOCKING 1). A share like that cannot be a download
   folder; revisit if a user reports one.
-- **A5 re-review NON-BLOCKING 1.** `isReservedDir` (`src/main/reservedDir.ts`) calls `dirKey` on both paths, which
-  resolves and lower-cases them, before `locate` checks `MAX_DIR_LENGTH`. Check both raw lengths at entry, before
-  either `dirKey` call; keep the 64-part bound.
+- **A5 re-review NON-BLOCKING 1.** Done: `plan` checks both raw lengths before the spelling check and `dirKey`.
 - **A5 re-review NON-BLOCKING 2.** A current-drive-rooted destination (`\downloads`) passes `isAbsoluteDir`; the check
   resolves it on the current drive, but the queue stores `\downloads` as sent, which can name another folder after a
   restart. Require a fully qualified destination at Add, or pass the resolved path through check, mkdir and queue.
@@ -121,7 +119,9 @@
   injects `stat` failing after `realpath` worked, and `lstat` failing right after `mkdir` and after EEXIST.
 - **A5 R8 (folder spellings refused).** `isSpelledAsIs` refuses (`chooseFolder`) a destination the engines would read
   differently: surrounding white space, `%`, `$`, a leading `~`, a `\\?\` or `\\.\` prefix, and a part ending in a dot
-  or white space or holding `<>:"|?*` (A5 fresh review BLOCKING 2). A real folder like `C:\Games$` or `D:\100%` cannot
+  or white space or holding `<>:"|?*` (A5 fresh review BLOCKING 2). Both white-space checks use Python's set:
+  U+0009–U+000D, U+001C–U+001F, U+0020, U+0085, U+00A0, U+1680, U+2000–U+200A, U+2028, U+2029, U+202F,
+  U+205F and U+3000. A real folder like `C:\Games$` or `D:\100%` cannot
   be a download folder; revisit if a user reports one (escape for yt-dlp instead of refusing).
 
 ## Inconsistencies

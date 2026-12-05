@@ -283,10 +283,21 @@ describe('makeDownloadDir', () => {
   });
 
   it('refuses when the folder named is not the folder made (NON-BLOCKING 3)', () => {
-    // C:\j moves from C:\a to C:\b while C:\a\new is made: C:\j\new is then missing.
+    // The fake disk looks up exact paths. After the move, j\new and b\new name the same existing folder.
     const { fs } = makeFs(
-      { ...DATA, 'C:\\a': dir('C:\\a', 40n), 'C:\\b': dir('C:\\b', 41n), 'C:\\j': dir('C:\\a', 40n) },
-      { before: (_path, t) => t.set(dirKey('C:\\j'), dir('C:\\b', 41n)) },
+      {
+        ...DATA,
+        'C:\\a': dir('C:\\a', 40n),
+        'C:\\b': dir('C:\\b', 41n),
+        'C:\\b\\new': dir('C:\\b\\new', 42n),
+        'C:\\j': dir('C:\\a', 40n),
+      },
+      {
+        before: (_path, t) => {
+          t.set(dirKey('C:\\j'), dir('C:\\b', 41n));
+          t.set(dirKey('C:\\j\\new'), dir('C:\\b\\new', 42n));
+        },
+      },
     );
     expect(makeDownloadDir('C:\\j\\new', RESERVED, fs)).toBe('refused');
   });
@@ -333,6 +344,29 @@ describe('locate pairs one folder only (A5 re-review, fresh pass B1)', () => {
 });
 
 describe('isSpelledAsIs (A5 re-review, fresh pass B2)', () => {
+  const pythonWhitespace = [
+    0x0009, 0x000a, 0x000b, 0x000c, 0x000d,
+    0x001c, 0x001d, 0x001e, 0x001f, 0x0020, 0x0085, 0x00a0, 0x1680,
+    0x2000, 0x2001, 0x2002, 0x2003, 0x2004, 0x2005, 0x2006, 0x2007, 0x2008, 0x2009, 0x200a,
+    0x2028, 0x2029, 0x202f, 0x205f, 0x3000,
+  ];
+  describe.each(pythonWhitespace.map(code => ({
+    label: code.toString(16).toUpperCase().padStart(4, '0'),
+    ch: String.fromCodePoint(code),
+  })))('Python white space U+$label', ({ ch }) => {
+    it('refuses it at the end of the path', () => {
+      expect(isSpelledAsIs('C:\\data\\tmp' + ch)).toBe(false);
+    });
+
+    it('refuses it at the start of the path', () => {
+      expect(isSpelledAsIs(ch + 'downloads\\sub')).toBe(false);
+    });
+
+    it('refuses it at the end of a middle part', () => {
+      expect(isSpelledAsIs('C:\\data' + ch + '\\x')).toBe(false);
+    });
+  });
+
   it.each([
     'C:\\downloads',
     'C:\\Users\\me\\Videos\\New folder',
@@ -374,6 +408,12 @@ describe('isSpelledAsIs (A5 re-review, fresh pass B2)', () => {
     const { fs } = fakeFs({ ...DATA, 'C:\\data\\tmp ': dir('C:\\data\\tmp ', 60n) });
     expect(isReservedDir('C:\\data\\tmp ', RESERVED, fs)).toBe(true);
     expect(makeDownloadDir('C:\\data\\tmp ', RESERVED, makeFs({ ...DATA, 'C:\\data\\tmp ': dir('C:\\data\\tmp ', 60n) }).fs)).toBe('refused');
+  });
+
+  it('refuses an existing folder whose trailing U+0085 the engine strips', () => {
+    const spelling = 'C:\\data\\tmp\u0085';
+    const { fs } = fakeFs({ ...DATA, [RESERVED]: dir(RESERVED, 11n), [spelling]: dir(spelling, 60n) });
+    expect(isReservedDir(spelling, RESERVED, fs)).toBe(true);
   });
 });
 

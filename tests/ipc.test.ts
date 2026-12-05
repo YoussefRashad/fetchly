@@ -2307,6 +2307,7 @@ describe('add with a handoffId (A3, M2)', () => {
       const swing = join(base, 'swing');
       mkdirSync(first);
       mkdirSync(second);
+      mkdirSync(join(second, 'new'));
       symlinkSync(first, swing, 'junction');
       const handlers = createHandlers({ ...deps(), reservedDir });
       const real = await swapDuringMkdir(() => {
@@ -2316,7 +2317,7 @@ describe('add with a handoffId (A3, M2)', () => {
 
       expect(await handlers.add(request({ dir: join(swing, 'new') }))).toEqual(failure('Choose a download folder', 'chooseFolder'));
       expect(readdirSync(first)).toEqual(['new']);
-      expect(readdirSync(second)).toEqual([]);
+      expect(readdirSync(second)).toEqual(['new']);
       expect(added).toEqual([]);
     });
 
@@ -2375,6 +2376,7 @@ describe('add with a handoffId (A3, M2)', () => {
 
     it.each([
       ['a trailing space', (d: string) => `${d} `],
+      ['a trailing U+0085', (d: string) => `${d}\u0085`],
       ['a trailing dot mid-path', (d: string) => join(`${d}.`, 'x')],
       ['an extended prefix', (d: string) => `\\\\?\\${d}`],
       ['a %VAR%', (d: string) => join(d, '%TEMP%')],
