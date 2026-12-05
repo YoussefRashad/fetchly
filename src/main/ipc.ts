@@ -31,7 +31,7 @@ import type { OneShot } from './logins/oneShot';
 import { copyQuality, everyPosition, isAbsoluteDir, isLangList, isQuality } from './jobs/validate';
 import { sanitizeFileName } from './naming';
 import { InvalidUrl, ProbeError } from './probe';
-import { creationPath, isReservedDir } from './reservedDir';
+import { isReservedDir, makeDownloadDir } from './reservedDir';
 import { FOUR_PAIRED_TEXT, NOT_LISTENING_TEXT, type PairingStore } from './server/pairing';
 import type { RunningServer } from './server/server';
 import { MAX_HEIGHTS } from './ytdlp/parse';
@@ -278,10 +278,7 @@ export function createHandlers(deps: HandlerDeps) {
         }
         if (!isAbsoluteDir(req.dir)) return fail('chooseFolder');
         // The cookie folder is Fetchly's own: a download there could be swept (review A5-09).
-        // `makeAt`: where mkdir runs, the final path of the nearest existing ancestor plus the missing folders, so a link
-        // in `dir` retargeted after this check cannot make the reserved folder (A5 re-review, pass 2).
-        const makeAt = deps.reservedDir === undefined ? req.dir : creationPath(req.dir, deps.reservedDir);
-        if (makeAt === null) return fail('chooseFolder');
+        if (deps.reservedDir !== undefined && isReservedDir(req.dir, deps.reservedDir)) return fail('chooseFolder');
         if (!isLangList(req.subtitleLangs)) return fail('subtitleLangs');
         let quality: Quality | null = null;
         if (probe.kind !== 'file') {
@@ -300,14 +297,18 @@ export function createHandlers(deps: HandlerDeps) {
           selected = wanted;
         }
 
-        try {
-          mkdirSync(makeAt, { recursive: true });
-        } catch {
-          return fail('cannotWriteFolder');
+        if (deps.reservedDir === undefined) {
+          try {
+            mkdirSync(req.dir, { recursive: true });
+          } catch {
+            return fail('cannotWriteFolder');
+          }
+        } else {
+          // One folder at a time, no link followed, and `dir` checked again once made (A5 re-review, pass 3).
+          const made = makeDownloadDir(req.dir, deps.reservedDir);
+          if (made === 'cannotWrite') return fail('cannotWriteFolder');
+          if (made === 'refused') return fail('chooseFolder');
         }
-        // A link in `dir` can be retargeted between the check above and mkdir: `dir` is checked again once its folder
-        // exists, before anything is queued (review A5 re-review). A retarget after this is the TODO.md residual.
-        if (deps.reservedDir !== undefined && isReservedDir(req.dir, deps.reservedDir)) return fail('chooseFolder');
         const queued: QueueAdd = {
           url,
           probe,

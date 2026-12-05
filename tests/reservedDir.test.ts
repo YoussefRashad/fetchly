@@ -1,18 +1,29 @@
 import { describe, expect, it } from 'vitest';
 import { dirKey } from '../src/main/naming';
-import { creationPath, isReservedDir, MAX_DIR_LENGTH, MAX_MISSING_PARTS, type DirFs, type DirStat } from '../src/main/reservedDir';
+import {
+  creationPath,
+  isReservedDir,
+  makeDownloadDir,
+  MAX_DIR_LENGTH,
+  MAX_MISSING_PARTS,
+  type DirFs,
+  type DirStat,
+  type MakeFs,
+} from '../src/main/reservedDir';
 
 /**
  * An entry of the fake disk. `dir`: a folder (or a link that resolves to one) with its final path and ids.
  * `file`: not a folder. `dangling`: a link or junction whose target is missing. `denied`: lstat is refused.
  * `unresolvable`: lstat works, following it is refused (access denied on a junction's target, S1).
+ * `link`: a link or junction that lstat reports as such (not a directory) and that resolves to a folder.
  */
 type Entry =
   | { readonly kind: 'dir'; readonly real: string; readonly dev: bigint; readonly ino: bigint }
   | { readonly kind: 'file' }
   | { readonly kind: 'dangling' }
   | { readonly kind: 'denied' }
-  | { readonly kind: 'unresolvable' };
+  | { readonly kind: 'unresolvable' }
+  | { readonly kind: 'link'; readonly real: string; readonly dev: bigint; readonly ino: bigint };
 
 function errno(code: string): Error {
   return Object.assign(new Error(code), { code });
@@ -22,10 +33,10 @@ function errno(code: string): Error {
 function fakeFs(entries: Record<string, Entry>) {
   const table = new Map(Object.entries(entries).map(([path, entry]) => [dirKey(path), entry]));
   const calls = { lstat: 0 };
-  const stat = (entry: Extract<Entry, { kind: 'dir' | 'file' }>): DirStat => ({
-    dev: entry.kind === 'dir' ? entry.dev : 1n,
-    ino: entry.kind === 'dir' ? entry.ino : 99n,
-    isDirectory: () => entry.kind === 'dir',
+  const stat = (entry: Extract<Entry, { kind: 'dir' | 'file' | 'link' }>): DirStat => ({
+    dev: entry.kind === 'file' ? 1n : entry.dev,
+    ino: entry.kind === 'file' ? 99n : entry.ino,
+    isDirectory: () => entry.kind !== 'file',
   });
   const fs: DirFs = {
     lstat(path) {
@@ -45,10 +56,10 @@ function fakeFs(entries: Record<string, Entry>) {
       const entry = table.get(dirKey(path));
       if (entry === undefined || entry.kind === 'dangling') throw errno('ENOENT');
       if (entry.kind === 'denied' || entry.kind === 'unresolvable') throw errno('EACCES');
-      return entry.kind === 'dir' ? entry.real : path;
+      return entry.kind === 'dir' || entry.kind === 'link' ? entry.real : path;
     },
   };
-  return { fs, calls };
+  return { fs, calls, table };
 }
 
 const dir = (real: string, ino: bigint, dev = 7n): Entry => ({ kind: 'dir', real, dev, ino });
@@ -196,5 +207,94 @@ describe('creationPath', () => {
       expect(creationPath(d, RESERVED, fs) === null, d).toBe(isReservedDir(d, RESERVED, fs));
     }
     expect(creationPath('C:\\j\\videos', RESERVED, fs)).toBe('C:\\data\\videos');
+  });
+});
+
+/**
+ * The fake disk plus a non-recursive mkdir: a taken name is EEXIST, a new folder gets its own path and a fresh file id.
+ * `before` runs inside each mkdir call first (a link put there between two steps); `fail` makes mkdir throw that code.
+ */
+function makeFs(entries: Record<string, Entry>, opts: { before?: (path: string, table: Map<string, Entry>) => void; fail?: string } = {}) {
+  const { fs, table } = fakeFs(entries);
+  const made: string[] = [];
+  let ino = 1000n;
+  const m: MakeFs = {
+    ...fs,
+    mkdir(path) {
+      made.push(path);
+      opts.before?.(path, table);
+      if (opts.fail !== undefined) throw errno(opts.fail);
+      if (table.has(dirKey(path))) throw errno('EEXIST');
+      table.set(dirKey(path), dir(path, (ino += 1n)));
+    },
+  };
+  return { fs: m, made, table };
+}
+
+describe('makeDownloadDir', () => {
+  it('makes each missing folder on its own, in order, under the nearest existing folder (through a junction: tests/ipc.test.ts)', () => {
+    const { fs, made } = makeFs({ ...DATA, 'C:\\dl': dir('C:\\dl', 30n) });
+    expect(makeDownloadDir('C:\\dl\\New\\Sub', RESERVED, fs)).toBe('made');
+    expect(made).toEqual(['C:\\dl\\New', 'C:\\dl\\New\\Sub']);
+  });
+
+  it('makes nothing for a folder that exists', () => {
+    const { fs, made } = makeFs({ ...DATA, 'C:\\dl': dir('C:\\dl', 30n) });
+    expect(makeDownloadDir('C:\\dl', RESERVED, fs)).toBe('made');
+    expect(made).toEqual([]);
+  });
+
+  it('refuses the reserved folder, and any folder it cannot place, before any mkdir', () => {
+    const { fs, made } = makeFs({ ...DATA, 'C:\\x': { kind: 'unresolvable' } });
+    for (const d of [RESERVED, 'C:\\DATA\\tmp\\', 'C:\\x\\a', 'C:\\data\\tmp.']) expect(makeDownloadDir(d, RESERVED, fs), d).toBe('refused');
+    expect(made).toEqual([]);
+  });
+
+  it('refuses a link put where a missing folder was, and makes nothing through it (pass 3)', () => {
+    const { fs, made, table } = makeFs(DATA, {
+      before: (path, t) => {
+        if (dirKey(path) === dirKey('C:\\gap')) t.set(dirKey(path), { kind: 'link', real: 'C:\\data', dev: 7n, ino: 10n });
+      },
+    });
+    expect(makeDownloadDir('C:\\gap\\tmp', RESERVED, fs)).toBe('refused');
+    expect(made).toEqual(['C:\\gap']);
+    expect(table.has(dirKey(RESERVED))).toBe(false);
+  });
+
+  it('accepts a plain folder someone else made first (EEXIST)', () => {
+    const { fs } = makeFs(DATA, {
+      before: (path, t) => {
+        if (!t.has(dirKey(path))) t.set(dirKey(path), dir(path, 500n));
+      },
+    });
+    expect(makeDownloadDir('C:\\data\\videos', RESERVED, fs)).toBe('made');
+  });
+
+  it('refuses a file put where a missing folder was', () => {
+    const { fs } = makeFs(DATA, { before: (path, t) => t.set(dirKey(path), { kind: 'file' }) });
+    expect(makeDownloadDir('C:\\data\\videos', RESERVED, fs)).toBe('refused');
+  });
+
+  it('cannotWrite when mkdir fails other than EEXIST', () => {
+    for (const code of ['EACCES', 'EPERM', 'ENOSPC']) {
+      expect(makeDownloadDir('C:\\data\\videos', RESERVED, makeFs(DATA, { fail: code }).fs), code).toBe('cannotWrite');
+    }
+  });
+
+  it('refuses when the folder named is not the folder made (NON-BLOCKING 3)', () => {
+    // C:\j moves from C:\a to C:\b while C:\a\new is made: C:\j\new is then missing.
+    const { fs } = makeFs(
+      { ...DATA, 'C:\\a': dir('C:\\a', 40n), 'C:\\b': dir('C:\\b', 41n), 'C:\\j': dir('C:\\a', 40n) },
+      { before: (_path, t) => t.set(dirKey('C:\\j'), dir('C:\\b', 41n)) },
+    );
+    expect(makeDownloadDir('C:\\j\\new', RESERVED, fs)).toBe('refused');
+  });
+
+  it('refuses when the folder made resolves to the reserved folder afterwards', () => {
+    const { fs } = makeFs(
+      { ...DATA, 'C:\\a': dir('C:\\a', 40n), 'C:\\j': dir('C:\\a', 40n) },
+      { before: (_path, t) => t.set(dirKey('C:\\j'), dir('C:\\data', 10n)) },
+    );
+    expect(makeDownloadDir('C:\\j\\tmp', RESERVED, fs)).toBe('refused');
   });
 });

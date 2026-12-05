@@ -2268,8 +2268,18 @@ describe('add with a handoffId (A3, M2)', () => {
       expect(added.map(job => job.dir)).toEqual([junction]);
     });
 
-    it('refuses a junction retargeted to the reserved folder between the check and mkdir (A5 re-review)', async () => {
+    /** Runs `swap` inside the next mkdirSync call, just before the real one: a link changed between two steps. */
+    async function swapDuringMkdir(swap: () => void) {
       const real = await vi.importActual<typeof import('node:fs')>('node:fs');
+      vi.mocked(mkdirSync).mockClear();
+      vi.mocked(mkdirSync).mockImplementationOnce((path, options) => {
+        swap();
+        return real.mkdirSync(path, options);
+      });
+      return real;
+    }
+
+    it('refuses when the junction is retargeted to the reserved folder while its subfolder is made (A5 re-review)', async () => {
       const { target: reservedDir } = junctionTo('tmp');
       const base = realpathSync.native(dir);
       const other = join(base, 'downloads');
@@ -2277,22 +2287,40 @@ describe('add with a handoffId (A3, M2)', () => {
       mkdirSync(other);
       symlinkSync(other, swing, 'junction');
       const handlers = createHandlers({ ...deps(), reservedDir });
-      vi.mocked(mkdirSync).mockClear();
-      vi.mocked(mkdirSync).mockImplementationOnce((path, options) => {
-        // The check above saw `downloads`; the junction now names the cookie folder.
+      const real = await swapDuringMkdir(() => {
+        // The check saw `downloads`; the junction now names the cookie folder.
         real.rmdirSync(swing);
         real.symlinkSync(reservedDir, swing, 'junction');
-        return real.mkdirSync(path, options);
       });
 
-      expect(await handlers.add(request({ dir: swing }))).toEqual(failure('Choose a download folder', 'chooseFolder'));
-      expect(mkdirSync).toHaveBeenCalledTimes(1);
+      expect(await handlers.add(request({ dir: join(swing, 'sub') }))).toEqual(failure('Choose a download folder', 'chooseFolder'));
+      expect(vi.mocked(mkdirSync).mock.calls).toEqual([[join(other, 'sub')]]);
       expect(readdirSync(reservedDir)).toEqual([]);
       expect(added).toEqual([]);
     });
 
+    it('refuses when the junction moves to another ordinary folder while the folder is made (A5 re-review NON-BLOCKING 3)', async () => {
+      const reservedDir = join(dir, 'tmp');
+      const base = realpathSync.native(dir);
+      const first = join(base, 'a');
+      const second = join(base, 'b');
+      const swing = join(base, 'swing');
+      mkdirSync(first);
+      mkdirSync(second);
+      symlinkSync(first, swing, 'junction');
+      const handlers = createHandlers({ ...deps(), reservedDir });
+      const real = await swapDuringMkdir(() => {
+        real.rmdirSync(swing);
+        real.symlinkSync(second, swing, 'junction');
+      });
+
+      expect(await handlers.add(request({ dir: join(swing, 'new') }))).toEqual(failure('Choose a download folder', 'chooseFolder'));
+      expect(readdirSync(first)).toEqual(['new']);
+      expect(readdirSync(second)).toEqual([]);
+      expect(added).toEqual([]);
+    });
+
     it('never makes the missing reserved folder when a parent junction is retargeted before mkdir (A5 re-review pass 2)', async () => {
-      const real = await vi.importActual<typeof import('node:fs')>('node:fs');
       const base = realpathSync.native(dir);
       const data = join(base, 'data');
       const reservedDir = join(data, 'tmp');
@@ -2302,30 +2330,46 @@ describe('add with a handoffId (A3, M2)', () => {
       mkdirSync(other);
       symlinkSync(other, swing, 'junction');
       const handlers = createHandlers({ ...deps(), reservedDir });
-      vi.mocked(mkdirSync).mockClear();
-      vi.mocked(mkdirSync).mockImplementationOnce((path, options) => {
+      const real = await swapDuringMkdir(() => {
         // The check saw `other\tmp`; the parent junction now names the folder that holds the missing cookie folder.
         real.rmdirSync(swing);
         real.symlinkSync(data, swing, 'junction');
-        return real.mkdirSync(path, options);
       });
 
       expect(await handlers.add(request({ dir: join(swing, 'tmp') }))).toEqual(failure('Choose a download folder', 'chooseFolder'));
-      expect(mkdirSync).toHaveBeenCalledWith(join(other, 'tmp'), { recursive: true });
+      expect(vi.mocked(mkdirSync).mock.calls).toEqual([[join(other, 'tmp')]]);
       expect(existsSync(reservedDir)).toBe(false);
       expect(added).toEqual([]);
     });
 
-    it('makes a new folder under a junction through its final path and queues it as sent', async () => {
+    it('never makes the missing reserved folder through a junction put where a missing folder was (A5 re-review pass 3)', async () => {
+      const base = realpathSync.native(dir);
+      const data = join(base, 'data');
+      const reservedDir = join(data, 'tmp');
+      const gap = join(base, 'gap');
+      mkdirSync(data);
+      const handlers = createHandlers({ ...deps(), reservedDir });
+      const real = await swapDuringMkdir(() => {
+        // The check saw `gap` missing; it now is a junction to the folder that holds the missing cookie folder.
+        real.symlinkSync(data, gap, 'junction');
+      });
+
+      expect(await handlers.add(request({ dir: join(gap, 'tmp') }))).toEqual(failure('Choose a download folder', 'chooseFolder'));
+      expect(vi.mocked(mkdirSync).mock.calls).toEqual([[gap]]);
+      expect(existsSync(reservedDir)).toBe(false);
+      expect(added).toEqual([]);
+    });
+
+    it('makes each missing folder on its own under a junction final path and queues the folder as sent', async () => {
       const reservedDir = join(dir, 'tmp');
       const { target, junction } = junctionTo('downloads');
-      const folder = join(junction, 'New');
+      const folder = join(junction, 'New', 'Sub');
       const handlers = createHandlers({ ...deps(), reservedDir });
       vi.mocked(mkdirSync).mockClear();
 
       expect(await handlers.add(request({ dir: folder }))).toEqual(ACCEPTED);
-      expect(mkdirSync).toHaveBeenCalledWith(join(target, 'New'), { recursive: true });
-      expect(readdirSync(target)).toEqual(['New']);
+      expect(vi.mocked(mkdirSync).mock.calls).toEqual([[join(target, 'New')], [join(target, 'New', 'Sub')]]);
+      expect(readdirSync(join(target, 'New'))).toEqual(['Sub']);
       expect(added.map(job => job.dir)).toEqual([folder]);
     });
 

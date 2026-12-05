@@ -1,4 +1,4 @@
-import { lstatSync, realpathSync, statSync } from 'node:fs';
+import { lstatSync, mkdirSync, realpathSync, statSync } from 'node:fs';
 import { win32 } from 'node:path';
 import { dirKey } from './naming';
 
@@ -138,6 +138,12 @@ export function isReservedDir(dir: string, reserved: string, fs: DirFs = nodeDir
  * (review A5 re-review, pass 2).
  */
 export function creationPath(dir: string, reserved: string, fs: DirFs = nodeDirFs): string | null {
+  const at = plan(dir, reserved, fs);
+  return at === null ? null : win32.join(at.real, ...at.names);
+}
+
+/** `dir` located when it is not (and cannot be) the reserved folder; null otherwise. */
+function plan(dir: string, reserved: string, fs: DirFs): (Located & { kind: 'found' }) | null {
   if (dirKey(dir) === dirKey(reserved)) return null;
   const a = locate(dir, fs);
   if (a.kind === 'unknown') return null;
@@ -145,5 +151,47 @@ export function creationPath(dir: string, reserved: string, fs: DirFs = nodeDirF
   if (b.kind === 'unknown') return null;
   if (realKey(a) === realKey(b)) return null;
   if (a.dev === b.dev && a.ino === b.ino && sameParts(a.missing, b.missing)) return null;
-  return win32.join(a.real, ...a.names);
+  return a;
+}
+
+/** The check's disk calls plus making one folder. `mkdir` is not recursive and throws EEXIST when the name is taken. */
+export interface MakeFs extends DirFs {
+  mkdir(path: string): void;
+}
+
+export const nodeMakeFs: MakeFs = { ...nodeDirFs, mkdir: (path) => mkdirSync(path) };
+
+/** `made`: `dir` now exists and is the folder made. `refused`: `chooseFolder`. `cannotWrite`: a folder could not be made. */
+export type MakeResult = 'made' | 'refused' | 'cannotWrite';
+
+/**
+ * Makes the download folder `dir` unless it is (or may be) the reserved folder (A5 re-review, pass 3):
+ * - each missing folder is made on its own, not recursively, under the final path of the nearest existing folder;
+ * - after each step the name is read with lstat, links not followed: a name that is not a plain folder (a link or
+ *   junction someone put there, or a file) is `refused`, so nothing is made through it;
+ * - then `dir` itself must exist, pass the reserved check again, and resolve to the folder just made (`refused`
+ *   otherwise), so the queue never gets a folder other than the one checked and made.
+ * A link retargeted after this returns is the TODO.md residual (A5 R6).
+ */
+export function makeDownloadDir(dir: string, reserved: string, fs: MakeFs = nodeMakeFs): MakeResult {
+  const first = plan(dir, reserved, fs);
+  if (first === null) return 'refused';
+  let at = first.real;
+  for (const name of first.names) {
+    at = win32.join(at, name);
+    try {
+      fs.mkdir(at);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException | null)?.code !== 'EEXIST') return 'cannotWrite';
+    }
+    try {
+      // lstat reports a link or junction as not a directory (Node: a reparse point lstats as a symbolic link).
+      if (!fs.lstat(at).isDirectory()) return 'refused';
+    } catch {
+      return 'refused';
+    }
+  }
+  const now = plan(dir, reserved, fs);
+  if (now === null || now.names.length > 0 || dirKey(now.real) !== dirKey(at)) return 'refused';
+  return 'made';
 }
