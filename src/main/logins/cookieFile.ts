@@ -7,6 +7,7 @@ import type { closeSync, lstatSync, openSync, readdirSync, rmSync, statSync, wri
 import { join } from 'node:path';
 import type { WireCookie } from '../../shared/protocol';
 import { dirKey } from '../naming';
+import { isSpelledAsIs } from '../reservedDir';
 
 /** The file I/O the cookie files use; injected so specs can make each step fail. */
 export interface CookieFileDeps {
@@ -92,17 +93,20 @@ export function createCookieFiles(dir: string, deps: CookieFileDeps): CookieFile
   };
 
   /**
-   * Whether a job's destination may be this folder (review A5 R6 backstop), read at sweep time. Fail closed: true when
-   * there is no job list, when this folder's ids are unavailable, or when a job folder has the same spelling, the same
-   * volume and file id, ids of 0, or ids that cannot be read for a reason other than its absence (ENOENT, ENOTDIR).
+   * This folder's volume and file id when no job's destination may be this folder (review A5 R6 backstop), read at sweep
+   * time; null otherwise. Fail closed: null when there is no job list, when this folder's ids are unavailable, or when a
+   * job folder is spelled in a way the engines rewrite (`isSpelledAsIs`), has the same spelling, the same volume and file
+   * id, ids of 0, or ids that cannot be read for a reason other than its absence (ENOENT, ENOTDIR).
    */
-  const mayHoldDownloads = (): boolean => {
+  const sweepableId = (): { dev: bigint; ino: bigint } | null => {
     try {
       const dirs = deps.jobDirs();
-      if (dirs === null) return true;
+      if (dirs === null) return null;
       const own = deps.statSync(dir, { bigint: true });
-      if (own.dev === 0n || own.ino === 0n) return true;
-      return dirs.some((jobDir) => {
+      if (own.dev === 0n || own.ino === 0n) return null;
+      const blocked = dirs.some((jobDir) => {
+        // yt-dlp gets a job folder verbatim and rewrites such a spelling: the folder stat names is not the one it uses.
+        if (!isSpelledAsIs(jobDir)) return true;
         if (dirKey(jobDir) === dirKey(dir)) return true;
         try {
           const st = deps.statSync(jobDir, { bigint: true });
@@ -112,8 +116,20 @@ export function createCookieFiles(dir: string, deps: CookieFileDeps): CookieFile
           return code !== 'ENOENT' && code !== 'ENOTDIR';
         }
       });
+      return blocked ? null : { dev: own.dev, ino: own.ino };
     } catch {
-      return true;
+      return null;
+    }
+  };
+
+  /** The folder is still the plain directory whose ids the guard read: it has not been swapped since (A5 final review). */
+  const stillSame = (id: { dev: bigint; ino: bigint }): boolean => {
+    if (!rootIsPlain()) return false;
+    try {
+      const now = deps.statSync(dir, { bigint: true });
+      return now.dev === id.dev && now.ino === id.ino;
+    } catch {
+      return false;
     }
   };
 
@@ -170,7 +186,11 @@ export function createCookieFiles(dir: string, deps: CookieFileDeps): CookieFile
       // A linked folder is never swept: its listing would be another folder's files.
       if (!rootIsPlain()) return;
       // A job may download into this folder (an Add check misjudged, TODO.md A5 R6): then nothing is deleted.
-      if (mayHoldDownloads()) return;
+      const id = sweepableId();
+      if (id === null) return;
+      // tmp/ (or a link above it) swapped after the guard would list and delete in another folder: each step re-checks
+      // and the sweep stops at the first change (A5 final review; a swap between a check and its call is TODO.md A5 R6).
+      if (!stillSame(id)) return;
       let names: string[];
       try {
         names = deps.readdirSync(dir);
@@ -184,6 +204,7 @@ export function createCookieFiles(dir: string, deps: CookieFileDeps): CookieFile
         try {
           // lstat: the entry itself, so a link (or junction) is never followed and never removed.
           if (!deps.lstatSync(path).isFile()) continue;
+          if (!stillSame(id)) return;
           deps.rmSync(path, { force: true });
         } catch {
           // One entry that cannot be inspected or removed stops nothing.

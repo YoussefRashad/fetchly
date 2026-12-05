@@ -149,7 +149,9 @@ async function main(): Promise<void> {
     lstatSync,
     statSync,
     // A5 R6 backstop: every job folder, read at sweep time; the sweep of tmp/ deletes nothing while any may be tmp/.
-    jobDirs: () => [...loaded.snapshot.jobs, ...(lastQueue?.snapshot().jobs ?? [])].map((j) => j.dir),
+    // A jobs.json set aside as corrupt in this run held jobs no list shows: no list is trustworthy then (null).
+    jobDirs: () =>
+      loaded.recoveredCorrupt !== null ? null : [...loaded.snapshot.jobs, ...(lastQueue?.snapshot().jobs ?? [])].map((j) => j.dir),
   });
   /** A5: the one-shot cookies held for jobs, in main memory only (C21). */
   const oneShot = createOneShot();

@@ -115,6 +115,16 @@
     (`src/main/reservedDir.ts:176`).
 
   The planned sweep guard preserves every jar when any queued job uses the sweep folder, including through an alias.
+  Residuals from the final review of `a253a92`:
+
+  - A corrupt `jobs.json` blocks the sweep only in the run that sets it aside. A later run uses the new,
+    possibly empty list (`src/main/index.ts:152`).
+  - The root can still be swapped between the last check and `rmSync` for each jar
+    (`src/main/logins/cookieFile.ts:187`).
+  - NON-BLOCKING: `makeDownloadDir` compares the final path. If the plain folder it made is renamed away and
+    replaced by another plain folder, the replacement is queued (`src/main/reservedDir.ts:236`).
+  - NON-BLOCKING: the startup sweep checks job folders synchronously even when there are no jars.
+    An offline share can stall startup (`src/main/logins/cookieFile.ts:108`).
 - **A5 R7 (reserved folder, no volume id).** A folder whose volume id Windows cannot give (libuv `dev` 0) is refused
   as a destination (`chooseFolder`), fail-closed (A5 re-review BLOCKING 1). A share like that cannot be a download
   folder; revisit if a user reports one.

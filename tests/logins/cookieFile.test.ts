@@ -116,6 +116,22 @@ describe('C18/C29 temporary files', () => {
       expect(remainingJars()).toEqual(jars);
     });
 
+    describe.each(['ENOENT', 'distinct ids'])('when stat of a rewritten job folder gives %s', result => {
+      it.each([
+        ['trailing U+0085', 'other\u0085'], ['trailing dot', 'other.'], ['trailing space', 'other '],
+        ['percent', '%TEMP%'], ['dollar', '$HOME'], ['leading tilde', '~/other'],
+        ['extended path', '\\\\?\\C:\\other'],
+      ])('keeps every jar for a later job with %s', (_spelling, folder) => {
+        const jobDirs = () => ['ordinary', folder];
+        const statSync = statFor(path => {
+          if (path === folder && result === 'ENOENT') throw Object.assign(Error(), { code: 'ENOENT' });
+          return path === root ? sweepId : otherId;
+        });
+        createCookieFiles(root, { ...deps, jobDirs, statSync }).sweep();
+        expect(remainingJars()).toEqual(jars);
+      });
+    });
+
     it('keeps every jar for a later destination with the same bigint identity under a different name', () => {
       const alias = join(root, 'alias');
       const other = join(root, 'other');
@@ -177,6 +193,67 @@ describe('C18/C29 temporary files', () => {
     it('deletes both jars when the queue is empty', () => {
       createCookieFiles(root, deps).sweep();
       expect(remainingJars()).toEqual([]);
+    });
+
+    it.each(['dev', 'ino'] as const)('never lists the root if its %s changes after the guard read', field => {
+      const stat = vi.fn(() => ({ ...sweepId, [field]: 9n })).mockReturnValueOnce(sweepId);
+      const io = { ...deps, statSync: statFor(stat) };
+      const list = vi.spyOn(io, 'readdirSync');
+      createCookieFiles(root, io).sweep();
+      expect(list.mock.calls.length).toBe(0);
+      expect(remainingJars()).toEqual(jars);
+    });
+
+    it('never lists the root if lstat fails after the guard read', () => {
+      let guardRead = false;
+      const statSync = statFor(() => { guardRead = true; return sweepId; });
+      const lstatSync = ((path: fs.PathLike) => {
+        if (path === root && guardRead) throw Error('unavailable');
+        return fs.lstatSync(path);
+      }) as typeof fs.lstatSync;
+      const io = { ...deps, statSync, lstatSync };
+      const list = vi.spyOn(io, 'readdirSync');
+      createCookieFiles(root, io).sweep();
+      expect(list.mock.calls.length).toBe(0);
+      expect(remainingJars()).toEqual(jars);
+    });
+
+    it.each(['dev', 'ino', 'link', 'stat error'] as const)(
+      'stops after one delete when the root re-check encounters a transient %s change', fault => {
+        const names = [...jars, jar('c')];
+        fs.writeFileSync(join(root, jar('c')), 'keep');
+        const remove = vi.fn(fs.rmSync);
+        let inspectCount = 0;
+        // The fault lasts only while the second entry is being handled. Continuing would delete the third.
+        const faultActive = () => remove.mock.calls.length === 1 && inspectCount === 2;
+        const statSync = statFor(() => {
+          if (faultActive()) {
+            if (fault === 'stat error') throw Error('unavailable');
+            if (fault === 'dev' || fault === 'ino') return { ...sweepId, [fault]: 9n };
+          }
+          return sweepId;
+        });
+        const lstatSync = ((path: fs.PathLike) => {
+          if (path !== root) inspectCount++;
+          if (path === root && fault === 'link' && faultActive()) {
+            return { isDirectory: () => false, isSymbolicLink: () => true };
+          }
+          return fs.lstatSync(path);
+        }) as typeof fs.lstatSync;
+        createCookieFiles(root, { ...deps, statSync, lstatSync, rmSync: remove }).sweep();
+        expect(remove).toHaveBeenCalledTimes(1);
+        expect(inspectCount).toBe(2);
+        const removed = remove.mock.calls[0]![0];
+        expect(names.map(name => join(root, name)).filter(path => !fs.existsSync(path))).toEqual([removed]);
+      },
+    );
+
+    it('uses bigint ids before listing and before each delete when the root stays put', () => {
+      const stat = vi.fn(() => sweepId);
+      createCookieFiles(root, { ...deps, statSync: statFor(stat) }).sweep();
+      expect(remainingJars()).toEqual([]);
+      expect(stat).toHaveBeenCalledTimes(4);
+      expect(stat.mock.calls).toEqual(Array.from({ length: 4 }, () => [root, { bigint: true }]));
     });
 
     it('reads jobDirs once per sweep and deletes both jars after the queue becomes empty', () => {

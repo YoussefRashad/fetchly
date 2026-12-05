@@ -22,6 +22,9 @@ in the roaming profile. Fetchly sweeps regular files named `c-<32 hex digits>.tx
 writes) directly in `tmp/` before the server starts and again after stray-process cleanup succeeds.
 Any other file there is never deleted, and Add refuses `tmp/` itself as a download folder. The sweep skips
 directories and links, and does nothing, like a cookie write, when `tmp/` itself is a link or junction.
+Leftover jars also stay if this run set aside a corrupt `jobs.json`, or if a job folder might be `tmp/`,
+has a spelling the engines rewrite, or has an unreadable id for a reason other than a missing folder.
+If `tmp/` changes during the sweep, the remaining jars stay.
 
 One-shot sign-in uses the existing `oneShotLogin` job flag. The shapes and versions of `jobs.json`,
 `settings.json` and `pairing.json` stay the same. None of these JSON files contains the cookies.
