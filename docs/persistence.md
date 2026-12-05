@@ -20,9 +20,11 @@ and removes the file on close, or immediately if spawning fails before a process
 fails, the app crashes, or the app quits while a signed-in probe is still closing, a file can remain
 in the roaming profile. Before the server starts and after successful stray-process cleanup, Fetchly sweeps
 regular files directly in `tmp/` named `c-<32 lowercase hex digits>.txt`. A file must be at most 1 MiB
-and start with the exact LF-ended lines `# Netscape HTTP Cookie File` and `# Fetchly one-shot cookie jar v1`.
-Older jars without the marker stay in place. The sweep skips directories and links. A link or junction at
-`tmp/` prevents both writing and sweeping. If `tmp/` changes during the sweep, the remaining jars stay.
+and start with either Fetchly's two LF-ended marker lines (`# Netscape HTTP Cookie File` and
+`# Fetchly one-shot cookie jar v1`) or yt-dlp's exact saved cookie header (LF or CRLF). yt-dlp rewrites
+the jar with its own header on exit. The sweep skips other headers, directories and links.
+Fetchly refuses to write or sweep jars if `tmp/` is a link or junction, or if its volume or file ID is
+unavailable. If `tmp/` changes during the sweep, the remaining jars stay.
 Add refuses `tmp/` as either the chosen download folder or a playlist's effective folder.
 
 One-shot sign-in uses the existing `oneShotLogin` job flag. The shapes and versions of `jobs.json`,

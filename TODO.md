@@ -112,14 +112,23 @@
   - A U+0000 in a component cancelled by `..` passes the check. Node then refuses the yt-dlp `-P` argument at spawn
     (`src/main/reservedDir.ts:176`).
 
-  The sweep deletes only jar-named regular files within the size limit that carry Fetchly's marker.
   Two risks remain in `sweep()` in `src/main/logins/cookieFile.ts`.
 
-  - A file can be swapped between the marker read and `rmSync`. The replacement can then be deleted.
-  - A download in `tmp/` with a jar name, within the size limit and starting with the exact marker would be swept.
+  - A file can be swapped between the header read and `rmSync`. The replacement can then be deleted.
+  - A jar-named file of at most 1 MiB in `tmp/` starting with Fetchly's marker or yt-dlp's saved header would be swept.
 
   The NON-BLOCKING Add finding also remains. If the plain folder `makeDownloadDir` made is renamed away and
   replaced by another plain folder, the replacement is queued (`src/main/reservedDir.ts:236`).
+
+  The review of `905fb64` recorded four NON-BLOCKING playlist findings.
+
+  - Add builds `join(req.dir, folderName(probe.title))` before checking the path length (`src/main/ipc.ts:282`).
+  - The trailing-dot regex in `sanitizeName` can scan a long title repeatedly before truncation.
+    Add and the queue each run `folderName` (`src/main/ipc.ts:282`, `src/main/jobs/queue.ts:277`).
+  - Add creates the playlist folder immediately. It can take the name of a queued direct-file download
+    before that job writes its file (`src/main/ipc.ts:312`).
+  - Re-adding an older playlist with `%` or `$` in its title can create a second folder, such as `100 Hits`
+    beside `100% Hits`. Stored groups keep their original folder (`src/main/jobs/queue.ts:277`).
 - **A5 R7 (reserved folder, no volume id).** A folder whose volume id Windows cannot give (libuv `dev` 0) is refused
   as a destination (`chooseFolder`), fail-closed (A5 re-review BLOCKING 1). A share like that cannot be a download
   folder; revisit if a user reports one.
