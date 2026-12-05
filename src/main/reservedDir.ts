@@ -71,7 +71,9 @@ function fold(name: string): string {
  * - only ENOENT/ENOTDIR moves up; any other lstat error is `unknown`;
  * - an entry that exists but cannot be followed (a dangling link or junction, access denied while resolving) is
  *   `unknown`, never its parent plus its own name;
- * - an entry that is not a directory, or that has no file id, is `unknown`;
+ * - an entry that is not a directory, or that has no file id or no volume id (libuv reports 0 when Windows cannot
+ *   give it, review A5 re-review), is `unknown`: a share that hides its volume id could otherwise pass as a different
+ *   folder;
  * - a path longer than MAX_DIR_LENGTH, or more than MAX_MISSING_PARTS missing folders, is `unknown`.
  */
 function locate(dir: string, fs: DirFs): Located {
@@ -93,7 +95,7 @@ function locate(dir: string, fs: DirFs): Located {
     try {
       const real = fs.realpath(at);
       const target = fs.stat(at);
-      if (!target.isDirectory() || target.ino === 0n) return UNKNOWN;
+      if (!target.isDirectory() || target.ino === 0n || target.dev === 0n) return UNKNOWN;
       return { kind: 'found', real, dev: target.dev, ino: target.ino, missing: missing.reverse() };
     } catch {
       return UNKNOWN;

@@ -302,6 +302,9 @@ export function createHandlers(deps: HandlerDeps) {
         } catch {
           return fail('cannotWriteFolder');
         }
+        // A link in `dir` can be retargeted between the check above and mkdir: the folder is checked again once it
+        // exists, before anything is queued (review A5 re-review). A retarget after this is the TODO.md residual.
+        if (deps.reservedDir !== undefined && isReservedDir(req.dir, deps.reservedDir)) return fail('chooseFolder');
         const queued: QueueAdd = {
           url,
           probe,

@@ -112,6 +112,22 @@ describe('isReservedDir', () => {
       expect(isReservedDir('D:\\', RESERVED, fs)).toBe(true);
     });
 
+    it('a share spelling with the same file id and no volume id (A5 re-review)', () => {
+      // libuv reports dev 0 when Windows cannot give the volume id; the final paths differ, so only ids could match.
+      const existing = { ...DATA, 'C:\\data\\tmp': dir('C:\\data\\tmp', 20n), '\\\\host\\share\\tmp': dir('\\\\host\\share\\tmp', 20n, 0n) };
+      expect(isReservedDir('\\\\host\\share\\tmp', RESERVED, fakeFs(existing).fs)).toBe(true);
+      // The parent shared, the reserved leaf still missing.
+      const parent = { ...DATA, '\\\\host\\data': dir('\\\\host\\data', 10n, 0n) };
+      expect(isReservedDir('\\\\host\\data\\tmp', RESERVED, fakeFs(parent).fs)).toBe(true);
+    });
+
+    it('any folder with no volume id, and any folder while the reserved one has none', () => {
+      const { fs } = fakeFs({ ...DATA, 'E:\\dl': dir('E:\\dl', 40n, 0n) });
+      expect(isReservedDir('E:\\dl', RESERVED, fs)).toBe(true);
+      const noDev = fakeFs({ 'C:\\': dir('C:\\', 5n), 'C:\\data': dir('C:\\data', 10n, 0n), 'C:\\dl': dir('C:\\dl', 30n) });
+      expect(isReservedDir('C:\\dl', RESERVED, noDev.fs)).toBe(true);
+    });
+
     it('a path through a file, and a drive that does not exist', () => {
       const { fs } = fakeFs({ ...DATA, 'C:\\a.txt': { kind: 'file' } });
       expect(isReservedDir('C:\\a.txt\\b', RESERVED, fs)).toBe(true);

@@ -2268,6 +2268,29 @@ describe('add with a handoffId (A3, M2)', () => {
       expect(added.map(job => job.dir)).toEqual([junction]);
     });
 
+    it('refuses a junction retargeted to the reserved folder between the check and mkdir (A5 re-review)', async () => {
+      const real = await vi.importActual<typeof import('node:fs')>('node:fs');
+      const { target: reservedDir } = junctionTo('tmp');
+      const base = realpathSync.native(dir);
+      const other = join(base, 'downloads');
+      const swing = join(base, 'swing');
+      mkdirSync(other);
+      symlinkSync(other, swing, 'junction');
+      const handlers = createHandlers({ ...deps(), reservedDir });
+      vi.mocked(mkdirSync).mockClear();
+      vi.mocked(mkdirSync).mockImplementationOnce((path, options) => {
+        // The check above saw `downloads`; the junction now names the cookie folder.
+        real.rmdirSync(swing);
+        real.symlinkSync(reservedDir, swing, 'junction');
+        return real.mkdirSync(path, options);
+      });
+
+      expect(await handlers.add(request({ dir: swing }))).toEqual(failure('Choose a download folder', 'chooseFolder'));
+      expect(mkdirSync).toHaveBeenCalledTimes(1);
+      expect(readdirSync(reservedDir)).toEqual([]);
+      expect(added).toEqual([]);
+    });
+
     it('queues a subfolder under a junction to the reserved folder', async () => {
       const { target, junction } = junctionTo('tmp');
       const folder = join(junction, 'downloads');
