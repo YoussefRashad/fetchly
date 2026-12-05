@@ -90,6 +90,12 @@ export function App() {
     setToasts(next);
   }, []);
 
+  const hideToasts = useCallback(() => {
+    const out = toastHide(toastsRef.current);
+    held.current = holdWaiting(held.current, out.waiting);
+    updateToasts(out.state);
+  }, [updateToasts]);
+
   /**
    * Every snapshot, pushed or asked for, comes here: it is diffed once against the one before it, on receipt and before
    * the state is set, never in a render, an effect or an updater (4.3).
@@ -101,12 +107,18 @@ export function App() {
       prevSnapshot.current = next;
       cancelMarks.current = step.marks;
       if (step.events.length > 0) {
-        if (isDocumentHidden(document.visibilityState)) held.current = holdHidden(held.current, step.events, seenAt);
-        else updateToasts(toastArrive(toastsRef.current, step.events.map((event) => ({ event, seenAt })), seenAt));
+        if (isDocumentHidden(document.visibilityState)) {
+          if (toastsRef.current.shown.length > 0 || toastsRef.current.waiting.length > 0) {
+            hideToasts();
+          }
+          held.current = holdHidden(held.current, step.events, seenAt);
+        } else {
+          updateToasts(toastArrive(toastsRef.current, step.events.map((event) => ({ event, seenAt })), seenAt));
+        }
       }
       setSnapshot(next);
     },
-    [updateToasts],
+    [hideToasts, updateToasts],
   );
 
   const refresh = useCallback(async () => {
@@ -227,16 +239,14 @@ export function App() {
   const onVisibility = useCallback(
     (hidden: boolean, now: number) => {
       if (hidden) {
-        const out = toastHide(toastsRef.current);
-        held.current = holdWaiting(held.current, out.waiting);
-        updateToasts(out.state);
+        hideToasts();
       } else {
         const due = dueOnVisible(held.current, now);
         held.current = [];
         updateToasts(toastArrive(toastsRef.current, due, now));
       }
     },
-    [updateToasts],
+    [hideToasts, updateToasts],
   );
 
   // D4: <html> has data-hidden exactly while the page is hidden (minimised, in the tray, or fully covered); the

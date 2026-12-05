@@ -51,7 +51,14 @@ export function Toasts({ toasts, thumbs, onPause, onDismiss }: Props) {
                 ))}
               </span>
             </span>
-            <button type="button" className="icon-btn" aria-label={S.toast.dismiss} title={S.toast.dismiss} onClick={() => onDismiss(toast.id)}>
+            <button
+              type="button"
+              className="icon-btn"
+              aria-label={S.toast.dismiss}
+              title={S.toast.dismiss}
+              disabled={toasts.dialog}
+              onClick={() => onDismiss(toast.id)}
+            >
               <Icon name="close" />
             </button>
           </div>
