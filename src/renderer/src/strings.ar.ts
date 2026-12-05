@@ -58,6 +58,13 @@ export const AR: Strings = {
     progress: 'العناصر المكتملة',
     progressText: (done, total) => `${done} من ${total}`,
   },
+  toast: {
+    jobDone: 'اكتمل التنزيل',
+    groupDone: 'اكتملت قائمة التشغيل',
+    failed: (n) => `فشل ${n}`,
+    skipped: (n) => `تم تخطي ${n}`,
+    dismiss: 'إخفاء',
+  },
   listSeparator: '، ',
   status: {
     queued: 'في الانتظار',

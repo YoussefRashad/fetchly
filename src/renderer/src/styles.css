@@ -1315,6 +1315,88 @@ ul {
   font-variant-numeric: tabular-nums;
 }
 
+/* What a thumbnail box shows: the image, or the kind tile. The box owns the size, so neither shifts the layout. */
+.thumb-img {
+  display: block;
+  inline-size: 100%;
+  block-size: 100%;
+  object-fit: cover;
+}
+
+.thumb-tile {
+  display: grid;
+  place-items: center;
+  inline-size: 100%;
+  block-size: 100%;
+  color: var(--muted);
+}
+
+/* The completion toasts: a column at the bottom of the end side. Fixed and later in the DOM than the frame, so it
+   paints over the list and under both dialog backdrops with no z-index. The empty region takes no pointer events. */
+.toasts {
+  position: fixed;
+  inset-block-end: 16px;
+  inset-inline-end: 16px;
+  inline-size: min(360px, 100vw - 32px);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  pointer-events: none;
+}
+
+.toast {
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding-block: 8px;
+  padding-inline: 10px 4px;
+  background: var(--surface);
+  color: var(--ink);
+  border: 1px solid var(--field);
+  border-radius: 8px;
+  animation: toast-in 160ms ease-out;
+}
+
+.toast-thumb {
+  flex: none;
+  inline-size: 64px;
+  aspect-ratio: 16 / 9;
+  border-radius: 4px;
+  background: var(--track);
+  overflow: hidden;
+}
+
+.toast-text {
+  flex: 1;
+  min-inline-size: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.toast-text strong {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.toast-text span {
+  color: var(--muted);
+}
+
+/* Enter only, and vertical, so it needs no RTL variant: a toast leaves at once. */
+@keyframes toast-in {
+  from {
+    transform: translateY(8px);
+    opacity: 0;
+  }
+  to {
+    transform: none;
+    opacity: 1;
+  }
+}
+
 /* D4: nothing animates while the document is hidden. App sets the attribute from visibilitychange. */
 html[data-hidden] *,
 html[data-hidden] *::before,

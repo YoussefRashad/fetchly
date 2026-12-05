@@ -1,9 +1,10 @@
-import { Fragment, useId, useState, type CSSProperties } from 'react';
+import { Fragment, useContext, useId, useState, type CSSProperties } from 'react';
 import type { ErrorInfo, Group, GroupVerb, Job, JobLive } from '../../../shared/types';
 import { addedText, addedTitle, formatSpeed, groupView } from '../format';
 import { groupStatusParts } from '../rows';
 import { S } from '../strings';
 import { Icon } from './Icon';
+import { GroupCancelContext } from './groupCancelContext';
 import { JobRow } from './JobRow';
 
 interface Props {
@@ -21,12 +22,13 @@ interface Props {
 export function GroupRow({ group, members, visible, live, today, onError }: Props) {
   const [open, setOpen] = useState(true);
   const id = useId();
+  const cancelGroup = useContext(GroupCancelContext);
   const view = groupView(members);
   const speed = formatSpeed(view.speed);
 
   async function act(verb: GroupVerb) {
     if (verb === 'cancel' && !window.confirm(S.confirmCancelGroup(group.title))) return;
-    const res = await window.fetchly.group(group.id, verb);
+    const res = verb === 'cancel' ? await cancelGroup(group.id) : await window.fetchly.group(group.id, verb);
     if (!res.ok) onError(res);
   }
 

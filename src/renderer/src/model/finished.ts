@@ -102,3 +102,45 @@ export function finishedEvents(prev: Snapshot, next: Snapshot): FinishedEvent[] 
   }
   return events;
 }
+
+/** How long after the window saw a finish its toast may still show on return, in ms (owner's B6). */
+export const LATE_TOAST_MS = 30_000;
+
+/** A finish and the clock reading at which the window received the snapshot that showed it. */
+export interface HeldFinish {
+  event: FinishedEvent;
+  seenAt: number;
+}
+
+const DEFAULT_HELD_CAP = 20;
+
+/** The newest `cap` entries of `list`, in order (20 when `cap` is not an integer >= 1). Always a new array. */
+function newest(list: HeldFinish[], cap: number): HeldFinish[] {
+  const limit = Number.isInteger(cap) && cap >= 1 ? cap : DEFAULT_HELD_CAP;
+  return list.slice(-limit);
+}
+
+/**
+ * The held list followed by `events`, each stamped `seenAt`, keeping only the newest `cap` (20 when `cap` is not an
+ * integer >= 1), also when nothing is added (C6 amendment 1). Returns a new array; the inputs are not changed.
+ */
+export function holdHidden(held: HeldFinish[], events: FinishedEvent[], seenAt: number, cap = DEFAULT_HELD_CAP): HeldFinish[] {
+  return newest([...held, ...events.map((event) => ({ event, seenAt }))], cap);
+}
+
+/**
+ * The held list followed by the `waiting` entries (queued, never shown), each with its own `seenAt`, keeping only the
+ * newest `cap` (20 when `cap` is not an integer >= 1), also when nothing is added (C6 amendment 1). Returns a new
+ * array; the inputs are not changed.
+ */
+export function holdWaiting(held: HeldFinish[], waiting: HeldFinish[], cap = DEFAULT_HELD_CAP): HeldFinish[] {
+  return newest([...held, ...waiting], cap);
+}
+
+/**
+ * The entries with `now - seenAt <= windowMs`, in order, each with its `seenAt` unchanged. A negative difference counts
+ * as 0, so the entry is returned. Returns a new array; the caller then clears the held list.
+ */
+export function dueOnVisible(held: HeldFinish[], now: number, windowMs = LATE_TOAST_MS): HeldFinish[] {
+  return held.filter((entry) => now - entry.seenAt <= windowMs);
+}

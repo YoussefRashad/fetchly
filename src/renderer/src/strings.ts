@@ -68,6 +68,14 @@ export const EN = {
     progress: 'Finished items',
     progressText: (done: number, total: number) => `${done} of ${total}`,
   },
+  /** The in-app completion toast; the words match main's notification (shellStrings). */
+  toast: {
+    jobDone: 'Download finished',
+    groupDone: 'Playlist finished',
+    failed: (n: number) => `${n} failed`,
+    skipped: (n: number) => `${n} skipped`,
+    dismiss: 'Dismiss',
+  },
   /** Joins the parts of a lane's accessible text. */
   listSeparator: ', ',
   status: {

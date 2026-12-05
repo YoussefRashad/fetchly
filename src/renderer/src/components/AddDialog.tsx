@@ -2,8 +2,10 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ProbeResult, Settings } from '../../../shared/types';
 import { errorText } from '../errors';
 import { formatBytes } from '../format';
+import { probeThumb } from '../model/thumbTile';
 import { S } from '../strings';
 import { decodeQuality, encodeQuality, parseLangs, qualityOptions } from './quality';
+import { Thumb } from './Thumb';
 import { useDialogFocus } from './useDialogFocus';
 
 interface Props {
@@ -12,6 +14,8 @@ interface Props {
   /** The browser hand-off this dialog shows (main then uses its stored link); null for a pasted link. */
   handoffId: string | null;
   settings: Settings;
+  /** The add succeeded (called just before onClose): App remembers the probe's thumbnail for the toast. */
+  onAdded(): void;
   onClose(): void;
 }
 
@@ -21,7 +25,7 @@ interface Props {
  */
 const ADD_RETURN_FOCUS: readonly string[] = ['.dialog.drawer h2', 'header.urlbar input'];
 
-export function AddDialog({ url, probe, handoffId, settings, onClose }: Props) {
+export function AddDialog({ url, probe, handoffId, settings, onAdded, onClose }: Props) {
   const root = useRef<HTMLDivElement>(null);
   // Esc calls close(), so on a hand-off sheet it tells main exactly as the Close button does.
   const onKeyDown = useDialogFocus(root, close, ADD_RETURN_FOCUS);
@@ -64,6 +68,7 @@ export function AddDialog({ url, probe, handoffId, settings, onClose }: Props) {
   const [error, setError] = useState<string | null>(null);
 
   const title = probe.kind === 'file' ? probe.fileName : probe.title;
+  const thumb = probeThumb(probe);
   const nothingSelected = probe.kind === 'playlist' && selected.size === 0;
 
   function toggle(index: number) {
@@ -92,8 +97,10 @@ export function AddDialog({ url, probe, handoffId, settings, onClose }: Props) {
       handoffId,
     });
     setBusy(false);
-    if (res.ok) onClose();
-    else setError(errorText(res));
+    if (res.ok) {
+      onAdded();
+      onClose();
+    } else setError(errorText(res));
   }
 
   return (
@@ -103,7 +110,9 @@ export function AddDialog({ url, probe, handoffId, settings, onClose }: Props) {
         <div className="dialog-body">
           <div className="probe-head">
             {/* A fixed 16:9 box for every probe kind, so the header height does not depend on the image. */}
-            <span className="probe-thumb">{probe.kind === 'media' && probe.thumbnail && <img src={probe.thumbnail} alt="" />}</span>
+            <span className="probe-thumb">
+              <Thumb src={thumb.src} icon={thumb.icon} />
+            </span>
             <strong dir="auto" title={title}>
               {title}
             </strong>
