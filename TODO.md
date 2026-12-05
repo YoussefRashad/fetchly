@@ -55,6 +55,16 @@
   main-process change before adopting it. The Add sheet loads a media probe's thumbnail before the user chooses
   Download, so the owner's cache decision should also cover images retained after the user closes a probe
   without adding a job.
+- Lanes C6 closure review NON-BLOCKING (fresh Codex session, `a981d7d`), finding 1. Accepted PROVISIONAL pending
+  the owner's decision. If a user tabs to a toast's Dismiss button while a slow pasted-link probe is pending,
+  Dismiss holds focus when the Add sheet opens. Amendment 2 A2 (`disabled={toasts.dialog}` in
+  `src/renderer/src/components/Toasts.tsx`) keeps Dismiss disabled during the sheet's focus-return cleanup
+  because the dialog-pause effect in `src/renderer/src/App.tsx` clears `toasts.dialog` in a passive effect.
+  `pickReturnTarget` in `src/renderer/src/components/useDialogFocus.ts` skips the `:disabled` opener and
+  returns focus to the URL field. C5 amendment 1 requires focus to return to the control focused when the
+  slow probe opens the sheet. For this rare case, the owner can (a) replace `disabled` with
+  `tabIndex={toasts.dialog ? -1 : undefined}` since the backdrop already blocks clicks, with an amendment 3
+  and a change to `tests/renderer/toastAmendment2.test.ts`, or (b) keep the current behavior.
 - Lanes C6 review NON-BLOCKING (`96de71f`). The `receive` case in `tests/renderer/toastAmendment2.test.ts:142`
   still passes when the pending-hide check is nested under the events-count guard. Add a behavioural test
   that receives a hidden snapshot with no new finish and verifies that its one waiting toast is held.
