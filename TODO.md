@@ -112,10 +112,18 @@
   - A U+0000 in a component cancelled by `..` passes the check. Node then refuses the yt-dlp `-P` argument at spawn
     (`src/main/reservedDir.ts:176`).
 
-  Two risks remain in `sweep()` in `src/main/logins/cookieFile.ts`.
+  The following risks remain in `sweep()` in `src/main/logins/cookieFile.ts`.
 
   - A file can be swapped between the header read and `rmSync`. The replacement can then be deleted.
-  - A jar-named file of at most 1 MiB in `tmp/` starting with Fetchly's marker or yt-dlp's saved header would be swept.
+  - A jar-named regular file in `tmp/` would be swept if it starts with Fetchly's marker and is at most 1 MiB,
+    or starts with yt-dlp's saved header and is at most 16 MiB. A user download matching either rule qualifies.
+  - BLOCKING 1 from the review of `29e51b0`, accepted by the owner as a residual. The merged A5 (`main`
+    at `6097ccc`) wrote a Netscape header followed directly by cookie rows, without a Fetchly marker. If a crash
+    left a jar in that format before upgrade, this version never sweeps it. The user can delete it from
+    `%APPDATA%\fetchly\tmp`.
+
+  The same review recorded a NON-BLOCKING coverage gap. There is no Windows fixture for an 8.3 short alias or
+  for a chain of junctions reaching the reserved folder (`tests/ipc.test.ts:2218`).
 
   The NON-BLOCKING Add finding also remains. If the plain folder `makeDownloadDir` made is renamed away and
   replaced by another plain folder, the replacement is queued (`src/main/reservedDir.ts:236`).

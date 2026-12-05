@@ -19,10 +19,11 @@ gets its own Netscape file in `%APPDATA%\fetchly\tmp`. Fetchly passes the file p
 and removes the file on close, or immediately if spawning fails before a process starts. If cleanup
 fails, the app crashes, or the app quits while a signed-in probe is still closing, a file can remain
 in the roaming profile. Before the server starts and after successful stray-process cleanup, Fetchly sweeps
-regular files directly in `tmp/` named `c-<32 lowercase hex digits>.txt`. A file must be at most 1 MiB
-and start with either Fetchly's two LF-ended marker lines (`# Netscape HTTP Cookie File` and
-`# Fetchly one-shot cookie jar v1`) or yt-dlp's exact saved cookie header (LF or CRLF). yt-dlp rewrites
-the jar with its own header on exit. The sweep skips other headers, directories and links.
+regular files directly in `tmp/` named `c-<32 lowercase hex digits>.txt`. Files starting with Fetchly's two
+LF-ended marker lines (`# Netscape HTTP Cookie File` and `# Fetchly one-shot cookie jar v1`) are swept up to
+and including 1 MiB. yt-dlp rewrites the jar with its own header on exit. Files starting with that exact header
+(LF or CRLF) are swept up to and including 16 MiB. Pre-upgrade jars without either prefix stay in `tmp/`.
+The sweep skips directories and links.
 Fetchly refuses to write or sweep jars if `tmp/` is a link or junction, or if its volume or file ID is
 unavailable. If `tmp/` changes during the sweep, the remaining jars stay.
 Add refuses `tmp/` as either the chosen download folder or a playlist's effective folder.
