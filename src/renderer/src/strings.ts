@@ -43,11 +43,41 @@ export const EN = {
     name: 'File name',
     quality: 'Quality',
     size: 'Size',
-    status: 'Status',
     speed: 'Speed',
     timeLeft: 'Time left',
     added: 'Added',
   },
+  /** A row's lanes: each lane's label, and the words of its accessible text. */
+  lanes: {
+    video: 'Video',
+    audio: 'Audio',
+    file: 'File',
+    part: 'Current part',
+    merge: 'Merging',
+    finish: 'Finishing',
+    connections: (n: number) => `Connections: ${n}`,
+    parts: (done: number, total: number) => `Parts complete: ${done} of ${total}`,
+    waiting: 'waiting',
+    complete: 'complete',
+    notStarted: 'not started',
+    sizeUnknown: 'size not known',
+  },
+  /** A playlist head: the skipped count in its status, and the name and text of its progress lane. */
+  group: {
+    skipped: (n: number) => `${n} skipped`,
+    progress: 'Finished items',
+    progressText: (done: number, total: number) => `${done} of ${total}`,
+  },
+  /** The in-app completion toast; the words match main's notification (shellStrings). */
+  toast: {
+    jobDone: 'Download finished',
+    groupDone: 'Playlist finished',
+    failed: (n: number) => `${n} failed`,
+    skipped: (n: number) => `${n} skipped`,
+    dismiss: 'Dismiss',
+  },
+  /** Joins the parts of a lane's accessible text. */
+  listSeparator: ', ',
   status: {
     queued: 'queued',
     starting: 'starting…',
@@ -141,6 +171,7 @@ export const EN = {
   themeSystem: 'System',
   themeLight: 'Light',
   themeDark: 'Dark',
+  downloadsSection: 'Downloads',
   downloadDir: 'Download folder',
   askEveryTime: 'Ask where to save every time',
   maxConcurrent: 'Downloads at the same time',
@@ -181,6 +212,7 @@ export const EN = {
     ['ffmpeg', 'joins the video and audio into one file'],
     ['aria2c', 'downloads ordinary files over several connections'],
   ] as readonly [ToolLine, ToolLine, ToolLine],
+  installProgress: (name: string) => `${name} download progress`,
   install: 'Install',
   installing: 'Installing…',
   retryInstall: 'Try again',
@@ -191,6 +223,30 @@ export const EN = {
   retry: 'Retry',
   theyAreGone: 'They are gone',
   confirmStraysGone: 'Are yt-dlp, ffmpeg and aria2c no longer listed in Task Manager? The cut-off downloads can then be resumed.',
+
+  /** The rail: its landmark name, the filters' group name, and each filter's count as its description. */
+  railLabel: 'Filters and settings',
+  filterGroup: 'Filter downloads',
+  railCount: (n: number) => `Downloads: ${n}`,
+  /** The summary strip: its name, the four labels and their hints. */
+  summaryTitle: 'Summary',
+  summary: {
+    speed: 'Speed',
+    active: 'Running',
+    remaining: 'Remaining',
+    eta: 'Running downloads finish in',
+  },
+  summaryHints: {
+    speed: 'Total speed of the downloads running now.',
+    active: 'Downloads that are starting, downloading or finishing. Queued ones are not counted.',
+    remaining: 'Left to download in running and queued downloads whose size is known. ~ means the figure is approximate.',
+    eta: 'Time until the downloads running now finish; queued ones are not included. ~ means the figure is approximate.',
+  },
+  /** Read by a screen reader in place of "~" and of "—". */
+  about: 'about',
+  notKnown: 'not known',
+  openSettings: 'Open settings',
+  showAll: 'Show all',
 };
 
 export type Strings = typeof EN;

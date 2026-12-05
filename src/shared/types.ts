@@ -138,9 +138,21 @@ export interface HandoffOffer {
 export type JobVerb = 'pause' | 'resume' | 'cancel' | 'retry' | 'remove' | 'removeWithFile';
 export type GroupVerb = 'pause' | 'resume' | 'cancel';
 
+export type StreamRole = 'video' | 'audio' | 'muxed';
+
+export interface JobLive {
+  /** What the current media stream is. null = not known. */
+  stream: StreamRole | null;
+  /** Fill of each map cell, 0..1, in file order, 1..24 cells. null = not known. */
+  segments: number[] | null;
+  /** Open connections. null = not known. */
+  connections: number | null;
+}
+
 export interface Snapshot {
   jobs: Job[];
   groups: Group[];
+  live?: Record<string, JobLive>;
 }
 
 export type BinName = 'yt-dlp' | 'ffmpeg' | 'aria2c';

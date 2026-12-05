@@ -3,12 +3,19 @@ import { dirOf, resolveLang } from '../../shared/i18n';
 import type { AppStatus, HandoffOffer, ProbeResult, Settings, Snapshot } from '../../shared/types';
 import { banners, type BannerAction } from './banners';
 import { AddDialog } from './components/AddDialog';
+import { Banners } from './components/Banners';
+import { GroupCancelContext } from './components/groupCancelContext';
 import { InstallScreen } from './components/InstallScreen';
 import { JobList } from './components/JobList';
+import { Rail } from './components/Rail';
 import { SettingsDialog } from './components/SettingsDialog';
+import { ShowAllContext } from './components/showAllContext';
+import { SummaryStrip } from './components/SummaryStrip';
+import { Toasts } from './components/Toasts';
 import { UrlBar } from './components/UrlBar';
 import { noticeText, type Notice } from './errors';
-import { formatSpeed, type Filter } from './format';
+import { filterCounts, type Filter } from './format';
+import { isDocumentHidden, sectionForOpens } from './frame';
 import {
   NO_PASTE,
   isLatestPaste,
@@ -22,9 +29,24 @@ import {
   type PasteToken,
   type PasteTrack,
 } from './handoffModel';
+import { dueOnVisible, holdHidden, holdWaiting, type HeldFinish } from './model/finished';
+import { summary } from './model/summary';
+import type { SettingsSection } from './model/settingsSection';
+import { rememberThumb } from './model/thumbnail';
+import {
+  TOASTS_EMPTY,
+  markCancel,
+  receiveStep,
+  toastArrive,
+  toastDelay,
+  toastDismiss,
+  toastHide,
+  toastPause,
+  toastTick,
+  unmarkCancel,
+  type ToastState,
+} from './model/toasts';
 import { S, setLanguage } from './strings';
-
-const FILTERS: Filter[] = ['all', 'downloading', 'paused', 'done', 'failed'];
 
 export function App() {
   const [snapshot, setSnapshot] = useState<Snapshot>({ jobs: [], groups: [] });
@@ -33,7 +55,8 @@ export function App() {
   const [filter, setFilter] = useState<Filter>('all');
   // handoffId: the browser hand-off this dialog shows; null for a link pasted in the bar.
   const [adding, setAdding] = useState<{ url: string; probe: ProbeResult; handoffId: string | null } | null>(null);
-  const [showSettings, setShowSettings] = useState(false);
+  // null: Settings is closed. Open: the section to scroll to, null for the top.
+  const [settingsAt, setSettingsAt] = useState<{ section: SettingsSection | null } | null>(null);
   const [pastedProbe, setPastedProbe] = useState(false);
   // A value, not text: an ErrorInfo is translated at render, so it follows a language change (C3).
   const [message, setMessage] = useState<Notice | null>(null);
@@ -49,8 +72,75 @@ export function App() {
     document.documentElement.dir = dirOf(lang);
   }, [lang]);
 
+  // C6: everything the toasts need lives here, above the key={lang} subtree, so a language change loses none of it.
+  // Thumbnails remembered for media added in this session, keyed by the job's url (4.2).
+  const thumbs = useRef<Map<string, string>>(new Map());
+  // The snapshot the next one is diffed against; the first is diffed against the empty one, which gives no event (7.7).
+  const prevSnapshot = useRef<Snapshot>({ jobs: [], groups: [] });
+  // Finishes seen while the page was hidden, or waiting when it was hidden, each with its seenAt (7.11).
+  const held = useRef<HeldFinish[]>([]);
+  // The playlists whose group cancel this window sent (C2 amendment 1 A2, C6 4.4).
+  const cancelMarks = useRef<ReadonlySet<string>>(new Set());
+  const toastsRef = useRef<ToastState>(TOASTS_EMPTY);
+  const [toasts, setToasts] = useState<ToastState>(TOASTS_EMPTY);
+
+  /** The one way the toast state changes: the ref is the truth (read by handlers), the state re-renders. */
+  const updateToasts = useCallback((next: ToastState) => {
+    toastsRef.current = next;
+    setToasts(next);
+  }, []);
+
+  const hideToasts = useCallback(() => {
+    const out = toastHide(toastsRef.current);
+    held.current = holdWaiting(held.current, out.waiting);
+    updateToasts(out.state);
+  }, [updateToasts]);
+
+  /**
+   * Every snapshot, pushed or asked for, comes here: it is diffed once against the one before it, on receipt and before
+   * the state is set, never in a render, an effect or an updater (4.3).
+   */
+  const receive = useCallback(
+    (next: Snapshot) => {
+      const seenAt = performance.now();
+      const step = receiveStep(prevSnapshot.current, next, cancelMarks.current);
+      prevSnapshot.current = next;
+      cancelMarks.current = step.marks;
+      if (
+        isDocumentHidden(document.visibilityState) &&
+        (toastsRef.current.shown.length > 0 || toastsRef.current.waiting.length > 0)
+      ) {
+        hideToasts();
+      }
+      if (step.events.length > 0) {
+        if (isDocumentHidden(document.visibilityState)) {
+          held.current = holdHidden(held.current, step.events, seenAt);
+        } else {
+          updateToasts(toastArrive(toastsRef.current, step.events.map((event) => ({ event, seenAt })), seenAt));
+        }
+      }
+      setSnapshot(next);
+    },
+    [hideToasts, updateToasts],
+  );
+
   const refresh = useCallback(async () => {
-    setSnapshot(await window.fetchly.snapshot());
+    receive(await window.fetchly.snapshot());
+  }, [receive]);
+
+  /** Sends a group cancel, marking the playlist first so its group finish is not toasted (4.4). */
+  const cancelGroup = useCallback(async (groupId: string) => {
+    cancelMarks.current = markCancel(cancelMarks.current, groupId);
+    try {
+      const res = await window.fetchly.group(groupId, 'cancel');
+      if (!res.ok) cancelMarks.current = unmarkCancel(cancelMarks.current, groupId);
+      return res;
+    } catch (err) {
+      // The IPC call itself rejected (no reply): nothing is known to be cancelled, so the mark goes; the rejection reaches
+      // the caller as it does today.
+      cancelMarks.current = unmarkCancel(cancelMarks.current, groupId);
+      throw err;
+    }
   }, []);
 
   // What the hand-off model reads. A ref, so an offer that arrives later is judged on the window as it is then.
@@ -59,7 +149,7 @@ export function App() {
     installScreen: status?.engine.state === 'notInstalled',
     adding: adding === null ? null : { handoffId: adding.handoffId },
     pastedProbe,
-    settingsOpen: showSettings,
+    settingsOpen: settingsAt !== null,
   };
 
   // The pasted-link probe started last, and whether an offer superseded it (plan 4.5 row 6). A ref, so a probe that
@@ -132,7 +222,7 @@ export function App() {
   }
 
   useEffect(() => {
-    const stopChanged = window.fetchly.onChanged(setSnapshot);
+    const stopChanged = window.fetchly.onChanged(receive);
     // Subscribe first, then ask: the status is state, so whichever answer arrives last is current.
     const stopStatus = window.fetchly.onStatus(setStatus);
     void window.fetchly.status().then(setStatus);
@@ -143,7 +233,63 @@ export function App() {
       stopChanged();
       stopStatus();
     };
-  }, [refresh]);
+  }, [refresh, receive]);
+
+  /**
+   * The page was hidden or shown (C6 4.6). Hidden: shown toasts go and are not held (R10); waiting ones are held with
+   * their own seenAt (R11). Visible: held finishes seen in the last 30 s are queued, the rest dropped (7.11).
+   */
+  const onVisibility = useCallback(
+    (hidden: boolean, now: number) => {
+      if (hidden) {
+        hideToasts();
+      } else {
+        const due = dueOnVisible(held.current, now);
+        held.current = [];
+        updateToasts(toastArrive(toastsRef.current, due, now));
+      }
+    },
+    [hideToasts, updateToasts],
+  );
+
+  // D4: <html> has data-hidden exactly while the page is hidden (minimised, in the tray, or fully covered); the
+  // style sheet pauses every animation under it. Set on mount from the state at that moment, then on every change.
+  // The same change hides or releases the toasts (C6 4.6).
+  useEffect(() => {
+    const apply = () => {
+      const hidden = isDocumentHidden(document.visibilityState);
+      document.documentElement.toggleAttribute('data-hidden', hidden);
+      onVisibility(hidden, performance.now());
+    };
+    apply();
+    document.addEventListener('visibilitychange', apply);
+    return () => document.removeEventListener('visibilitychange', apply);
+  }, [onVisibility]);
+
+  // The one toast timer: it fires when the earliest shown toast is due. setTimeout truncates a fractional delay, so it
+  // gets the delay rounded up; an early fire still returns a new state, so this effect arms again for the rest (4.5).
+  useEffect(() => {
+    const delay = toastDelay(toasts);
+    if (delay === null) return;
+    const timer = window.setTimeout(() => updateToasts(toastTick(toastsRef.current, performance.now())), Math.ceil(delay));
+    return () => window.clearTimeout(timer);
+  }, [toasts, updateToasts]);
+
+  // While a dialog is open the rail and the frame are inert: Tab and clicks cannot reach the list, the strip, the banners
+  // or the rail behind it.
+  const dialogOpen = settingsAt !== null || adding !== null;
+
+  // An open dialog pauses every shown toast's countdown; it does not stop a finish from taking a free slot (4.5).
+  useEffect(() => {
+    updateToasts(toastPause(toastsRef.current, 'dialog', dialogOpen, performance.now()));
+  }, [dialogOpen, updateToasts]);
+
+  // "Show all" in the no-match state: back to All, with the focus on the All filter, not on the removed button.
+  // No dependency, so the context value is the same on every render.
+  const showAll = useCallback(() => {
+    setFilter('all');
+    document.querySelector<HTMLElement>('nav.rail .rail-item')?.focus();
+  }, []);
 
   async function runBannerAction(action: BannerAction) {
     if (action === 'confirmStraysGone' && !window.confirm(S.confirmStraysGone)) return;
@@ -169,49 +315,51 @@ export function App() {
     );
   }
 
-  const totalSpeed = snapshot.jobs.reduce((sum, j) => sum + j.speed, 0);
-  const actionLabels: Record<BannerAction, string> = { retryEngines: S.retry, confirmStraysGone: S.theyAreGone };
+  const counts = filterCounts(snapshot.jobs);
+  const totals = summary(snapshot.jobs);
 
   return (
     <div className="app" key={lang}>
-      <UrlBar onProbeStart={onProbeStart} onProbeEnd={onProbeEnd} onProbed={onProbed} onOpenSettings={() => setShowSettings(true)} />
+      <Rail filter={filter} counts={counts} onFilter={setFilter} onOpenSettings={() => setSettingsAt({ section: null })} inert={dialogOpen} />
 
-      <nav className="filters">
-        {FILTERS.map((f) => (
-          <button key={f} type="button" className={f === filter ? 'active' : undefined} aria-pressed={f === filter} onClick={() => setFilter(f)}>
-            {S.filters[f]}
-          </button>
-        ))}
-        <span className="speed">
-          <bdi dir="ltr">{formatSpeed(totalSpeed)}</bdi>
-        </span>
-      </nav>
+      <div className="frame" inert={dialogOpen}>
+        <UrlBar onProbeStart={onProbeStart} onProbeEnd={onProbeEnd} onProbed={onProbed} shortcutEnabled={adding === null && settingsAt === null} />
+        <SummaryStrip summary={totals} />
+        <Banners
+          banners={banners(status, snapshot)}
+          pending={pending}
+          message={message === null ? null : noticeText(message)}
+          onAction={(action) => void runBannerAction(action)}
+          onOpenSettings={(opens) => setSettingsAt({ section: sectionForOpens(opens) })}
+          onCloseMessage={() => setMessage(null)}
+        />
+        <main>
+          <ShowAllContext value={showAll}>
+            <GroupCancelContext value={cancelGroup}>
+              <JobList snapshot={snapshot} filter={filter} onError={setMessage} />
+            </GroupCancelContext>
+          </ShowAllContext>
+        </main>
+      </div>
 
-      {banners(status, snapshot).map(({ id, text, action }) => (
-        <p key={id} className={`banner persistent banner-${id}`} role="alert">
-          <span>{text}</span>
-          {action !== null && (
-            <button type="button" disabled={pending !== null} onClick={() => void runBannerAction(action)}>
-              {actionLabels[action]}
-            </button>
-          )}
-        </p>
-      ))}
+      <Toasts
+        toasts={toasts}
+        thumbs={thumbs.current}
+        onPause={(reason, on) => updateToasts(toastPause(toastsRef.current, reason, on, performance.now()))}
+        onDismiss={(id) => updateToasts(toastDismiss(toastsRef.current, id, performance.now()))}
+      />
 
-      {message && (
-        <p className="banner" role="status">
-          <span>{noticeText(message)}</span>
-          <button type="button" onClick={() => setMessage(null)} aria-label={S.close}>
-            ✕
-          </button>
-        </p>
+      {settingsAt && (
+        <SettingsDialog
+          settings={settings}
+          onSaved={setSettings}
+          onNotice={setMessage}
+          initialSection={settingsAt.section}
+          onClose={() => setSettingsAt(null)}
+          // While the Add sheet is open over it, the drawer can take no focus.
+          inert={adding !== null}
+        />
       )}
-
-      <main>
-        <JobList snapshot={snapshot} filter={filter} onError={setMessage} />
-      </main>
-
-      {showSettings && <SettingsDialog settings={settings} onSaved={setSettings} onNotice={setMessage} onClose={() => setShowSettings(false)} />}
       {/* After Settings: both are a fixed .backdrop with no z-index, so the later one paints on top, and a hand-off opens above Settings (plan 4.5 row 7). */}
       {adding && (
         <AddDialog
@@ -224,6 +372,7 @@ export function App() {
           // Bound to this render's handoffId, the same value as the handoffId prop beside it, so every onClose a dialog
           // holds (its mount-time acknowledgement included) closes only that dialog (NB1).
           onClose={() => closeAdding(adding.handoffId)}
+          onAdded={() => rememberThumb(thumbs.current, adding.url, adding.probe.kind === 'media' ? adding.probe.thumbnail : null)}
         />
       )}
     </div>

@@ -1,19 +1,54 @@
-import { Fragment } from 'react';
-import type { ErrorInfo, Job, JobVerb } from '../../../shared/types';
-import { addedText, addedTitle, allowedVerbs, etaText, percent, qualityLabel, sizeParts, speedText, statusParts, statusText } from '../format';
+import { Fragment, memo, useEffect, useReducer, useRef, type RefObject } from 'react';
+import type { ErrorInfo, Job, JobLive, JobVerb } from '../../../shared/types';
+import { addedText, addedTitle, allowedVerbs, etaText, qualityLabel, sizeParts, speedText, statusParts, statusText } from '../format';
+import { isDocumentHidden } from '../frame';
+import { FLASH_IDLE, flashListening, flashOverlay, flashStep, type FlashEvent, type FlashState } from '../model/flash';
+import type { IconName } from '../model/icons';
+import { kindIcon, laneView } from '../model/laneView';
+import { laneModel } from '../model/lanes';
+import { sameRowProps } from '../rows';
 import { S } from '../strings';
+import { Icon } from './Icon';
+import { Lanes } from './Lanes';
 
-const ICONS: Record<JobVerb, string> = {
-  pause: '❚❚',
-  resume: '▶',
-  cancel: '✕',
-  retry: '↻',
-  remove: '✕',
-  removeWithFile: '🗑',
+const ICONS: Record<JobVerb, IconName> = {
+  pause: 'pause',
+  resume: 'play',
+  cancel: 'close',
+  retry: 'retry',
+  remove: 'close',
+  removeWithFile: 'trash',
 };
+
+/** The query of C1's reduced-motion block (Windows "Animation effects" off). */
+const REDUCED_MOTION = '(prefers-reduced-motion: reduce)';
+
+/** One action of the flash controller: the event and the clock read when it happened. */
+interface FlashAction {
+  event: FlashEvent;
+  now: number;
+}
+
+const flashReducer = (state: FlashState, action: FlashAction): FlashState => flashStep(state, action.event, action.now);
+
+function prefersReducedMotion(): boolean {
+  return window.matchMedia(REDUCED_MOTION).matches;
+}
+
+/**
+ * The row's contents are skipped by content-visibility now (B1). Read on .job-main: the li reads true while skipped, and
+ * checkVisibility() without the option reads true always. A missing ref reads as not skipped.
+ */
+function isSkipped(mainRef: RefObject<HTMLDivElement | null>): boolean {
+  return mainRef.current?.checkVisibility({ contentVisibilityAuto: true }) === false;
+}
 
 interface Props {
   job: Job;
+  /** The job's live entry, passed on unchanged. Read only through laneModel. */
+  live: JobLive | undefined;
+  /** dayStamp of the render; a new day re-renders the row so the date-added text is current. */
+  today: number;
   /** A failed action: App keeps it as a value and translates it at render. */
   onError(info: ErrorInfo): void;
 }
@@ -34,10 +69,77 @@ function SizeCell({ job }: { job: Job }) {
   );
 }
 
-export function JobRow({ job, onError }: Props) {
-  const pct = percent(job);
+function JobRowView({ job, live, onError }: Props) {
   const name = job.fileName ?? (job.index !== null && job.baseName ? job.baseName : job.title);
   const quality = qualityLabel(job);
+
+  // The one-shot "just done" flash (D4; plan 4.2, amendment 1 A2 to A4, amendment 2 B1). The rules live in model/flash.ts;
+  // the row only wires them to React and the DOM. The clock, the visibility, the reduced-motion query and the skip are
+  // read here at the moment of each event and travel in the action. No timer is used: a hidden window throttles timers.
+  const [flash, dispatchFlash] = useReducer(flashReducer, FLASH_IDLE);
+  const listening = flashListening(flash);
+  const overlay = flashOverlay(flash);
+  const prevState = useRef(job.state);
+  const rowRef = useRef<HTMLLIElement>(null);
+  const mainRef = useRef<HTMLDivElement>(null);
+  const overlayRef = useRef<HTMLElement>(null);
+
+  // The job's state changed while the row is mounted. A row that mounts sees no change, so it never flashes (4.2).
+  useEffect(() => {
+    const prev = prevState.current;
+    prevState.current = job.state;
+    if (prev === job.state) return;
+    dispatchFlash({
+      event: { type: 'state', prev, next: job.state, hidden: isDocumentHidden(document.visibilityState), reduced: prefersReducedMotion(), skipped: isSkipped(mainRef) },
+      now: performance.now(),
+    });
+  }, [job.state]);
+
+  // FN-1 (amendment 1): from the finish until the flash settles, every return to visible is judged against the finish.
+  // One listener for the whole flash: the key does not change between held and playing. It checks once when it starts
+  // (FN-2), so a return between the finish and this effect is not missed.
+  useEffect(() => {
+    if (!listening) return;
+    const onVisibility = () =>
+      dispatchFlash({
+        event: { type: 'visibility', hidden: isDocumentHidden(document.visibilityState), reduced: prefersReducedMotion(), skipped: isSkipped(mainRef) },
+        now: performance.now(),
+      });
+    document.addEventListener('visibilitychange', onVisibility);
+    onVisibility();
+    return () => document.removeEventListener('visibilitychange', onVisibility);
+  }, [listening]);
+
+  // While the overlay is mounted: its animation ending or being cancelled, reduced motion turned on (A3 rule 3), and the
+  // row becoming skipped by content-visibility (B1 point 3) each remove it. The query and the skip are read once when the
+  // listeners start, so a change between the render and this effect is not missed.
+  useEffect(() => {
+    if (!overlay) return;
+    const row = rowRef.current;
+    const flashElement = overlayRef.current;
+    const query = window.matchMedia(REDUCED_MOTION);
+    const send = (event: FlashEvent) => dispatchFlash({ event, now: performance.now() });
+    const onReduce = () => {
+      if (query.matches) send({ type: 'reduce' });
+    };
+    const onSkip = (event: Event) => {
+      if ((event as ContentVisibilityAutoStateChangeEvent).skipped) send({ type: 'skip' });
+    };
+    const onEnd = () => send({ type: 'animationEnd' });
+    const onCancel = () => send({ type: 'animationCancel' });
+    query.addEventListener('change', onReduce);
+    row?.addEventListener('contentvisibilityautostatechange', onSkip);
+    flashElement?.addEventListener('animationend', onEnd);
+    flashElement?.addEventListener('animationcancel', onCancel);
+    onReduce();
+    if (isSkipped(mainRef)) send({ type: 'skip' });
+    return () => {
+      query.removeEventListener('change', onReduce);
+      row?.removeEventListener('contentvisibilityautostatechange', onSkip);
+      flashElement?.removeEventListener('animationend', onEnd);
+      flashElement?.removeEventListener('animationcancel', onCancel);
+    };
+  }, [overlay]);
 
   async function act(verb: JobVerb) {
     if (verb === 'cancel' && !window.confirm(S.confirmCancel(job.title))) return;
@@ -52,8 +154,9 @@ export function JobRow({ job, onError }: Props) {
   }
 
   return (
-    <li className={`job state-${job.state}${job.groupId ? ' in-group' : ''}`} onDoubleClick={() => job.state === 'done' && void open('file')}>
-      <div className="job-main">
+    <li className={`job state-${job.state}${job.groupId ? ' in-group' : ''}`} ref={rowRef} onDoubleClick={() => job.state === 'done' && void open('file')}>
+      <div className="job-main" ref={mainRef}>
+        <Icon name={kindIcon(job)} className="job-kind" />
         <span className="job-name" title={job.title}>
           <bdi dir="auto" className="job-name-text">
             {name}
@@ -80,21 +183,21 @@ export function JobRow({ job, onError }: Props) {
               {S.openFile}
             </button>
           )}
-          <button type="button" onClick={() => void open('folder')} title={S.openFolder} aria-label={S.openFolder}>
-            📁
+          <button type="button" className="icon-btn" onClick={() => void open('folder')} title={S.openFolder} aria-label={S.openFolder}>
+            <Icon name="folder" />
           </button>
           {allowedVerbs(job).map((verb) => (
-            <button key={verb} type="button" onClick={() => void act(verb)} title={S.verbs[verb]} aria-label={S.verbs[verb]}>
-              {ICONS[verb]}
+            <button key={verb} type="button" className="icon-btn" onClick={() => void act(verb)} title={S.verbs[verb]} aria-label={S.verbs[verb]}>
+              <Icon name={ICONS[verb]} />
             </button>
           ))}
         </span>
       </div>
-      {job.state !== 'done' && job.state !== 'skipped' && (
-        <div className="bar" aria-hidden="true">
-          <div className={pct === null ? 'fill unknown' : 'fill'} style={{ width: `${pct ?? 100}%` }} />
-        </div>
-      )}
+      <Lanes view={laneView(laneModel(job, live), job)} />
+      {overlay && <i className="job-flash" aria-hidden="true" ref={overlayRef} />}
     </li>
   );
 }
+
+/** Re-renders only when the job or its live entry changes by value, the day changes, or the handler changes. */
+export const JobRow = memo(JobRowView, sameRowProps);

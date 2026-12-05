@@ -1,9 +1,12 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ProbeResult, Settings } from '../../../shared/types';
 import { errorText } from '../errors';
 import { formatBytes } from '../format';
+import { probeThumb } from '../model/thumbTile';
 import { S } from '../strings';
 import { decodeQuality, encodeQuality, parseLangs, qualityOptions } from './quality';
+import { Thumb } from './Thumb';
+import { useDialogFocus } from './useDialogFocus';
 
 interface Props {
   url: string;
@@ -11,10 +14,22 @@ interface Props {
   /** The browser hand-off this dialog shows (main then uses its stored link); null for a pasted link. */
   handoffId: string | null;
   settings: Settings;
+  /** The add succeeded (called just before onClose): App remembers the probe's thumbnail for the toast. */
+  onAdded(): void;
   onClose(): void;
 }
 
-export function AddDialog({ url, probe, handoffId, settings, onClose }: Props) {
+/**
+ * Where focus goes back when the sheet closes and its opener cannot take it: into the drawer when the sheet was over it,
+ * else the link field (the Add button is disabled once the field is cleared).
+ */
+const ADD_RETURN_FOCUS: readonly string[] = ['.dialog.drawer h2', 'header.urlbar input'];
+
+export function AddDialog({ url, probe, handoffId, settings, onAdded, onClose }: Props) {
+  const root = useRef<HTMLDivElement>(null);
+  // Esc calls close(), so on a hand-off sheet it tells main exactly as the Close button does.
+  const onKeyDown = useDialogFocus(root, close, ADD_RETURN_FOCUS);
+
   // A hand-off dialog tells main it is showing; false means that hand-off has ended, so the dialog closes. A failed call
   // closes it too: main cannot have recorded the dialog as shown.
   useEffect(() => {
@@ -53,6 +68,7 @@ export function AddDialog({ url, probe, handoffId, settings, onClose }: Props) {
   const [error, setError] = useState<string | null>(null);
 
   const title = probe.kind === 'file' ? probe.fileName : probe.title;
+  const thumb = probeThumb(probe);
   const nothingSelected = probe.kind === 'playlist' && selected.size === 0;
 
   function toggle(index: number) {
@@ -81,86 +97,95 @@ export function AddDialog({ url, probe, handoffId, settings, onClose }: Props) {
       handoffId,
     });
     setBusy(false);
-    if (res.ok) onClose();
-    else setError(errorText(res));
+    if (res.ok) {
+      onAdded();
+      onClose();
+    } else setError(errorText(res));
   }
 
   return (
-    <div className="backdrop" role="dialog" aria-modal="true" aria-label={S.addTitle}>
-      <div className="dialog">
-        <h2>{S.addTitle}</h2>
-        <div className="probe-head">
-          {probe.kind === 'media' && probe.thumbnail && <img src={probe.thumbnail} alt="" />}
-          <strong dir="auto">{title}</strong>
-        </div>
+    <div className="backdrop" ref={root} tabIndex={-1} onKeyDown={onKeyDown} role="dialog" aria-modal="true" aria-label={S.addTitle}>
+      <div className="dialog sheet">
+        <h2 tabIndex={-1}>{S.addTitle}</h2>
+        <div className="dialog-body">
+          <div className="probe-head">
+            {/* A fixed 16:9 box for every probe kind, so the header height does not depend on the image. */}
+            <span className="probe-thumb">
+              <Thumb src={thumb.src} icon={thumb.icon} />
+            </span>
+            <strong dir="auto" title={title}>
+              {title}
+            </strong>
+          </div>
 
-        {probe.kind === 'file' ? (
-          <>
-            <p>
-              {S.fileSize}: <bdi dir="ltr">{formatBytes(probe.size)}</bdi>
-            </p>
-            {!probe.resumable && <p className="note">{S.cannotResume}</p>}
-          </>
-        ) : (
-          <>
-            <label>
-              {S.quality}
-              <select value={quality} onChange={(e) => setQuality(e.target.value)}>
-                {options.map((o) => (
-                  <option key={o.value} value={o.value}>
-                    {o.label}
-                  </option>
+          {probe.kind === 'file' ? (
+            <>
+              <p>
+                {S.fileSize}: <bdi dir="ltr">{formatBytes(probe.size)}</bdi>
+              </p>
+              {!probe.resumable && <p className="note">{S.cannotResume}</p>}
+            </>
+          ) : (
+            <>
+              <label>
+                {S.quality}
+                <select value={quality} onChange={(e) => setQuality(e.target.value)}>
+                  {options.map((o) => (
+                    <option key={o.value} value={o.value}>
+                      {o.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                {S.subtitles}
+                <input type="text" dir="ltr" value={langs} onChange={(e) => setLangs(e.target.value)} spellCheck={false} />
+                <small>{S.subtitlesHint}</small>
+              </label>
+            </>
+          )}
+
+          {probe.kind === 'playlist' && (
+            <fieldset className="entries">
+              <legend>{S.selected(selected.size, available.length)}</legend>
+              <div className="entries-actions">
+                <button type="button" onClick={() => setSelected(new Set(available.map((e) => e.index)))}>
+                  {S.selectAll}
+                </button>
+                <button type="button" onClick={() => setSelected(new Set())}>
+                  {S.selectNone}
+                </button>
+              </div>
+              <ul>
+                {probe.entries.map((entry) => (
+                  <li key={entry.index} className={entry.unavailable ? 'muted' : undefined}>
+                    <label>
+                      <input
+                        type="checkbox"
+                        disabled={entry.unavailable}
+                        checked={!entry.unavailable && selected.has(entry.index)}
+                        onChange={() => toggle(entry.index)}
+                      />
+                      <span className="num">{entry.index}</span>
+                      <span dir="auto">{entry.title}</span>
+                      {entry.unavailable && <em>{S.entryReasons[entry.reason ?? 'unavailable']}</em>}
+                    </label>
+                  </li>
                 ))}
-              </select>
-            </label>
-            <label>
-              {S.subtitles}
-              <input type="text" dir="ltr" value={langs} onChange={(e) => setLangs(e.target.value)} spellCheck={false} />
-              <small>{S.subtitlesHint}</small>
-            </label>
-          </>
-        )}
+              </ul>
+            </fieldset>
+          )}
 
-        {probe.kind === 'playlist' && (
-          <fieldset className="entries">
-            <legend>{S.selected(selected.size, available.length)}</legend>
-            <div className="entries-actions">
-              <button type="button" onClick={() => setSelected(new Set(available.map((e) => e.index)))}>
-                {S.selectAll}
+          <label>
+            {S.folder}
+            <span className="row">
+              <input type="text" dir="ltr" value={dir} onChange={(e) => setDir(e.target.value)} spellCheck={false} />
+              <button type="button" onClick={() => void browse()}>
+                {S.browse}
               </button>
-              <button type="button" onClick={() => setSelected(new Set())}>
-                {S.selectNone}
-              </button>
-            </div>
-            <ul>
-              {probe.entries.map((entry) => (
-                <li key={entry.index} className={entry.unavailable ? 'muted' : undefined}>
-                  <label>
-                    <input
-                      type="checkbox"
-                      disabled={entry.unavailable}
-                      checked={!entry.unavailable && selected.has(entry.index)}
-                      onChange={() => toggle(entry.index)}
-                    />
-                    <span className="num">{entry.index}</span>
-                    <span dir="auto">{entry.title}</span>
-                    {entry.unavailable && <em>{S.entryReasons[entry.reason ?? 'unavailable']}</em>}
-                  </label>
-                </li>
-              ))}
-            </ul>
-          </fieldset>
-        )}
-
-        <label>
-          {S.folder}
-          <span className="row">
-            <input type="text" dir="ltr" value={dir} onChange={(e) => setDir(e.target.value)} spellCheck={false} />
-            <button type="button" onClick={() => void browse()}>
-              {S.browse}
-            </button>
-          </span>
-        </label>
+            </span>
+          </label>
+        </div>
 
         {error && (
           <p className="error" role="alert">

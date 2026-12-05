@@ -47,7 +47,7 @@ function createWindow(): BrowserWindow {
     // Wide enough that every list column, the date added included, shows at the start size.
     width: 1120,
     height: 650,
-    minWidth: 760,
+    minWidth: 720,
     minHeight: 480,
     backgroundColor: windowBackground(),
     title: 'Fetchly',
