@@ -3,7 +3,7 @@ import { PassThrough } from 'node:stream';
 import { cookie } from '../logins/fixtures';
 import { testCookieFiles } from '../logins/fileFixture';
 import { GENERIC_FAILURE, SIGN_IN_HIDDEN, WEB_PAGE } from '../../src/main/appReason';
-import { spawn, type ChildProcess } from 'node:child_process';
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -208,6 +208,7 @@ afterEach(async () => {
   delete process.env['FAKE_YTDLP'];
   delete process.env['FAKE_YTDLP_COOKIE_LOG'];
   delete process.env['FAKE_YTDLP_ARGS'];
+  delete process.env['FAKE_YTDLP_CWD'];
   delete process.env['FAKE_YTDLP_HEIGHTS'];
 });
 
@@ -256,6 +257,37 @@ describe('isPartialOf', () => {
 });
 
 describe('MediaEngine', () => {
+  it('runs the height check and download in the system temp directory', async () => {
+    const log = join(dir, 'cwd.log');
+    process.env['FAKE_YTDLP_CWD'] = log;
+    start('ok');
+    expect(await waitFor(ended)).toMatchObject({ type: 'done' });
+    expect(readFileSync(log, 'utf8').trimEnd().split('\n')).toEqual([tmpdir(), tmpdir()]);
+  });
+
+  it('releases a cookie-free job after a synchronous spawn failure and starts the next job', async () => {
+    makeEngine({ stopTimeoutMs: 200 });
+    vi.mocked(spawn).mockImplementationOnce(() => { throw new TypeError('invalid command'); });
+    const failed = makeJob({ dir, baseName: 'Clip', sourceHeight: 720 });
+    engine.start(failed, ctx);
+    const failure = { jobId: failed.id, type: 'error', outcome: 'failed', reason: GENERIC_FAILURE, retryable: false };
+    expect(events).toEqual([failure]);
+    await expect(engine.stop(failed.id)).resolves.toBeUndefined();
+    expect(kills).toHaveLength(0);
+
+    const next = start('ok', { baseName: 'Next', sourceHeight: 720 });
+    expect(await waitFor(() => events.find(e => e.jobId === next.id && e.type === 'done')))
+      .toMatchObject({ fileName: 'Next.mp4' });
+    expect(errorEvents()).toEqual([failure]);
+  });
+
+  it('the fake evaluates only unescaped extension fields and keeps the template suffix', () => {
+    execFileSync(FAKE.command, [...FAKE.prefixArgs, '-o', 'Clip.%(ext)s.%%(ext)s'], {
+      cwd: dir, env: { ...process.env, FAKE_YTDLP: 'ok' },
+    });
+    expect(existsSync(join(dir, 'Clip.mp4.%(ext)s'))).toBe(true);
+  });
+
   it('reports progress, the merge, then the finished file', async () => {
     const job = start('ok');
     await waitFor(ended);

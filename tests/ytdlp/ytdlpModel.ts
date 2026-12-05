@@ -9,7 +9,7 @@ function lookup(env: Env, name: string): string | undefined {
 
 function expanduser(path: string, env: Env): string {
   if (!path.startsWith('~')) return path;
-  const home = lookup(env, 'USERPROFILE');
+  const home = lookup(env, 'HOME') || lookup(env, 'USERPROFILE');
   if (home === undefined) return path;
   const separator = path.search(/[\\/]/u);
   const end = separator === -1 ? path.length : separator;

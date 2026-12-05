@@ -1,5 +1,5 @@
 import { win32 } from 'node:path';
-import { cookieRunArgs, literalTemplate, plainFileArgs } from '../../src/main/ytdlp/args';
+import { cookieRunArgs, inFolder, literalTemplate, plainFileArgs } from '../../src/main/ytdlp/args';
 import { describe, expect, it } from 'vitest';
 import type { ProbeHeaders } from '../../src/main/probe';
 import { downloadArgs, FILE_PREFIX, headerArgs, heightProbeArgs, probeArgs, PROGRESS_PREFIX } from '../../src/main/ytdlp/args';
@@ -80,6 +80,12 @@ it('reproduces the Windows yt-dlp filename probe rows for -o and -P', () => {
   }
 });
 
+it('expands ~ using non-empty HOME before USERPROFILE', () => {
+  const env = { HOME: 'D:\\home', USERPROFILE: 'C:\\profile' };
+  expect(expandPath('~\\Clip', env)).toBe('D:\\home\\Clip');
+  expect(expandPath('~\\Clip', { ...env, HOME: '' })).toBe('C:\\profile\\Clip');
+});
+
 const roundTripEnv: Env = {
   FOO: 'EXPANDED', TEMP: 'C:\\T$x%y', a: 'A\\', F: 'F%', a_1: 'X', USERPROFILE: 'C:\\Users\\me', USERNAME: 'me',
 };
@@ -127,9 +133,33 @@ describe('literalTemplate', () => {
   });
 });
 
+describe('inFolder', () => {
+  it.each([
+    ['D:\\Dl', 'D:\\Dl\\Clip'],
+    ['D:\\', 'D:\\Clip'],
+    ['D:/Dl/', 'D:/Dl/Clip'],
+    ['\\\\server\\share', '\\\\server\\share\\Clip'],
+    ['\\\\files', '\\\\files\\Clip'],
+  ])('preserves the spelling of %s when adding a name', (dir, expected) => {
+    expect(inFolder(dir, 'Clip')).toBe(expected);
+  });
+});
+
 describe('builder output templates', () => {
   const folders = ['D:\\Dl', 'D:\\%TEMP%\\x', 'D:\\$TEMP', "D:\\it's\\$a", 'D:\\'];
   const acceptedNames = adversarialNames.filter(name => name !== '~\\x' && name !== 'subtitle:x');
+
+  it.each([
+    ['\\\\files', '\\\\files\\Clip'],
+    ['\\\\server\\share', '\\\\server\\share\\Clip'],
+    ['D:\\', 'D:\\Clip'],
+  ])('pins the media and plain-file -o values for %s', (dir, expectedPath) => {
+    const expected = '%(fetchly_nothing|)s%(fetchly_nothing|)s' + expectedPath;
+    const media = build({ kind: 'best' }, { dir, baseName: 'Clip' });
+    const plain = plainFileArgs({ url: URL, dir, fileName: 'Clip', cookieFile: 'temporary path', headers: null, rateLimitBytes: null });
+    expect(valueOf(media, '-o')).toBe(expected + '.%(ext)s');
+    expect(valueOf(plain, '-o')).toBe(expected);
+  });
 
   it.each(['downloadArgs', 'plainFileArgs'] as const)('%s round-trips the folder and every accepted name', builder => {
     for (const dir of folders) {
@@ -139,7 +169,7 @@ describe('builder output templates', () => {
           plainFileArgs({ url: URL, dir, fileName: name, cookieFile: 'temporary path', headers: null, rateLimitBytes: null });
         const template = valueOf(args, '-o');
         if (template === undefined) throw new Error(builder + ' omitted -o for ' + name);
-        const path = win32.join(dir, name);
+        const path = inFolder(dir, name);
         expect(outputName(template, media ? 'mp4' : 'zip', roundTripEnv), path).toBe(media ? path + '.mp4' : path);
       }
     }
@@ -516,6 +546,13 @@ describe('C19a/C25 process argv', () => {
   const common = ['--cookies', cookieFile, '--ignore-config', '--no-cache-dir'];
   const plain = { url: URL, dir: "D:\\100% dir", fileName: '50%.zip', rateLimitBytes: 42, headers, cookieFile };
   it('gives exactly the shared flags', () => expect(cookieRunArgs(cookieFile)).toEqual(common));
+  it.each([null, cookieFile])('downloadArgs passes --ignore-config exactly once with cookieFile %s', path => {
+    const args = build({ kind: 'best' }, { cookieFile: path });
+    expect(args.filter(arg => arg === '--ignore-config')).toHaveLength(1);
+  });
+  it('plainFileArgs passes --ignore-config exactly once', () => {
+    expect(plainFileArgs(plain).filter(arg => arg === '--ignore-config')).toHaveLength(1);
+  });
   it.each(['probe', 'height', 'download', 'plain'])('sets only the intended flags on %s', kind => {
     const download = kind === 'download';
     const args = kind === 'plain' ? plainFileArgs(plain) : download ? build({ kind: 'best' }, { headers, cookieFile }) :

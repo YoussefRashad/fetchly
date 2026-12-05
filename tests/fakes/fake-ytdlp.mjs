@@ -47,16 +47,20 @@ if (cookiePath) {
 }
 const scenario = process.env.FAKE_YTDLP ?? 'ok';
 if (process.env.FAKE_YTDLP_ARGS) appendFileSync(process.env.FAKE_YTDLP_ARGS, `${JSON.stringify(args)}\n`);
+if (process.env.FAKE_YTDLP_CWD) appendFileSync(process.env.FAKE_YTDLP_CWD, process.cwd() + '\n');
 
 const template = valueOf('-o') ?? 'out.%(ext)s';
 // Consume each escape or default field once so its literal result is never read as another field.
-const name = template.replace(/%%|%\(\w+\|([^)]*)\)s/gu, (match, fallback) => match === '%%' ? '%' : fallback);
+const name = template.replace(/%%|%\(ext\)s|%\(\w+\|([^)]*)\)s/gu, (match, fallback) => {
+  if (match === '%%') return '%';
+  if (match === '%(ext)s') return 'mp4';
+  return fallback;
+});
 const outputPath = win32.isAbsolute(name) ? name : join(valueOf('-P') ?? '.', name);
-const mediaPath = outputPath.replace(/\.%\(ext\)s$/u, '') + '.mp4';
 const out = (line) => process.stdout.write(`${line}\n`);
 const err = (line) => process.stderr.write(`${line}\n`);
 const progress = (done, total) => out(`FETCHLY_PROGRESS ${done} ${total} NA 1000 5`);
-const part = () => writeFileSync(`${mediaPath}.part`, 'partial');
+const part = () => writeFileSync(`${outputPath}.part`, 'partial');
 
 function heightProbe(mode) {
   switch (mode) {
@@ -104,9 +108,9 @@ function download(name) {
       progress(100, 1000);
       progress(500, 1000);
       progress(1000, 1000);
-      out(`[Merger] Merging formats into "${mediaPath}"`);
-      writeFileSync(mediaPath, 'video');
-      out(`FETCHLY_FILE 1080 ${mediaPath}`);
+      out(`[Merger] Merging formats into "${outputPath}"`);
+      writeFileSync(outputPath, 'video');
+      out(`FETCHLY_FILE 1080 ${outputPath}`);
       break;
     case 'drop':
       progress(100, 1000);
