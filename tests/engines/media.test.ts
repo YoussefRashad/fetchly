@@ -6,12 +6,12 @@ import { GENERIC_FAILURE, SIGN_IN_HIDDEN, WEB_PAGE } from '../../src/main/appRea
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join, resolve, win32 } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { EngineEvent, RunExtras, StartContext } from '../../src/main/engines/engine';
 import { isPartialOf, MediaEngine, type Exe } from '../../src/main/engines/media';
-import { heightProbeArgs } from '../../src/main/ytdlp/args';
+import { heightProbeArgs, literalTemplate } from '../../src/main/ytdlp/args';
 import type { Job } from '../../src/shared/types';
 import { makeJob, makeSettings } from '../helpers';
 import { sleep, waitFor } from '../wait';
@@ -1286,6 +1286,44 @@ describe('MediaEngine headers (A3)', () => {
 describe('C24-C28 one-shot media and plain-file runs', () => {
   const signed: StartContext = { ...ctx, extras: { referer: null, userAgent: null, cookies: { origin: 'oneShot', cookies: [cookie] } } };
   const plain: Partial<Job> = { kind: 'file', baseName: null, quality: null, fileName: '50%.zip', oneShotLogin: true };
+  describe.each(['media', 'plain-file'] as const)('%s output template', kind => {
+    async function expectOutput(jobDir: string, expectedDir: string): Promise<void> {
+      const lines = argsLog();
+      // This scenario exits unsuccessfully without writing a download or triggering a finished-file lookup.
+      if (kind === 'plain-file') {
+        makeEngine({ cookieFiles: testCookieFiles(dir) });
+        start('private', { ...plain, dir: jobDir }, signed);
+      } else {
+        start('private', { dir: jobDir, sourceHeight: 720 });
+      }
+      await waitFor(() => !!ended());
+      const runs = lines();
+      expect(runs).toHaveLength(1);
+      const template = valueOf(lastLine(runs), '-o');
+      const name = kind === 'media' ? 'Clip.%(ext)s' : '50%%.zip';
+      expect(template?.startsWith('%(fetchly_nothing|)s%(fetchly_nothing|)s')).toBe(true);
+      expect(template).toBe(literalTemplate(expectedDir) + '\\' + name);
+    }
+
+    it('resolves a drive-rooted folder in the main process', async ({ skip }) => {
+      const root = win32.parse(dir).root;
+      // Removing the drive must still point at this spec's own temp folder.
+      if (!/^[a-z]:\\$/iu.test(root) || root.toLowerCase() !== win32.parse(process.cwd()).root.toLowerCase()) {
+        skip('temp folder and working directory must be on the same drive');
+      }
+      await expectOutput(dir.slice(2), dir);
+    });
+
+    it('resolves the shareless UNC folder in the main process', async () => {
+      const folder = '\\\\files';
+      await expectOutput(folder, win32.resolve(folder));
+    });
+
+    it('preserves a fully qualified folder', async () => {
+      await expectOutput('D:\\Dl', 'D:\\Dl');
+    });
+  });
+
   it.each(['done', 'missing', 'directory', 'already present', 'unsupported', 'hidden'])('plain-file end %s', async mode => {
     const files = testCookieFiles(dir);
     const write = vi.fn(files.write);

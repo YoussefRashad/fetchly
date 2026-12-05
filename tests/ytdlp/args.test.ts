@@ -184,7 +184,10 @@ describe('probeArgs', () => {
 
 describe('heightProbeArgs', () => {
   it('asks for the full JSON of one video, url after --', () => {
-    expect(heightProbeArgs(URL, null)).toEqual(['-J', '--no-playlist', '--no-warnings', '--', URL]);
+    expect(heightProbeArgs(URL, null)).toEqual(['-J', '--no-playlist', '--no-warnings', '--ignore-config', '--', URL]);
+  });
+  it.each([null, 'temporary path'])('passes --ignore-config exactly once with cookieFile %s', path => {
+    expect(heightProbeArgs(URL, null, path).filter(arg => arg === '--ignore-config')).toHaveLength(1);
   });
 });
 
