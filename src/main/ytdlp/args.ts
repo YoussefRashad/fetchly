@@ -1,4 +1,3 @@
-import { join } from 'node:path';
 import { isUserAgent, reduceReferer } from '../../shared/protocol';
 import type { Quality } from '../../shared/types';
 import type { ProbeHeaders } from '../probe';
@@ -130,6 +129,16 @@ function formatArgs(quality: Quality, preferMp4Max1080: boolean, sourceHeight: n
   return ['-f', `bv*${h}+ba/b${h}`, '--merge-output-format', 'mkv'];
 }
 
+/**
+ * Appends one file-name segment to a folder as yt-dlp's own ntpath.join did with `-P`: plain concatenation, the
+ * folder's spelling kept. Never path.join, which normalises and gives a shareless UNC root (`\\host`) a trailing
+ * separator.
+ */
+export function inFolder(dir: string, name: string): string {
+  return dir.endsWith('\\') || dir.endsWith('/') ? dir + name : dir + '\\' + name;
+}
+
+/** Downloads under the literal folder and base name, with the extension selected by yt-dlp. */
 export function downloadArgs(o: DownloadOptions): string[] {
   const args = [
     '--no-playlist',
@@ -143,9 +152,7 @@ export function downloadArgs(o: DownloadOptions): string[] {
     '--ffmpeg-location',
     o.ffmpegPath,
     '-o',
-    // No -P: the folder and the name reach yt-dlp literally, through the one escape of literalTemplate. join cannot
-    // leave the folder: baseName is one segment, never `.` or `..`.
-    `${literalTemplate(join(o.dir, o.baseName))}.%(ext)s`,
+    `${literalTemplate(inFolder(o.dir, o.baseName))}.%(ext)s`,
     '--progress-template',
     PROGRESS_TEMPLATE,
     '--print',
@@ -158,6 +165,8 @@ export function downloadArgs(o: DownloadOptions): string[] {
   if (cookieFile !== null) {
     // C19a (D2): the native downloader, so the cookies reach ffmpeg's command line only when yt-dlp falls back to it.
     args.push(...cookieRunArgs(cookieFile), '--downloader', 'native');
+  } else {
+    args.push('--ignore-config');
   }
   args.push(...headerArgs(o.headers));
   // `--` so a url can never be read as an option.
@@ -197,8 +206,7 @@ export function plainFileArgs(o: PlainFileOptions): string[] {
     '--fixup',
     'never',
     '-o',
-    // fileName is never `.` or `..`, so join cannot leave the folder.
-    literalTemplate(join(o.dir, o.fileName)),
+    literalTemplate(inFolder(o.dir, o.fileName)),
     '--progress-template',
     PROGRESS_TEMPLATE,
     '--print',

@@ -1,5 +1,6 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { readdirSync, rmSync, statSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import type { WireCookie } from '../../shared/protocol';
 import type { Job } from '../../shared/types';
@@ -156,6 +157,7 @@ export class MediaEngine implements Engine {
    * the check is ended and the job downloads with no known height (no `probed`, no error).
    * A5: a start with cookies gives each yt-dlp process its own cookie file (C24); a `file` job runs in plain-file mode,
    * only with a file name and a one-shot sign-in (C25).
+   * A synchronous cookie-free spawn failure releases the job with a non-retryable error.
    */
   start(job: Job, ctx: StartContext): void {
     /** What runs once the engine owns the job; null when this engine cannot run it. */
@@ -267,6 +269,8 @@ export class MediaEngine implements Engine {
     return spawn(this.ytdlp.command, [...this.ytdlp.prefixArgs, ...args], {
       shell: false,
       windowsHide: true,
+      // With an absolute -o, yt-dlp writes its format-test file and other relative temp files here, outside the install folder.
+      cwd: tmpdir(),
       stdio: ['ignore', 'pipe', 'pipe'],
       // Paths and titles must come back as UTF-8, whatever the console code page is.
       env: { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1' },
@@ -274,11 +278,10 @@ export class MediaEngine implements Engine {
   }
 
   /**
-   * Starts one yt-dlp process of a start and makes it the entry's child. With no cookies: spawnYtdlp, as before A5.
-   * With cookies (C18, C24): first a cookie file of its own (synchronously, so a stop right after start finds the
-   * child); no `cookieFiles`, a failed write or a synchronous spawn throw releases the job with GENERIC_FAILURE
-   * (retryable) and returns null, the file already removed. The file is removed at the process's `close`, or at once on
-   * an `error` with no pid; never read back. No `close` at all leaves it to the `tmp/` sweep.
+   * Sets the entry's child on success. A synchronous launch failure releases the job with GENERIC_FAILURE and
+   * returns null. Cookie-free failures are non-retryable. With cookies (C18, C24), cookie-file creation and spawn
+   * failures are retryable. Each signed-in process's file is removed on spawn failure or close. If close never
+   * arrives, the `tmp/` sweep handles the file.
    */
   private launch(
     jobId: string,
@@ -288,9 +291,13 @@ export class MediaEngine implements Engine {
     args: (cookieFile: string | null) => string[],
   ): ChildProcess | null {
     if (cookies === null) {
-      const child = this.spawnYtdlp(args(null));
-      entry.child = child;
-      return child;
+      try {
+        entry.child = this.spawnYtdlp(args(null));
+        return entry.child;
+      } catch {
+        release({ jobId, type: 'error', outcome: 'failed', reason: GENERIC_FAILURE, retryable: false });
+        return null;
+      }
     }
     return this.launchSignedIn(jobId, entry, release, cookies, args);
   }
