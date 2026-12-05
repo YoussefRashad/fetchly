@@ -6,7 +6,7 @@
 import type { closeSync, lstatSync, openSync, readdirSync, readSync, rmSync, statSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
 import type { WireCookie } from '../../shared/protocol';
-import { MAX_DIR_LENGTH } from '../reservedDir';
+import { isSpelledAsIs, MAX_DIR_LENGTH } from '../reservedDir';
 
 /** The file I/O the cookie files use; injected so specs can make each step fail. */
 export interface CookieFileDeps {
@@ -187,6 +187,8 @@ export function createCookieFiles(dir: string, deps: CookieFileDeps): CookieFile
       if (!rootIsPlain()) throw new Error(NOT_WRITTEN);
       // The sweep skips a tmp/ whose ids are unavailable: a jar written there could never be swept after a crash.
       if (rootId() === null) throw new Error(NOT_WRITTEN);
+      // yt-dlp expands %VAR% and $VAR in --cookies: such a folder could make it load and save another jar.
+      if (!isSpelledAsIs(dir)) throw new Error(NOT_WRITTEN);
       const path = join(dir, `c-${deps.randomBytes(16).toString('hex')}.txt`);
       let fd: number;
       try {

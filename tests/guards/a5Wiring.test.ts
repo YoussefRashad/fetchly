@@ -92,6 +92,7 @@ function violations(source: string): string[] {
     singleton: id !== '' && calls.filter(c => named(c.expression, 'createOneShot')).length === 1,
     extrasStore: named(extras?.arguments[0], id), handlersStore: named(property(handlers, 'oneShot'), id),
     reservedDir: !!cookieDir && ts.isIdentifier(cookieDir) && named(property(handlers, 'reservedDir'), cookieDir.text),
+    appDataDir: named(property(handlers, 'appDataDir'), 'userData'),
     retainStore: forwardsRetainedJobs(property(life, 'retainOneShot'), id), startupSweep: !!before,
     mediaFiles: engines.length > 0 && engines.every(e => named(property(e.arguments?.[2], 'cookieFiles'), 'cookieFiles')),
   };
@@ -107,7 +108,7 @@ const good = `function main() {
   new MediaEngine(exe, ffmpeg, { cookieFiles });
   cookieFiles.sweep();
   startServer();
-  createHandlers({ oneShot, reservedDir: tmpDir });
+  createHandlers({ oneShot, reservedDir: tmpDir, appDataDir: userData });
 }`;
 describe('C31 main composition', () => {
   it('accepts the complete composition', () => expect(violations(good)).toEqual([]));
@@ -141,6 +142,8 @@ describe('C31 main composition', () => {
     ['reservedDir', ', reservedDir: tmpDir', ''],
     ['reservedDir', 'reservedDir: tmpDir', 'reservedDir: binDir'],
     ['reservedDir', 'createCookieFiles(tmpDir', 'createCookieFiles(otherDir'],
+    ['appDataDir', ', appDataDir: userData', ''],
+    ['appDataDir', 'appDataDir: userData', 'appDataDir: tmpDir'],
     ['retainStore', 'oneShot.retain(jobs)', 'other.retain(jobs)'],
     ['retainStore', 'jobs => oneShot.retain(jobs)', '(jobs) => oneShot.retain([])'],
     ['retainStore', 'jobs => oneShot.retain(jobs)', '() => oneShot.retain([])'],

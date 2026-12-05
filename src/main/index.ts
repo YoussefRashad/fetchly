@@ -318,6 +318,7 @@ async function main(): Promise<void> {
     handoff: slot,
     oneShot,
     reservedDir: tmpDir,
+    appDataDir: userData,
     confirmPortChange: async (count) => {
       const t = shellStrings(lang());
       const options: MessageBoxOptions = {

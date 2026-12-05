@@ -7,6 +7,8 @@ import {
   makeDownloadDir,
   MAX_DIR_LENGTH,
   MAX_MISSING_PARTS,
+  STORE_NAMES,
+  touchesAppData,
   type DirFs,
   type DirStat,
   type MakeFs,
@@ -192,6 +194,50 @@ describe('isReservedDir', () => {
       const deep = `C:\\data\\${Array.from({ length: MAX_MISSING_PARTS }, (_, i) => `d${i}`).join('\\')}`;
       expect(isReservedDir(deep, RESERVED, fs)).toBe(false);
     });
+  });
+});
+
+describe('touchesAppData', () => {
+  const appData = 'C:\\data';
+  const entries = { ...DATA, 'D:\\alias': dir('D:\\alias', 10n), 'D:\\other': dir('D:\\other', 20n) };
+  const storeNames = ['jobs.json', 'jobs.json.tmp', 'settings.json', 'settings.json.tmp', 'pairing.json', 'pairing.json.tmp'];
+
+  it('exports the store filenames and their atomic write filenames', () => {
+    expect(STORE_NAMES).toEqual(storeNames);
+  });
+
+  it.each(storeNames)('reserves %s directly under the data folder', name => {
+    expect(touchesAppData(appData + '\\' + name, appData, fakeFs(entries).fs)).toBe(true);
+  });
+
+  it.each([
+    [appData, true],
+    ['c:/DATA/', true],
+    ['D:\\alias', true],
+    ['C:\\data\\JOBS.JSON', true],
+    ['C:\\data\\settings.json.tmp\\sub', true],
+    ['D:\\alias\\pairing.json', true],
+    ['C:\\data\\Downloads', false],
+    ['D:\\other\\jobs.json.tmp', false],
+    ['C:\\data\\jobs.json.tmpx', false],
+  ] as const)('classifies %s as %s', (path, expected) => {
+    expect(touchesAppData(path, appData, fakeFs(entries).fs)).toBe(expected);
+  });
+
+  it('fails closed when the leaf is identifiable but the parent of a store name is not', () => {
+    const leaf = 'D:\\opaque\\settings.json.tmp\\sub';
+    const { fs } = fakeFs({ ...entries, [leaf]: dir(leaf, 31n), 'D:\\opaque': { kind: 'denied' } });
+    expect(isReservedDir(leaf, appData, fs)).toBe(false);
+    expect(touchesAppData(leaf, appData, fs)).toBe(true);
+  });
+
+  it('checks identity only once for an ordinary path', () => {
+    const path = 'D:\\other\\downloads\\series\\episodes';
+    const baseline = fakeFs(entries);
+    expect(isReservedDir(path, appData, baseline.fs)).toBe(false);
+    const { fs, calls } = fakeFs(entries);
+    expect(touchesAppData(path, appData, fs)).toBe(false);
+    expect(calls.lstat).toBe(baseline.calls.lstat);
   });
 });
 

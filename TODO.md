@@ -112,6 +112,12 @@
   - A U+0000 in a component cancelled by `..` passes the check. Node then refuses the yt-dlp `-P` argument at spawn
     (`src/main/reservedDir.ts:176`).
 
+  Both BLOCKING findings from the review of `dda24cd` are fixed.
+
+  - Add checks the selected and playlist folders before creation. It reserves the data folder itself and the store
+    filenames, including their atomic-write names. Other entries such as `bin`, `aria2` and Electron's own folders remain unreserved by name.
+  - Cookie writes reject a folder spelling yt-dlp could expand or rewrite before opening the jar.
+
   The following risks remain in `sweep()` in `src/main/logins/cookieFile.ts`.
 
   - A file can be swapped between the header read and `rmSync`. The replacement can then be deleted.

@@ -2225,6 +2225,53 @@ describe('add with a handoffId (A3, M2)', () => {
       return { target, junction };
     }
 
+    describe('Fetchly data folder', () => {
+      const chooseFolder = failure('Choose a download folder', 'chooseFolder');
+      const handlersFor = (appDataDir: string) => createHandlers({
+        ...deps(), reservedDir: join(appDataDir, 'tmp'), appDataDir,
+      });
+
+      it('refuses a jobs.json.tmp playlist in the data folder and leaves the next snapshot writable', async () => {
+        const handlers = handlersFor(dir);
+        vi.mocked(mkdirSync).mockClear();
+        expect(await handlers.add(request({ probe: { ...list, title: 'jobs.json.tmp' } }))).toEqual(chooseFolder);
+        expect(mkdirSync).not.toHaveBeenCalled();
+        expect(readdirSync(dir)).toEqual([]);
+        expect(added).toEqual([]);
+
+        const store = new Store(dir, dir);
+        const saved = { jobs: [makeJob()], groups: [] };
+        store.saveSnapshot(saved);
+        expect(new Store(dir, dir).load().snapshot.jobs.map(job => job.id)).toEqual([saved.jobs[0]!.id]);
+      });
+
+      it('checks the sanitized playlist folder even when the selected folder is allowed', async () => {
+        const appData = join(dir, 'Fetchly Data');
+        mkdirSync(appData);
+        const handlers = handlersFor(appData);
+        vi.mocked(mkdirSync).mockClear();
+        expect(await handlers.add(request({ probe: { ...list, title: 'Fetchly%Data' } }))).toEqual(chooseFolder);
+        expect(mkdirSync).not.toHaveBeenCalled();
+        expect(added).toEqual([]);
+      });
+
+      it.each(['.', 'settings.json.tmp/x'])('refuses a media download to %s under the data folder', async relative => {
+        const handlers = handlersFor(dir);
+        vi.mocked(mkdirSync).mockClear();
+        expect(await handlers.add(request({ dir: join(dir, relative) }))).toEqual(chooseFolder);
+        expect(mkdirSync).not.toHaveBeenCalled();
+        expect(readdirSync(dir)).toEqual([]);
+        expect(added).toEqual([]);
+      });
+
+      it.each([media, list])('queues an ordinary $kind destination', async probe => {
+        const downloads = join(dir, 'Downloads');
+        const handlers = handlersFor(dir);
+        expect(await handlers.add(request({ dir: downloads, probe }))).toEqual(ACCEPTED);
+        expect(added.map(job => [job.dir, job.probe])).toEqual([[downloads, probe]]);
+      });
+    });
+
     it.each(['sent', 'stored'])('refuses a %s playlist titled tmp in userData before creating tmp or queueing', async origin => {
       const reservedDir = join(dir, 'tmp');
       const playlist = { ...list, title: 'tmp' };

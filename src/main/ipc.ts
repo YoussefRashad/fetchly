@@ -31,7 +31,7 @@ import type { OneShot } from './logins/oneShot';
 import { copyQuality, everyPosition, isAbsoluteDir, isLangList, isQuality } from './jobs/validate';
 import { folderName, sanitizeFileName } from './naming';
 import { InvalidUrl, ProbeError } from './probe';
-import { isReservedDir, makeDownloadDir } from './reservedDir';
+import { isReservedDir, makeDownloadDir, touchesAppData } from './reservedDir';
 import { FOUR_PAIRED_TEXT, NOT_LISTENING_TEXT, type PairingStore } from './server/pairing';
 import type { RunningServer } from './server/server';
 import { MAX_HEIGHTS } from './ytdlp/parse';
@@ -88,6 +88,11 @@ export interface HandlerDeps {
    * as a download folder (`chooseFolder`), so no download lands there. Absent: nothing is reserved.
    */
   reservedDir?: string;
+  /**
+   * Fetchly's data folder (userData): `add` refuses it and any folder standing where the store writes its files
+   * (`touchesAppData`), so a download or a folder made for one never breaks a save. Absent: not checked.
+   */
+  appDataDir?: string;
 }
 
 /** An `add` for a hand-off that is not open and shown any more (A3, plan 10); a reason the window translates. */
@@ -282,6 +287,9 @@ export function createHandlers(deps: HandlerDeps) {
         const folders = probe.kind === 'playlist' ? [req.dir, join(req.dir, folderName(probe.title))] : [req.dir];
         const reserved = deps.reservedDir;
         if (reserved !== undefined && folders.some((folder) => isReservedDir(folder, reserved))) return fail('chooseFolder');
+        // The data folder itself, or a folder where a store file goes (a playlist titled `jobs.json.tmp`): refused too.
+        const appData = deps.appDataDir;
+        if (appData !== undefined && folders.some((folder) => touchesAppData(folder, appData))) return fail('chooseFolder');
         if (!isLangList(req.subtitleLangs)) return fail('subtitleLangs');
         let quality: Quality | null = null;
         if (probe.kind !== 'file') {

@@ -92,6 +92,17 @@ describe('C18/C29 temporary files', () => {
   });
   const jar = (digit: string) => `c-${digit.repeat(32)}.txt`;
 
+  it.each(['%X%', '$X', 'folder ', 'folder.', '~'])('opens no cookie file for the spelling %j', part => {
+    const dir = part === '~' ? join(part, 'tmp') : join(root, part, 'tmp');
+    const io = { ...deps };
+    // Give each spelling a plain, identifiable root even on systems that trim trailing dots or spaces.
+    vi.spyOn(io, 'lstatSync').mockReturnValue(fs.lstatSync(root));
+    vi.spyOn(io, 'statSync').mockReturnValue(Object.assign(fs.statSync(root, { bigint: true }), { dev: 1n, ino: 2n }));
+    const open = vi.spyOn(io, 'openSync').mockImplementation(() => { throw Error('unexpected open'); });
+    expect(() => createCookieFiles(dir, io).write([cookie])).toThrow(/^cookie file not written$/u);
+    expect(open).not.toHaveBeenCalled();
+  });
+
   it.each(['zero dev', 'zero ino', 'stat error'] as const)('opens no jar for writing on %s', fault => {
     const io = { ...deps };
     const stat = vi.spyOn(io, 'statSync').mockImplementation(() => {

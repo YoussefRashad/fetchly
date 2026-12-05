@@ -236,3 +236,32 @@ export function makeDownloadDir(dir: string, reserved: string, fs: MakeFs = node
   if (now === null || now.names.length > 0 || dirKey(now.real) !== dirKey(at)) return 'refused';
   return 'made';
 }
+
+/** The files Fetchly's store writes in its data folder, with the staging copy `writeAtomic` renames over each. */
+export const STORE_NAMES: readonly string[] = [
+  'jobs.json',
+  'jobs.json.tmp',
+  'settings.json',
+  'settings.json.tmp',
+  'pairing.json',
+  'pairing.json.tmp',
+];
+
+const STORE_KEYS = new Set(STORE_NAMES.map(fold));
+
+/**
+ * Whether making or downloading into `dir` could touch Fetchly's data folder `appData` (A5 final review): true when
+ * `dir` is (or may be) that folder itself, or when `dir` or one of its ancestors is named like a store file and sits
+ * directly in it, so a folder made there would stand where the store writes. Same identity rules as `isReservedDir`,
+ * fail closed; an ancestor's parent is only looked up when the ancestor has a store file's name.
+ */
+export function touchesAppData(dir: string, appData: string, fs: DirFs = nodeDirFs): boolean {
+  if (isReservedDir(dir, appData, fs)) return true;
+  let at = win32.resolve(dir);
+  for (;;) {
+    const parent = win32.dirname(at);
+    if (parent === at) return false;
+    if (STORE_KEYS.has(fold(win32.basename(at))) && isReservedDir(parent, appData, fs)) return true;
+    at = parent;
+  }
+}
