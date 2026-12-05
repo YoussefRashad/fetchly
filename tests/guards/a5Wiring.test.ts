@@ -92,6 +92,7 @@ function violations(source: string): string[] {
     singleton: id !== '' && calls.filter(c => named(c.expression, 'createOneShot')).length === 1,
     extrasStore: named(extras?.arguments[0], id), handlersStore: named(property(handlers, 'oneShot'), id),
     reservedDir: !!cookieDir && ts.isIdentifier(cookieDir) && named(property(handlers, 'reservedDir'), cookieDir.text),
+    appDataDir: named(property(handlers, 'appDataDir'), 'userData'),
     retainStore: forwardsRetainedJobs(property(life, 'retainOneShot'), id), startupSweep: !!before,
     mediaFiles: engines.length > 0 && engines.every(e => named(property(e.arguments?.[2], 'cookieFiles'), 'cookieFiles')),
   };
@@ -107,7 +108,7 @@ const good = `function main() {
   new MediaEngine(exe, ffmpeg, { cookieFiles });
   cookieFiles.sweep();
   startServer();
-  createHandlers({ oneShot, reservedDir: tmpDir });
+  createHandlers({ oneShot, reservedDir: tmpDir, appDataDir: userData });
 }`;
 describe('C31 main composition', () => {
   it('accepts the complete composition', () => expect(violations(good)).toEqual([]));
@@ -141,6 +142,8 @@ describe('C31 main composition', () => {
     ['reservedDir', ', reservedDir: tmpDir', ''],
     ['reservedDir', 'reservedDir: tmpDir', 'reservedDir: binDir'],
     ['reservedDir', 'createCookieFiles(tmpDir', 'createCookieFiles(otherDir'],
+    ['appDataDir', ', appDataDir: userData', ''],
+    ['appDataDir', 'appDataDir: userData', 'appDataDir: tmpDir'],
     ['retainStore', 'oneShot.retain(jobs)', 'other.retain(jobs)'],
     ['retainStore', 'jobs => oneShot.retain(jobs)', '(jobs) => oneShot.retain([])'],
     ['retainStore', 'jobs => oneShot.retain(jobs)', '() => oneShot.retain([])'],
@@ -153,6 +156,23 @@ describe('C31 main composition', () => {
   });
   it('checks the actual composition in src/main/index.ts', () => {
     expect(violations(readFileSync('src/main/index.ts', 'utf8'))).toEqual([]);
+  });
+
+  it('wires readSync and statSync from node:fs into the cookie files without consulting job folders', () => {
+    const sf = ts.createSourceFile('index.ts', readFileSync('src/main/index.ts', 'utf8'), ts.ScriptTarget.Latest, true);
+    const main = sf.statements.filter(ts.isFunctionDeclaration).find(fn => named(fn.name, 'main'))!;
+    const files = descendants(main).filter(ts.isCallExpression).find(c => named(c.expression, 'createCookieFiles'));
+    const io = files?.arguments[1];
+    expect(io && ts.isObjectLiteralExpression(io) && io.properties.some(p => named(p.name, 'jobDirs'))).toBe(false);
+    const bindings = sf.statements.filter(ts.isImportDeclaration)
+      .filter(decl => ts.isStringLiteral(decl.moduleSpecifier) && decl.moduleSpecifier.text === 'node:fs')
+      .map(decl => decl.importClause?.namedBindings);
+    for (const key of ['readSync', 'statSync']) {
+      const value = property(io, key);
+      expect(bindings.some(binding => binding && (ts.isNamedImports(binding)
+        ? binding.elements.some(spec => named(spec.propertyName ?? spec.name, key) && named(value, spec.name.text))
+        : member(value, binding.name.text, key)))).toBe(true);
+    }
   });
 });
 

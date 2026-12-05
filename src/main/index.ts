@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { closeSync, lstatSync, mkdirSync, openSync, readdirSync, rmSync, writeSync } from 'node:fs';
+import { closeSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, rmSync, statSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
 import { app, BrowserWindow, dialog, ipcMain, powerMonitor, shell, type MessageBoxOptions, type Tray } from 'electron';
 import { resolveLang, type Lang } from '../shared/i18n';
@@ -137,7 +137,17 @@ async function main(): Promise<void> {
   } catch {
     // Cookie runs fail closed: a probe stops early, a download fails and may be retried.
   }
-  const cookieFiles = createCookieFiles(tmpDir, { randomBytes, openSync, writeSync, closeSync, rmSync, readdirSync, lstatSync });
+  const cookieFiles = createCookieFiles(tmpDir, {
+    randomBytes,
+    openSync,
+    writeSync,
+    closeSync,
+    rmSync,
+    readdirSync,
+    lstatSync,
+    statSync,
+    readSync,
+  });
   /** A5: the one-shot cookies held for jobs, in main memory only (C21). */
   const oneShot = createOneShot();
 
@@ -308,6 +318,7 @@ async function main(): Promise<void> {
     handoff: slot,
     oneShot,
     reservedDir: tmpDir,
+    appDataDir: userData,
     confirmPortChange: async (count) => {
       const t = shellStrings(lang());
       const options: MessageBoxOptions = {

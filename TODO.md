@@ -31,6 +31,8 @@
 - A4 Y6. The recent-set check runs on the response. An eligible outgoing request can already occupy a bounded
   Referer-map entry even if the response is later excluded or recognised as a repeat
   (`extension/src/lib/candidates.ts`, `onSendHeaders` and `onHeadersReceived`). Confirm the performance expectation in M11.
+- **OPEN (pre-existing, separate PR).** Fetchly escapes only `%` in title-derived parts of yt-dlp's `-o` template. yt-dlp expands `$VAR` (also `%VAR%` on Windows), so a title such as `$TEMP` can send output to an absolute path outside the chosen folder.
+  Make those parts literal in both builders and test a `$` expression in the media basename (`src/main/jobs/queue.ts:269`, `src/main/ytdlp/args.ts:125`) and the one-shot plain-file name (`src/main/ytdlp/args.ts:177`).
 
 ## Missing Information
 <!-- Could not be inferred from code. -->
@@ -95,6 +97,83 @@
   `Content-Disposition` file name, or a redirect URL's last path segment. Fetchly shows and stores those like any site
   data (the job title, the file name in `jobs.json`); it never copies a cookie into them itself (C4). Filtering by
   matching held cookie values is unsound for short values and is not done (review A5-01, A5-02; orchestrator).
+- **A5 R6 (reserved folder, retarget after Add).** Add (`makeDownloadDir` in `src/main/reservedDir.ts`) makes each
+  missing folder on its own under the final path of the nearest existing folder, refuses a name that lstat does not
+  report as a plain folder, and queues the folder only once it exists, passes the reserved check again and resolves
+  to the folder made (A5 re-review BLOCKING 2 and NON-BLOCKING 3). The queue still keeps the pathname: a junction in
+  it retargeted to `tmp/` after Add sends the download there. Replacing an existing real folder of the final
+  path with a link during Add is also possible for someone who can retarget the user's junctions.
+  The owner accepted these four residuals from the Codex review of `1f9eb00` on 2026-12-05.
+
+  - If a junction on the path to Fetchly's `userData` parent moves to the ordinary parent between planning and mkdir,
+    mkdir can create the cookie folder before the final check refuses it (`src/main/reservedDir.ts:224`).
+  - After EEXIST at a missing component, libuv lstat can report a volume-GUID mount point as a directory.
+    Later folders are then created on the mounted volume (`src/main/reservedDir.ts:230`).
+  - Node treats the shareless UNC path `\\files` as absolute and resolves it to `C:\files`, but the queue stores
+    `\\files` (`src/main/reservedDir.ts:90`, `src/main/ipc.ts:317`).
+  - A U+0000 in a component cancelled by `..` passes the check. Node then refuses the yt-dlp `-P` argument at spawn
+    (`src/main/reservedDir.ts:176`).
+
+  Both BLOCKING findings from the review of `dda24cd` are fixed.
+
+  - Add checks the selected and playlist folders before creation. It reserves the data folder itself and the store
+    filenames, including their atomic-write names. Other entries such as `bin`, `aria2` and Electron's own folders remain unreserved by name.
+  - Cookie writes reject a folder spelling yt-dlp could expand or rewrite before opening the jar.
+
+  The following risks remain in `sweep()` in `src/main/logins/cookieFile.ts`.
+
+  - A file can be swapped between the header read and `rmSync`. The replacement can then be deleted.
+  - A jar-named regular file in `tmp/` would be swept if it starts with Fetchly's marker and is at most 1 MiB,
+    or starts with yt-dlp's saved header and is at most 16 MiB. A user download matching either rule qualifies.
+  - BLOCKING 1 from the review of `29e51b0`, accepted by the owner as a residual. The merged A5 (`main`
+    at `6097ccc`) wrote a Netscape header followed directly by cookie rows, without a Fetchly marker. If a crash
+    left a jar in that format before upgrade, this version never sweeps it. The user can delete it from
+    `%APPDATA%\fetchly\tmp`.
+
+  The same review recorded a NON-BLOCKING coverage gap. There is no Windows fixture for an 8.3 short alias or
+  for a chain of junctions reaching the reserved folder (`tests/ipc.test.ts:2218`).
+
+  The NON-BLOCKING Add finding also remains. If the plain folder `makeDownloadDir` made is renamed away and
+  replaced by another plain folder, the replacement is queued (`src/main/reservedDir.ts:236`).
+
+  The review of `905fb64` recorded four NON-BLOCKING playlist findings.
+
+  - Add builds `join(req.dir, folderName(probe.title))` before checking the path length (`src/main/ipc.ts:282`).
+  - The trailing-dot regex in `sanitizeName` can scan a long title repeatedly before truncation.
+    Add and the queue each run `folderName` (`src/main/ipc.ts:282`, `src/main/jobs/queue.ts:277`).
+  - Add creates the playlist folder immediately. It can take the name of a queued direct-file download
+    before that job writes its file (`src/main/ipc.ts:312`).
+  - Re-adding an older playlist with `%` or `$` in its title can create a second folder, such as `100 Hits`
+    beside `100% Hits`. Stored groups keep their original folder (`src/main/jobs/queue.ts:277`).
+
+  The owner accepted these four residuals from the final Codex review of `3c85b17` on 2026-12-05.
+
+  - **BLOCKING 1.** Add checks `touchesAppData` (`src/main/ipc.ts:292`) before `makeDownloadDir` (`src/main/ipc.ts:320`). If a parent junction moves to Fetchly's data folder between the calls, mkdir can create a `jobs.json.tmp` folder and subsequent `jobs.json` saves fail.
+    This is the same race as the reserved-folder check above. A possible fix is to check the data-folder policy inside `makeDownloadDir`'s plans (`src/main/reservedDir.ts:217-236`).
+  - **NON-BLOCKING.** `touchesAppData` calls `isReservedDir` for every store-named ancestor. Repeated `jobs.json` components cause repeated synchronous lookups on the main thread (`src/main/reservedDir.ts:264`).
+  - **NON-BLOCKING.** At close, `remove` checks only that `tmp/` is a plain directory. If another plain `tmp/` replaces it, `remove` can delete a same-named unmarked file there (`src/main/logins/cookieFile.ts:114`).
+  - **NON-BLOCKING.** `STORE_NAMES` (`src/main/reservedDir.ts:241`) duplicates the writers' names (`src/main/jobs/store.ts:43-44`, `src/main/server/pairing.ts:350`, `src/main/atomicFile.ts:10`).
+    The spec repeats those literals (`tests/reservedDir.test.ts:203`), so a writer rename could leave the reservation stale while the spec still passes.
+- **A5 R7 (reserved folder, no volume id).** A folder whose volume id Windows cannot give (libuv `dev` 0) is refused
+  as a destination (`chooseFolder`), fail-closed (A5 re-review BLOCKING 1). A share like that cannot be a download
+  folder; revisit if a user reports one.
+- **A5 re-review NON-BLOCKING 1.** Done: `plan` checks both raw lengths before the spelling check and `dirKey`.
+- **A5 re-review NON-BLOCKING 2.** A current-drive-rooted destination (`\downloads`) passes `isAbsoluteDir`; the check
+  resolves it on the current drive, but the queue stores `\downloads` as sent, which can name another folder after a
+  restart. Require a fully qualified destination at Add, or pass the resolved path through check, mkdir and queue.
+- **A5 fresh review NON-BLOCKING 1 (case-sensitive folders).** `makeDownloadDir` (`src/main/reservedDir.ts`) accepts the
+  made folder when `dirKey(now.real) === dirKey(at)`, a lower-cased compare. In a per-directory case-sensitive tree, a
+  junction moved during Add between two sibling trees whose names differ only by case, with the leaf existing in
+  both, can pass. Keep the volume and file id of the made or accepted leaf and compare them with the final folder;
+  give the regression fixture both leaves.
+- **A5 fresh review NON-BLOCKING 2 (separate failure specs).** Done in the same commit: `tests/reservedDir.test.ts`
+  injects `stat` failing after `realpath` worked, and `lstat` failing right after `mkdir` and after EEXIST.
+- **A5 R8 (folder spellings refused).** `isSpelledAsIs` refuses (`chooseFolder`) a destination the engines would read
+  differently: surrounding white space, `%`, `$`, a leading `~`, a `\\?\` or `\\.\` prefix, and a part ending in a dot
+  or white space or holding `<>:"|?*` (A5 fresh review BLOCKING 2). Both white-space checks use Python's set:
+  U+0009–U+000D, U+001C–U+001F, U+0020, U+0085, U+00A0, U+1680, U+2000–U+200A, U+2028, U+2029, U+202F,
+  U+205F and U+3000. A real folder like `C:\Games$` or `D:\100%` cannot
+  be a download folder; revisit if a user reports one (escape for yt-dlp instead of refusing).
 
 ## Inconsistencies
 <!-- Pattern / naming / config deviations. -->
@@ -220,17 +299,14 @@
   host-only cookie to subdomains) and R2 (yt-dlp puts cookies on ffmpeg's command line for stream downloads) were not
   probed; add manual checklist rows when A5's manual checklist is written. (4) The review-rule deviation above.
 - **A5 review (2026-11-29, decided by the orchestrator).** C29's "every regular file" is narrowed: the sweep deletes
-  only `c-<32 hex>.txt` names (the ones `write` makes), and Add refuses `tmp/` itself as a download folder
-  (`chooseFolder`), so a new download never lands where the sweep looks (A5-09). Residual: a job added before A5 to a
-  folder the user had created at `%APPDATA%etchly	mp` whose file is named exactly like a jar would be swept. A
-  `tmp/` that is itself a link or junction is neither written nor swept, and a file whose folder became a link after
-  the write is left to a later sweep (A5-08, A5-18). The reserved-folder check compares the folder each path names on
+  only marked, jar-named regular files within the size limit (A5 R6). Add refuses `tmp/` itself as a download
+  folder (`chooseFolder`, A5-09). A `tmp/` that is itself a link or junction is neither written nor swept, and a file
+  whose folder became a link after the write is left to a later sweep (A5-08, A5-18). The reserved-folder check compares the folder each path names on
   disk (the nearest existing ancestor resolved, links and junctions followed), so a junction to `tmp/` or to its parent
   is refused too; this last fix (closure review pass 2) was tested but not re-reviewed by Codex.
-- **A5 review open item (NON-BLOCKING, A5-21).** A playlist whose sanitized title is `tmp`, added with Fetchly's own
-  `%APPDATA%etchly` as the download folder, writes its items into `tmp/`. Their numbered names never match a jar
-  name, so the sweep keeps them, but they share the cookie folder. Fix: check the playlist's effective folder (as
-  `queue.ts` builds it) against the reserved folder before queue insertion. A pass-2 HTTP file-probe timeout
+- **A5-21 fixed.** Add checks and makes the effective playlist folder before queue insertion. A playlist
+  titled `tmp` under Fetchly's userData returns `chooseFolder` and leaves a missing `tmp/` uncreated.
+- A pass-2 HTTP file-probe timeout
   keeps the file probe's own `UNREACHABLE` (DR1, C17); the plan's section 8 row "Pass 2 times out: TIMED_OUT" holds
   for the yt-dlp run only (A5-04). After C7's resend with `cookies: null`, the ordinary cookie-free outcome stands:
   a gated file that redirects to HTML gives `probe_failed`, not `login_required` (A5-05). `toWireCookies` and

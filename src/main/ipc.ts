@@ -1,5 +1,5 @@
-import { existsSync, mkdirSync, realpathSync } from 'node:fs';
-import { join, win32 } from 'node:path';
+import { existsSync, mkdirSync } from 'node:fs';
+import { join } from 'node:path';
 import { ERROR_TEXT, type CodeOfKind } from '../shared/errors';
 import { isLanguageSetting, isThemeSetting } from '../shared/i18n';
 import {
@@ -29,8 +29,9 @@ import type { QueueAdd } from './jobs/queue';
 import { normalizeSettings } from './jobs/store';
 import type { OneShot } from './logins/oneShot';
 import { copyQuality, everyPosition, isAbsoluteDir, isLangList, isQuality } from './jobs/validate';
-import { dirKey, sanitizeFileName } from './naming';
+import { folderName, sanitizeFileName } from './naming';
 import { InvalidUrl, ProbeError } from './probe';
+import { isReservedDir, makeDownloadDir, touchesAppData } from './reservedDir';
 import { FOUR_PAIRED_TEXT, NOT_LISTENING_TEXT, type PairingStore } from './server/pairing';
 import type { RunningServer } from './server/server';
 import { MAX_HEIGHTS } from './ytdlp/parse';
@@ -87,6 +88,11 @@ export interface HandlerDeps {
    * as a download folder (`chooseFolder`), so no download lands there. Absent: nothing is reserved.
    */
   reservedDir?: string;
+  /**
+   * Fetchly's data folder (userData): `add` refuses it and any folder standing where the store writes its files
+   * (`touchesAppData`), so a download or a folder made for one never breaks a save. Absent: not checked.
+   */
+  appDataDir?: string;
 }
 
 /** An `add` for a hand-off that is not open and shown any more (A3, plan 10); a reason the window translates. */
@@ -220,34 +226,6 @@ function validProbe(probe: unknown, validateUrl: (raw: string) => string): probe
   return false;
 }
 
-/**
- * The folder `dir` names on disk: the nearest existing ancestor resolved (links and junctions followed), then the
- * missing parts appended; the spelling alone when nothing can be resolved.
- */
-function canonicalDir(dir: string): string {
-  const full = win32.resolve(dir);
-  const rest: string[] = [];
-  let at = full;
-  for (;;) {
-    try {
-      return dirKey(win32.join(realpathSync.native(at), ...rest));
-    } catch {
-      const parent = win32.dirname(at);
-      if (parent === at) return dirKey(full);
-      rest.unshift(win32.basename(at));
-      at = parent;
-    }
-  }
-}
-
-/**
- * Review A5-09: whether `dir` is the reserved cookie folder, by its spelling (dirKey) or by the folder it names on disk,
- * so a junction or link to the reserved folder, or to a parent of it while it is missing, is refused too.
- */
-function isReservedDir(dir: string, reserved: string): boolean {
-  return dirKey(dir) === dirKey(reserved) || canonicalDir(dir) === canonicalDir(reserved);
-}
-
 export function createHandlers(deps: HandlerDeps) {
   /** The answer of a handler that needs the queue while there is none. */
   const noQueue = (): Result<never> => fail(statusText(deps.status().engine));
@@ -305,7 +283,13 @@ export function createHandlers(deps: HandlerDeps) {
         }
         if (!isAbsoluteDir(req.dir)) return fail('chooseFolder');
         // The cookie folder is Fetchly's own: a download there could be swept (review A5-09).
-        if (deps.reservedDir !== undefined && isReservedDir(req.dir, deps.reservedDir)) return fail('chooseFolder');
+        // A playlist downloads into a folder named after its title: that folder is checked and made too (A5-21).
+        const folders = probe.kind === 'playlist' ? [req.dir, join(req.dir, folderName(probe.title))] : [req.dir];
+        const reserved = deps.reservedDir;
+        if (reserved !== undefined && folders.some((folder) => isReservedDir(folder, reserved))) return fail('chooseFolder');
+        // The data folder itself, or a folder where a store file goes (a playlist titled `jobs.json.tmp`): refused too.
+        const appData = deps.appDataDir;
+        if (appData !== undefined && folders.some((folder) => touchesAppData(folder, appData))) return fail('chooseFolder');
         if (!isLangList(req.subtitleLangs)) return fail('subtitleLangs');
         let quality: Quality | null = null;
         if (probe.kind !== 'file') {
@@ -324,10 +308,19 @@ export function createHandlers(deps: HandlerDeps) {
           selected = wanted;
         }
 
-        try {
-          mkdirSync(req.dir, { recursive: true });
-        } catch {
-          return fail('cannotWriteFolder');
+        if (deps.reservedDir === undefined) {
+          try {
+            mkdirSync(req.dir, { recursive: true });
+          } catch {
+            return fail('cannotWriteFolder');
+          }
+        } else {
+          // One folder at a time, no link followed, and `dir` checked again once made (A5 re-review, pass 3).
+          for (const folder of folders) {
+            const made = makeDownloadDir(folder, deps.reservedDir);
+            if (made === 'cannotWrite') return fail('cannotWriteFolder');
+            if (made === 'refused') return fail('chooseFolder');
+          }
         }
         const queued: QueueAdd = {
           url,
