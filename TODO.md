@@ -95,8 +95,10 @@
   `Content-Disposition` file name, or a redirect URL's last path segment. Fetchly shows and stores those like any site
   data (the job title, the file name in `jobs.json`); it never copies a cookie into them itself (C4). Filtering by
   matching held cookie values is unsound for short values and is not done (review A5-01, A5-02; orchestrator).
-- **A5 R6 (reserved folder, retarget after Add).** Add checks the destination before and again after `mkdirSync`
-  (`src/main/ipc.ts`), but the queue keeps the pathname. A junction in it retargeted to `tmp/` after Add sends the
+- **A5 R6 (reserved folder, retarget after Add).** Add checks the destination, makes it through the final path of
+  its nearest existing ancestor (`creationPath`), and checks it again before queueing (`src/main/ipc.ts`), but the
+  queue keeps the pathname. Replacing a real folder of that final path with a link between the check and `mkdirSync`
+  is not covered either. A junction in it retargeted to `tmp/` after Add sends the
   download there, and a file the sweep's `c-<32 hex>.txt` pattern matches can be deleted. It needs someone who can
   retarget the user's own junctions and name the download. Follow-up: have the sweep skip any file that is a current
   job's destination file (A5 re-review BLOCKING 2, narrowed; orchestrator).

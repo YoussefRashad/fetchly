@@ -2291,6 +2291,44 @@ describe('add with a handoffId (A3, M2)', () => {
       expect(added).toEqual([]);
     });
 
+    it('never makes the missing reserved folder when a parent junction is retargeted before mkdir (A5 re-review pass 2)', async () => {
+      const real = await vi.importActual<typeof import('node:fs')>('node:fs');
+      const base = realpathSync.native(dir);
+      const data = join(base, 'data');
+      const reservedDir = join(data, 'tmp');
+      const other = join(base, 'other');
+      const swing = join(base, 'swing');
+      mkdirSync(data);
+      mkdirSync(other);
+      symlinkSync(other, swing, 'junction');
+      const handlers = createHandlers({ ...deps(), reservedDir });
+      vi.mocked(mkdirSync).mockClear();
+      vi.mocked(mkdirSync).mockImplementationOnce((path, options) => {
+        // The check saw `other\tmp`; the parent junction now names the folder that holds the missing cookie folder.
+        real.rmdirSync(swing);
+        real.symlinkSync(data, swing, 'junction');
+        return real.mkdirSync(path, options);
+      });
+
+      expect(await handlers.add(request({ dir: join(swing, 'tmp') }))).toEqual(failure('Choose a download folder', 'chooseFolder'));
+      expect(mkdirSync).toHaveBeenCalledWith(join(other, 'tmp'), { recursive: true });
+      expect(existsSync(reservedDir)).toBe(false);
+      expect(added).toEqual([]);
+    });
+
+    it('makes a new folder under a junction through its final path and queues it as sent', async () => {
+      const reservedDir = join(dir, 'tmp');
+      const { target, junction } = junctionTo('downloads');
+      const folder = join(junction, 'New');
+      const handlers = createHandlers({ ...deps(), reservedDir });
+      vi.mocked(mkdirSync).mockClear();
+
+      expect(await handlers.add(request({ dir: folder }))).toEqual(ACCEPTED);
+      expect(mkdirSync).toHaveBeenCalledWith(join(target, 'New'), { recursive: true });
+      expect(readdirSync(target)).toEqual(['New']);
+      expect(added.map(job => job.dir)).toEqual([folder]);
+    });
+
     it('queues a subfolder under a junction to the reserved folder', async () => {
       const { target, junction } = junctionTo('tmp');
       const folder = join(junction, 'downloads');

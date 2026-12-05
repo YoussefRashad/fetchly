@@ -32,10 +32,18 @@ export const MAX_MISSING_PARTS = 64;
 
 /**
  * Where a folder is on disk: the nearest existing ancestor (its final path and its volume and file id) and the folders
- * still missing below it, case-folded. `unknown`: the folder's identity cannot be established.
+ * still missing below it, case-folded (`missing`, for comparing) and as spelled (`names`, for creating).
+ * `unknown`: the folder's identity cannot be established.
  */
 type Located =
-  | { readonly kind: 'found'; readonly real: string; readonly dev: bigint; readonly ino: bigint; readonly missing: readonly string[] }
+  | {
+      readonly kind: 'found';
+      readonly real: string;
+      readonly dev: bigint;
+      readonly ino: bigint;
+      readonly missing: readonly string[];
+      readonly names: readonly string[];
+    }
   | { readonly kind: 'unknown' };
 
 const UNKNOWN: Located = { kind: 'unknown' };
@@ -78,7 +86,7 @@ function fold(name: string): string {
  */
 function locate(dir: string, fs: DirFs): Located {
   if (dir.length > MAX_DIR_LENGTH) return UNKNOWN;
-  const missing: string[] = [];
+  const names: string[] = [];
   let at = win32.resolve(dir);
   for (;;) {
     try {
@@ -87,8 +95,8 @@ function locate(dir: string, fs: DirFs): Located {
       if (!isAbsent(err)) return UNKNOWN;
       const parent = win32.dirname(at);
       const name = win32.basename(at);
-      if (parent === at || missing.length >= MAX_MISSING_PARTS || !isPlainName(name)) return UNKNOWN;
-      missing.push(fold(name));
+      if (parent === at || names.length >= MAX_MISSING_PARTS || !isPlainName(name)) return UNKNOWN;
+      names.push(name);
       at = parent;
       continue;
     }
@@ -96,7 +104,8 @@ function locate(dir: string, fs: DirFs): Located {
       const real = fs.realpath(at);
       const target = fs.stat(at);
       if (!target.isDirectory() || target.ino === 0n || target.dev === 0n) return UNKNOWN;
-      return { kind: 'found', real, dev: target.dev, ino: target.ino, missing: missing.reverse() };
+      names.reverse();
+      return { kind: 'found', real, dev: target.dev, ino: target.ino, missing: names.map(fold), names };
     } catch {
       return UNKNOWN;
     }
@@ -119,11 +128,22 @@ function realKey(at: Located & { kind: 'found' }): string {
  * of either folder cannot be established (S1, S3). Reads the disk synchronously: a few lookups per path part.
  */
 export function isReservedDir(dir: string, reserved: string, fs: DirFs = nodeDirFs): boolean {
-  if (dirKey(dir) === dirKey(reserved)) return true;
+  return creationPath(dir, reserved, fs) === null;
+}
+
+/**
+ * Where to make `dir` when it is not the reserved folder (`isReservedDir` false): the final path of its nearest
+ * existing ancestor joined with the missing folders as spelled. Null when `isReservedDir` is true. `mkdir` on this
+ * path does not pass through the links of `dir`, so a link retargeted after the check cannot make the reserved folder
+ * (review A5 re-review, pass 2).
+ */
+export function creationPath(dir: string, reserved: string, fs: DirFs = nodeDirFs): string | null {
+  if (dirKey(dir) === dirKey(reserved)) return null;
   const a = locate(dir, fs);
-  if (a.kind === 'unknown') return true;
+  if (a.kind === 'unknown') return null;
   const b = locate(reserved, fs);
-  if (b.kind === 'unknown') return true;
-  if (realKey(a) === realKey(b)) return true;
-  return a.dev === b.dev && a.ino === b.ino && sameParts(a.missing, b.missing);
+  if (b.kind === 'unknown') return null;
+  if (realKey(a) === realKey(b)) return null;
+  if (a.dev === b.dev && a.ino === b.ino && sameParts(a.missing, b.missing)) return null;
+  return win32.join(a.real, ...a.names);
 }

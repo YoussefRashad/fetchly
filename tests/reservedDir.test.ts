@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { dirKey } from '../src/main/naming';
-import { isReservedDir, MAX_DIR_LENGTH, MAX_MISSING_PARTS, type DirFs, type DirStat } from '../src/main/reservedDir';
+import { creationPath, isReservedDir, MAX_DIR_LENGTH, MAX_MISSING_PARTS, type DirFs, type DirStat } from '../src/main/reservedDir';
 
 /**
  * An entry of the fake disk. `dir`: a folder (or a link that resolves to one) with its final path and ids.
@@ -180,5 +180,21 @@ describe('isReservedDir', () => {
       const deep = `C:\\data\\${Array.from({ length: MAX_MISSING_PARTS }, (_, i) => `d${i}`).join('\\')}`;
       expect(isReservedDir(deep, RESERVED, fs)).toBe(false);
     });
+  });
+});
+
+describe('creationPath', () => {
+  it('the final path of the nearest existing ancestor plus the missing folders as spelled', () => {
+    const { fs } = fakeFs({ ...DATA, 'C:\\j': dir('C:\\dl', 30n) });
+    expect(creationPath('C:\\j\\New\\Sub', RESERVED, fs)).toBe('C:\\dl\\New\\Sub');
+    expect(creationPath('C:\\j', RESERVED, fs)).toBe('C:\\dl');
+  });
+
+  it('null exactly when isReservedDir is true', () => {
+    const { fs } = fakeFs({ ...DATA, 'C:\\j': dir('C:\\data', 10n), 'C:\\x': { kind: 'unresolvable' } });
+    for (const d of [RESERVED, 'C:\\j\\TMP', 'C:\\x', 'C:\\data\\tmp.', 'C:\\j\\videos']) {
+      expect(creationPath(d, RESERVED, fs) === null, d).toBe(isReservedDir(d, RESERVED, fs));
+    }
+    expect(creationPath('C:\\j\\videos', RESERVED, fs)).toBe('C:\\data\\videos');
   });
 });
