@@ -8,7 +8,7 @@ import { cookie } from './fixtures';
 
 const deps = {
   randomBytes, openSync: fs.openSync, writeSync: fs.writeSync, closeSync: fs.closeSync,
-  rmSync: fs.rmSync, readdirSync: fs.readdirSync, lstatSync: fs.lstatSync
+  rmSync: fs.rmSync, readdirSync: fs.readdirSync, lstatSync: fs.lstatSync, statSync: fs.statSync, jobDirs: () => []
 };
 describe('C18 Netscape format', () => {
   it('writes ordered LF-terminated rows and all seven columns', () => {
@@ -77,6 +77,122 @@ describe('C18/C29 temporary files', () => {
     expect(fs.readFileSync(path, 'utf8')).toBe(netscape([cookie]));
   });
   const jar = (digit: string) => `c-${digit.repeat(32)}.txt`;
+
+  describe('sweep guard for queued destinations', () => {
+    const jars = [jar('a'), jar('b')];
+    const sweepId = { dev: 1n, ino: 2n };
+    const otherId = { dev: 1n, ino: 3n };
+    type Identity = Pick<fs.BigIntStats, 'dev' | 'ino'>;
+
+    function statFor(lookup: (path: fs.PathLike) => Identity): typeof fs.statSync {
+      // Only the two bigint identity fields are relevant to this guard.
+      return lookup as typeof fs.statSync;
+    }
+    function failedStatAt(folder: string, code: string | undefined) {
+      return statFor(path => {
+        if (path === folder) throw Object.assign(Error(), { code });
+        return sweepId;
+      });
+    }
+    function remainingJars() {
+      return jars.filter(name => fs.existsSync(join(root, name)));
+    }
+    beforeEach(() => {
+      for (const name of jars) fs.writeFileSync(join(root, name), 'keep');
+    });
+
+    it.each([
+      ['returns null', (): null => null],
+      ['throws', () => { throw Error('queue unavailable'); }],
+    ] as const)('keeps every jar when jobDirs %s', (_condition, jobDirs) => {
+      createCookieFiles(root, { ...deps, jobDirs }).sweep();
+      expect(remainingJars()).toEqual(jars);
+    });
+
+    it('keeps every jar for a matching spelling despite case, trailing separator and distinct stat identities', () => {
+      const jobDirs = () => [root.toUpperCase() + '\\'];
+      const statSync = statFor(path => path === root ? sweepId : otherId);
+      createCookieFiles(root, { ...deps, jobDirs, statSync }).sweep();
+      expect(remainingJars()).toEqual(jars);
+    });
+
+    it('keeps every jar for a later destination with the same bigint identity under a different name', () => {
+      const alias = join(root, 'alias');
+      const other = join(root, 'other');
+      const stat = vi.fn((path: fs.PathLike) => path === other ? otherId : sweepId);
+      createCookieFiles(root, { ...deps, jobDirs: () => [other, alias], statSync: statFor(stat) }).sweep();
+      expect(remainingJars()).toEqual(jars);
+      for (const path of [root, alias]) expect(stat).toHaveBeenCalledWith(path, { bigint: true });
+    });
+
+    it.each(['ENOENT', 'ENOTDIR', 'EACCES'])('keeps every jar when sweep folder stat throws %s', code => {
+      const statSync = failedStatAt(root, code);
+      createCookieFiles(root, { ...deps, statSync }).sweep();
+      expect(remainingJars()).toEqual(jars);
+    });
+
+    it.each([
+      ['sweep', 'dev'], ['sweep', 'ino'], ['job', 'dev'], ['job', 'ino'],
+    ] as const)('keeps every jar when the %s folder reports zero %s', (folder, field) => {
+      const job = join(root, 'other');
+      const unknown = folder === 'sweep' ? root : job;
+      const statSync = statFor(path => path === unknown ? { ...otherId, [field]: 0n } : sweepId);
+      createCookieFiles(root, { ...deps, statSync, jobDirs: () => [job] }).sweep();
+      expect(remainingJars()).toEqual(jars);
+    });
+
+    it.each(['EACCES', 'EPERM', 'EIO', undefined])('keeps every jar when job folder stat fails with %s', code => {
+      const job = join(root, 'other');
+      const statSync = failedStatAt(job, code);
+      createCookieFiles(root, { ...deps, statSync, jobDirs: () => [job] }).sweep();
+      expect(remainingJars()).toEqual(jars);
+    });
+
+    it.each(['ENOENT', 'ENOTDIR'])('deletes both jars when job folder stat throws %s', code => {
+      const job = join(root, 'missing');
+      const statSync = failedStatAt(job, code);
+      createCookieFiles(root, { ...deps, statSync, jobDirs: () => [job] }).sweep();
+      expect(remainingJars()).toEqual([]);
+    });
+
+    it.each(['ENOENT', 'ENOTDIR'])('checks the next job after a missing destination reports %s', code => {
+      const missing = join(root, 'missing');
+      const alias = join(root, 'alias');
+      const statSync = failedStatAt(missing, code);
+      createCookieFiles(root, { ...deps, statSync, jobDirs: () => [missing, alias] }).sweep();
+      expect(remainingJars()).toEqual(jars);
+    });
+
+    it.each([
+      ['device only', { dev: 2n, ino: 2n }],
+      ['inode only', otherId],
+    ] as const)('deletes both jars when the job folder differs by %s', (_field, id) => {
+      const job = join(root, 'other');
+      fs.mkdirSync(job);
+      const statSync = statFor(path => path === job ? id : sweepId);
+      createCookieFiles(root, { ...deps, statSync, jobDirs: () => [job] }).sweep();
+      expect(remainingJars()).toEqual([]);
+    });
+
+    it('deletes both jars when the queue is empty', () => {
+      createCookieFiles(root, deps).sweep();
+      expect(remainingJars()).toEqual([]);
+    });
+
+    it('reads jobDirs once per sweep and deletes both jars after the queue becomes empty', () => {
+      let destinations: readonly string[] = [root];
+      const jobDirs = vi.fn(() => destinations);
+      const files = createCookieFiles(root, { ...deps, jobDirs });
+      expect(jobDirs).not.toHaveBeenCalled();
+      files.sweep();
+      expect(remainingJars()).toEqual(jars);
+      expect(jobDirs).toHaveBeenCalledTimes(1);
+      destinations = [];
+      files.sweep();
+      expect(remainingJars()).toEqual([]);
+      expect(jobDirs).toHaveBeenCalledTimes(2);
+    });
+  });
 
   it('preserves the junction target on remove, then sweeps the original jar after the folder is restored', () => {
     const folder = join(root, 'tmp');

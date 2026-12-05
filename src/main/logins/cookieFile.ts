@@ -3,9 +3,10 @@
  * closes; and the sweep of `tmp/`. All synchronous, so a start that writes a file spawns in the same turn. No error text
  * here ever holds a cookie field; nothing is logged.
  */
-import type { closeSync, lstatSync, openSync, readdirSync, rmSync, writeSync } from 'node:fs';
+import type { closeSync, lstatSync, openSync, readdirSync, rmSync, statSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
 import type { WireCookie } from '../../shared/protocol';
+import { dirKey } from '../naming';
 
 /** The file I/O the cookie files use; injected so specs can make each step fail. */
 export interface CookieFileDeps {
@@ -16,6 +17,10 @@ export interface CookieFileDeps {
   rmSync: typeof rmSync;
   readdirSync: typeof readdirSync;
   lstatSync: typeof lstatSync;
+  /** Called as `statSync(path, { bigint: true })`: the volume and file id of the folder and of each job's folder. */
+  statSync: typeof statSync;
+  /** The destination folder of every job in the queue (any state); null when no job list is available. */
+  jobDirs: () => readonly string[] | null;
 }
 
 /** One-process cookie files in one folder. */
@@ -86,6 +91,32 @@ export function createCookieFiles(dir: string, deps: CookieFileDeps): CookieFile
     }
   };
 
+  /**
+   * Whether a job's destination may be this folder (review A5 R6 backstop), read at sweep time. Fail closed: true when
+   * there is no job list, when this folder's ids are unavailable, or when a job folder has the same spelling, the same
+   * volume and file id, ids of 0, or ids that cannot be read for a reason other than its absence (ENOENT, ENOTDIR).
+   */
+  const mayHoldDownloads = (): boolean => {
+    try {
+      const dirs = deps.jobDirs();
+      if (dirs === null) return true;
+      const own = deps.statSync(dir, { bigint: true });
+      if (own.dev === 0n || own.ino === 0n) return true;
+      return dirs.some((jobDir) => {
+        if (dirKey(jobDir) === dirKey(dir)) return true;
+        try {
+          const st = deps.statSync(jobDir, { bigint: true });
+          return st.dev === 0n || st.ino === 0n || (st.dev === own.dev && st.ino === own.ino);
+        } catch (err) {
+          const code = (err as NodeJS.ErrnoException | null)?.code;
+          return code !== 'ENOENT' && code !== 'ENOTDIR';
+        }
+      });
+    } catch {
+      return true;
+    }
+  };
+
   /** The folder itself is a real directory, not a link or junction to somewhere else (review A5-08). */
   const rootIsPlain = (): boolean => {
     try {
@@ -138,6 +169,8 @@ export function createCookieFiles(dir: string, deps: CookieFileDeps): CookieFile
     sweep() {
       // A linked folder is never swept: its listing would be another folder's files.
       if (!rootIsPlain()) return;
+      // A job may download into this folder (an Add check misjudged, TODO.md A5 R6): then nothing is deleted.
+      if (mayHoldDownloads()) return;
       let names: string[];
       try {
         names = deps.readdirSync(dir);

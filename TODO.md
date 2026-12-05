@@ -103,6 +103,18 @@
   can be deleted. Replacing an existing real folder of the final path with a link during Add is not covered either.
   Both need someone who can retarget the user's own junctions (and, for the sweep, name the download). Follow-up:
   have the sweep skip any file that is a current job's destination file (orchestrator).
+  The owner accepted these four residuals from the Codex review of `1f9eb00` on 2026-12-05, with the sweep guard below as the backstop against losing a download to a misjudged folder.
+
+  - If a junction on the path to Fetchly's `userData` parent moves to the ordinary parent between planning and mkdir,
+    mkdir can create the cookie folder before the final check refuses it (`src/main/reservedDir.ts:224`).
+  - After EEXIST at a missing component, libuv lstat can report a volume-GUID mount point as a directory.
+    Later folders are then created on the mounted volume (`src/main/reservedDir.ts:230`).
+  - Node treats the shareless UNC path `\\files` as absolute and resolves it to `C:\files`, but the queue stores
+    `\\files` (`src/main/reservedDir.ts:90`, `src/main/ipc.ts:317`).
+  - A U+0000 in a component cancelled by `..` passes the check. Node then refuses the yt-dlp `-P` argument at spawn
+    (`src/main/reservedDir.ts:176`).
+
+  The planned sweep guard preserves every jar when any queued job uses the sweep folder, including through an alias.
 - **A5 R7 (reserved folder, no volume id).** A folder whose volume id Windows cannot give (libuv `dev` 0) is refused
   as a destination (`chooseFolder`), fail-closed (A5 re-review BLOCKING 1). A share like that cannot be a download
   folder; revisit if a user reports one.
