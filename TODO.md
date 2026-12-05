@@ -33,6 +33,26 @@
 - Lanes C5 review pass 3 NB: a keyboard Save that fails leaves focus on the body (the Save button was disabled while
   saving), against the plan's "focus unchanged". Esc still closes. Fix: guard re-entry with the saving ref instead of
   `disabled` on Save, or return focus to Save after a failure.
+- Lanes C6 review NON-BLOCKING (Codex, `1031e1c`). A rejected group-cancel IPC call escapes `void act('cancel')`
+  (`src/renderer/src/components/GroupRow.tsx:76`). This predates C6 and plan 4.4 keeps that behavior. Catch the
+  rejection at the UI boundary and pass a localized error through `onError`.
+- Lanes C6 review NON-BLOCKING (Codex, `1031e1c`). The timer at `src/renderer/src/App.tsx:261` uses the time
+  left at the reducer step. A slow render can keep a toast past 6 s by the time it takes the effect to commit.
+  When arming the timer, subtract `performance.now() - toasts.since` from the delay and clamp the result at 0.
+- Lanes C6 review NON-BLOCKING (Codex, `1031e1c`). The live region at `src/renderer/src/App.tsx:332` sits outside
+  both aria-modal dialogs. Run manual check 8.13 with Windows Narrator. Trigger one finish with Settings open,
+  then another with the Add sheet open, and verify that each new toast is announced once.
+- Lanes C6 review NON-BLOCKING (Codex, `1031e1c`). The source checks in `tests/renderer/toastSources.test.ts:93`
+  and lines 108, 127 and 145 pass with a single `broken` boolean in Thumb, swapped hover callbacks, a missing
+  `toastsRef.current = next`, or `if (res.ok)` in place of `if (!res.ok)` in `cancelGroup`.
+  Add behavioral render tests for a new thumbnail after a failed image, hover entry and exit, two snapshots
+  before a render, and group-cancel success and failure.
+- Lanes C6 review NON-BLOCKING (Codex, `1031e1c`). The fallback at `src/renderer/src/model/thumbTile.ts:16`
+  gives every future probe kind the file tile. Handle `file` explicitly and use a `never` exhaustiveness check.
+- Lanes C6 review NON-BLOCKING (Codex, `1031e1c`). The window uses the default session
+  (`src/main/index.ts:55`), so Chromium's disk HTTP cache can retain a cacheable thumbnail. Amendment 2 A3
+  accepts this provisionally. The owner can opt for an in-memory session partition for the window. Probe that
+  main-process change before adopting it.
 
 - A4 review #8 (R1). The add dialog shows the title or file name, so a previous video with the new page's title
   is indistinguishable. Show the resolved address the dialog already receives (`src/renderer/src/components/AddDialog.tsx:94`).
