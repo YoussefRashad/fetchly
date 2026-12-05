@@ -2242,6 +2242,22 @@ describe('add with a handoffId (A3, M2)', () => {
       expect(added).toEqual([]);
     });
 
+    it('refuses a dangling junction to the missing reserved folder as the destination (closure review S3)', async () => {
+      const base = realpathSync.native(dir);
+      const reservedDir = join(base, 'tmp');
+      const junction = join(base, 'junction');
+      symlinkSync(reservedDir, junction, 'junction');
+      const handlers = createHandlers({ ...deps(), reservedDir });
+      vi.mocked(mkdirSync).mockClear();
+
+      expect(existsSync(reservedDir)).toBe(false);
+      expect(await handlers.add(request({ dir: junction }))).toEqual(failure('Choose a download folder', 'chooseFolder'));
+      expect(await handlers.add(request({ dir: join(junction, 'downloads') }))).toEqual(failure('Choose a download folder', 'chooseFolder'));
+      expect(mkdirSync).not.toHaveBeenCalled();
+      expect(existsSync(reservedDir)).toBe(false);
+      expect(added).toEqual([]);
+    });
+
     it('accepts a junction to a different folder', async () => {
       const reservedDir = join(dir, 'tmp');
       mkdirSync(reservedDir);

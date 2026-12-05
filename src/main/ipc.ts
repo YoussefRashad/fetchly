@@ -1,5 +1,5 @@
-import { existsSync, mkdirSync, realpathSync } from 'node:fs';
-import { join, win32 } from 'node:path';
+import { existsSync, mkdirSync } from 'node:fs';
+import { join } from 'node:path';
 import { ERROR_TEXT, type CodeOfKind } from '../shared/errors';
 import { isLanguageSetting, isThemeSetting } from '../shared/i18n';
 import {
@@ -29,8 +29,9 @@ import type { QueueAdd } from './jobs/queue';
 import { normalizeSettings } from './jobs/store';
 import type { OneShot } from './logins/oneShot';
 import { copyQuality, everyPosition, isAbsoluteDir, isLangList, isQuality } from './jobs/validate';
-import { dirKey, sanitizeFileName } from './naming';
+import { sanitizeFileName } from './naming';
 import { InvalidUrl, ProbeError } from './probe';
+import { isReservedDir } from './reservedDir';
 import { FOUR_PAIRED_TEXT, NOT_LISTENING_TEXT, type PairingStore } from './server/pairing';
 import type { RunningServer } from './server/server';
 import { MAX_HEIGHTS } from './ytdlp/parse';
@@ -218,34 +219,6 @@ function validProbe(probe: unknown, validateUrl: (raw: string) => string): probe
     return positions.size === entries.length;
   }
   return false;
-}
-
-/**
- * The folder `dir` names on disk: the nearest existing ancestor resolved (links and junctions followed), then the
- * missing parts appended; the spelling alone when nothing can be resolved.
- */
-function canonicalDir(dir: string): string {
-  const full = win32.resolve(dir);
-  const rest: string[] = [];
-  let at = full;
-  for (;;) {
-    try {
-      return dirKey(win32.join(realpathSync.native(at), ...rest));
-    } catch {
-      const parent = win32.dirname(at);
-      if (parent === at) return dirKey(full);
-      rest.unshift(win32.basename(at));
-      at = parent;
-    }
-  }
-}
-
-/**
- * Review A5-09: whether `dir` is the reserved cookie folder, by its spelling (dirKey) or by the folder it names on disk,
- * so a junction or link to the reserved folder, or to a parent of it while it is missing, is refused too.
- */
-function isReservedDir(dir: string, reserved: string): boolean {
-  return dirKey(dir) === dirKey(reserved) || canonicalDir(dir) === canonicalDir(reserved);
 }
 
 export function createHandlers(deps: HandlerDeps) {
