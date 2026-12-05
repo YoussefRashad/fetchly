@@ -35,6 +35,9 @@
   `literalTemplate` in `src/main/ytdlp/args.ts`. See the [literal names plan](docs/plans/2026-12-05-ytdlp-literal-names.md).
 - Compare the media path printed at `after_move` with `join(dir, baseName + ext)` and fail the job if they differ.
   This would also catch stored names containing `|`, `?`, `*`, `<`, `>` or `"`, which yt-dlp replaces with `#`.
+- On Windows, yt-dlp replaces a trailing U+0085 in a plain-file name with `#`. The done check looks for the original
+  name (`src/main/engines/media.ts:564`) and fails. Handle U+0085 and other characters yt-dlp rewrites in
+  `sanitizeFileName` (`src/main/naming.ts:59`) and check restored file names before launch.
 
 ## Missing Information
 <!-- Could not be inferred from code. -->
@@ -47,8 +50,9 @@
 ## Security Concerns
 <!-- Found during setup. Never include secret values. -->
 
-- **yt-dlp profile paths (deferred).** `--ffmpeg-location` and `--cookies` carry paths under the Windows profile
-  folder. Its name can contain `$` or `%`, so yt-dlp's variable expansion can make either argument point elsewhere.
+- **yt-dlp profile paths (deferred).** yt-dlp can expand `$` or `%` in the Windows profile folder name, making
+  `--ffmpeg-location` point elsewhere. For `--cookies`, `isSpelledAsIs` already rejects such folder spellings before
+  Fetchly writes the cookie file (`src/main/logins/cookieFile.ts:191`).
 - `.ai/tools/review-diff.mjs` (project-setup tooling, PR #12): a hard-linked file can pass the protected-path check,
   because the check looks at the path, not the file it points to (flagged by the automated security review on
   2026-11-29). Fix upstream in project-setup: refuse any file with more than one hard link before reading it. Diffs for
@@ -113,10 +117,12 @@
     mkdir can create the cookie folder before the final check refuses it (`src/main/reservedDir.ts:224`).
   - After EEXIST at a missing component, libuv lstat can report a volume-GUID mount point as a directory.
     Later folders are then created on the mounted volume (`src/main/reservedDir.ts:230`).
-  - Node treats the shareless UNC path `\\files` as absolute and resolves it to `C:\files`, but the queue stores
-    `\\files` (`src/main/reservedDir.ts:90`, `src/main/ipc.ts:317`).
-  - A U+0000 in a component cancelled by `..` passes the check. Node then refuses the yt-dlp `-P` argument at spawn
-    (`src/main/reservedDir.ts:176`).
+  - Node treats the shareless UNC folder `\\host` as absolute and resolves it on the current drive, but the queue
+    stores `\\host` as supplied (`src/main/reservedDir.ts:90`, `src/main/ipc.ts:317`). `inFolder` concatenates the folder
+    and name, so yt-dlp receives `\\host\name`. Rejecting shareless UNC folders in `isAbsoluteDir` is a migration-class
+    follow-up because it also validates stored folders.
+  - A U+0000 in a component cancelled by `..` still passes the folder check (`src/main/reservedDir.ts:176`).
+    Concatenation preserves that character in `-o`, so Node rejects the argument at spawn.
 
   Both BLOCKING findings from the review of `dda24cd` are fixed.
 
