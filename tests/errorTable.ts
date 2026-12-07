@@ -29,6 +29,7 @@ export const KINDS: Record<ErrorCode, Kind> = {
   notFinished: 'fixed',
   fileGone: 'fixed',
   folderGone: 'fixed',
+  folderNotFixed: 'fixed',
   closing: 'fixed',
   pauseNotConfirmed: 'fixed',
   cancelNotConfirmed: 'fixed',
@@ -63,6 +64,7 @@ export const FIXED: [ErrorCode, string, string][] = [
   ['unpairUnsaved', 'Unpaired, but the change is not saved yet; Fetchly keeps trying', 'أُلغي الربط، لكن التغيير لم يُحفظ بعد؛ يواصل Fetchly المحاولة'],
   ['notFinished', 'This download is not finished', 'هذا التنزيل لم يكتمل'],
   ['fileGone', 'The file is no longer there', 'الملف لم يعد موجودًا'],
+  ['folderNotFixed', "Fetchly cannot use this download's folder", 'يتعذّر على Fetchly استخدام مجلد هذا التنزيل'],
   ['folderGone', 'The folder is no longer there', 'المجلد لم يعد موجودًا'],
   ['closing', 'Fetchly is closing', 'جارٍ إغلاق Fetchly'],
   [

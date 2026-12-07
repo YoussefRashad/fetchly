@@ -76,3 +76,16 @@ export function makeSettings(over: Partial<Settings> = {}): Settings {
     ...over,
   };
 }
+
+/** Folder spellings older jobs and settings can hold, shared by the start and IPC specs. */
+export const unfixedFolders = [
+  ['drive-rooted', '\\Downloads'],
+  ['shareless UNC', '\\\\files'],
+  ['rewritten part', 'D:\\bad\u0085\\Media'],
+  ['extra UNC separator', '///server/share'],
+  ['invalid UNC share', '\\\\server\\..'],
+  ['device prefix', '\\\\.\\share'],
+  ['NUL in a cancelled part', 'D:\\a\0\\..\\Media'],
+  ['over the Windows path length', 'D:\\' + 'x'.repeat(32_765)],
+  ['aria2 substitution', 'D:\\Media\\${HOME}'],
+] as const;

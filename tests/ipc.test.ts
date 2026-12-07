@@ -9,16 +9,18 @@ import { createHandlers, type Handlers, type HandlerDeps } from '../src/main/ipc
 import { Queue } from '../src/main/jobs/queue';
 import { ACTIVE } from '../src/main/jobs/state';
 import { Store } from '../src/main/jobs/store';
+import * as naming from '../src/main/naming';
+import * as folders from '../src/main/reservedDir';
 import { InvalidUrl, ProbeError, validateUrl as realValidateUrl } from '../src/main/probe';
 import { parseProbe } from '../src/main/ytdlp/parse';
 import type { AddRequest, EngineStatus, GroupVerb, Job, JobVerb, ProbeResult, Quality, Result, Settings, Snapshot } from '../src/shared/types';
-import { appText, makeJob, makeSettings } from './helpers';
+import { appText, makeJob, makeSettings, unfixedFolders } from './helpers';
 import { makeIpcServerFixture, type IpcFixture } from './server/fakes';
 
 // A recursive mkdir on an existing junction leaves no directory entry to observe.
 vi.mock('node:fs', async importOriginal => {
   const fs = await importOriginal<typeof import('node:fs')>();
-  return { ...fs, mkdirSync: vi.fn(fs.mkdirSync) };
+  return { ...fs, mkdirSync: vi.fn(fs.mkdirSync), existsSync: vi.fn(fs.existsSync) };
 });
 
 let dir: string;
@@ -2914,5 +2916,112 @@ describe('cleanup', () => {
   it('leaves the temp folder removable', () => {
     rmSync(dir, { recursive: true, force: true });
     expect(existsSync(dir)).toBe(false);
+  });
+});
+
+describe('fixed download folder at IPC', () => {
+  const choose = { ok: false, error: 'Choose a download folder', code: 'chooseFolder' };
+  const file: ProbeResult = { kind: 'file', fileName: 'Clip.zip', size: 1, resumable: true };
+
+  // Make every downstream lookup inert, including on a regression that reaches a synthetic UNC.
+  function guardedAdd() {
+    const reserved = vi.spyOn(folders, 'isReservedDir').mockReturnValue(false);
+    const appData = vi.spyOn(folders, 'touchesAppData').mockReturnValue(false);
+    const make = vi.spyOn(folders, 'makeDownloadDir').mockReturnValue('made');
+    const mkdir = vi.mocked(mkdirSync).mockClear().mockImplementation(() => undefined);
+    const handlers = createHandlers({ ...deps(), reservedDir: join(dir, 'reserved'), appDataDir: dir });
+    return {
+      handlers,
+      assertNoWork() {
+        expect(reserved).not.toHaveBeenCalled();
+        expect(appData).not.toHaveBeenCalled();
+        expect(make).not.toHaveBeenCalled();
+        expect(mkdir).not.toHaveBeenCalled();
+        expect(added).toHaveLength(0);
+      },
+    };
+  }
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.mocked(mkdirSync).mockReset();
+    vi.mocked(existsSync).mockReset();
+  });
+
+  describe.each([media, file])('$kind Add', probe => {
+    it.each(unfixedFolders)('refuses %s before checking or making folders', async (_label, folder) => {
+      const { handlers, assertNoWork } = guardedAdd();
+      expect(await handlers.add(request({ dir: folder, probe }))).toEqual(choose);
+      assertNoWork();
+    });
+  });
+
+  it.each([
+    ['shareless parent', '\\\\files'],
+    ['child one unit too long', 'D:\\' + 'a'.repeat(folders.MAX_DIR_LENGTH - 7)],
+  ])('refuses a playlist with %s before any lookup', async (label, parent) => {
+    const { handlers, assertNoWork } = guardedAdd();
+    const childName = vi.spyOn(naming, 'folderName');
+    expect(await handlers.add(request({ dir: parent, probe: { ...list, title: 'Clip' } }))).toEqual(choose);
+    if (label === 'shareless parent') expect(childName).not.toHaveBeenCalled();
+    assertNoWork();
+  });
+
+  it('accepts a fixed folder exactly at the length limit for Add and Settings save', async () => {
+    const folder = 'D:\\' + 'x'.repeat(folders.MAX_DIR_LENGTH - 3);
+    const { handlers } = guardedAdd();
+    expect(await handlers.add(request({ dir: folder }))).toEqual({ ok: true, value: null });
+    expect(await handlers.setSettings({ ...settings, downloadDir: folder })).toMatchObject({ ok: true, value: { downloadDir: folder } });
+    expect(added[0]?.dir).toBe(folder);
+    expect(savedSettings[0]?.downloadDir).toBe(folder);
+  });
+
+  it('allows a playlist child exactly at the length limit', async () => {
+    const { handlers } = guardedAdd();
+    const parent = 'D:\\' + 'a'.repeat(folders.MAX_DIR_LENGTH - 8);
+    expect(await handlers.add(request({ dir: parent, probe: { ...list, title: 'Clip' } }))).toEqual({ ok: true, value: null });
+    expect(added).toHaveLength(1);
+  });
+
+  it.each(['omitted', null, 12, {}])('answers chooseFolder for malformed folder %j at Add and Settings save', async value => {
+    const add = { ...request() } as Partial<AddRequest>;
+    const save = { ...settings } as Partial<Settings>;
+    if (value === 'omitted') {
+      delete add.dir;
+      delete save.downloadDir;
+    } else {
+      Object.assign(add, { dir: value });
+      Object.assign(save, { downloadDir: value });
+    }
+    const { handlers, assertNoWork } = guardedAdd();
+    expect(await handlers.add(add as AddRequest)).toEqual(choose);
+    expect(await handlers.setSettings(save as Settings)).toEqual(choose);
+    assertNoWork();
+    expect(savedSettings).toEqual([]);
+  });
+
+  it.each(unfixedFolders)('refuses %s before saving or applying settings', async (_label, downloadDir) => {
+    expect(await createHandlers(deps()).setSettings({ ...settings, downloadDir })).toEqual(choose);
+    expect(savedSettings).toEqual([]);
+    expect(queueSettings).toEqual([]);
+  });
+
+  describe.each(['media', 'file'] as const)('%s open actions', kind => {
+    it.each(['done', 'paused', 'failed'] as const)('checks a %s job before filesystem or shell access', async state => {
+      const exists = vi.mocked(existsSync).mockClear().mockReturnValue(true);
+      const handlers = createHandlers(deps());
+      for (const [, folder] of unfixedFolders) {
+        const job = makeJob({ kind, dir: folder, state, fileName: 'Clip.mp4' });
+        snapshot = { jobs: [job], groups: [] };
+        const error = { ok: false, code: 'folderNotFixed', error: "Fetchly cannot use this download's folder" };
+        expect(await handlers.openFile(job.id)).toEqual(state === 'done'
+          ? error : { ok: false, code: 'notFinished', error: 'This download is not finished' });
+        expect(await handlers.openFolder(job.id)).toEqual(error);
+      }
+      expect(exists).not.toHaveBeenCalled();
+      expect(askedToOpen).toEqual([]);
+      expect(opened).toEqual([]);
+      expect(shown).toEqual([]);
+    });
   });
 });

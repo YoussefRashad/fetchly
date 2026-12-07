@@ -1,11 +1,13 @@
 import { cookie } from '../logins/fixtures';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { existsSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import { createServer as createTcpServer, type AddressInfo, type Server as TcpServer, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { FOLDER_NOT_FIXED } from '../../src/main/extras';
+import { cancelUnfixed, engineQueue } from './queueFixture';
 import type { EngineEvent, RunExtras, StartContext } from '../../src/main/engines/engine';
 import {
   aria2DaemonArgs,
@@ -21,6 +23,15 @@ import type { Job } from '../../src/shared/types';
 import { active, complete, failed, FakeAria2, refusalMessage, waiting } from '../fakes/fake-aria2';
 import { makeJob, makeSettings } from '../helpers';
 import { sleep, waitFor } from '../wait';
+
+vi.mock('node:fs', async importOriginal => {
+  const fs = await importOriginal<typeof import('node:fs')>();
+  return { ...fs, mkdirSync: vi.fn(fs.mkdirSync), existsSync: vi.fn(fs.existsSync), readdirSync: vi.fn(fs.readdirSync), rmSync: vi.fn(fs.rmSync) };
+});
+vi.mock('node:child_process', async importOriginal => {
+  const cp = await importOriginal<typeof import('node:child_process')>();
+  return { ...cp, spawn: vi.fn(cp.spawn) };
+});
 
 const ctx: StartContext = { settings: makeSettings(), rateLimitBytes: null, extras: null };
 
@@ -1791,5 +1802,63 @@ describe('FileEngine headers (A3)', () => {
     const change = rpc.calls.find((c) => c.method === 'aria2.changeOption');
     expect(change?.params[1]).toEqual({ 'max-download-limit': '1024' });
     await engine.stop(job.id);
+  });
+});
+
+describe('aria2 stored folder', () => {
+  beforeEach(() => {
+    vi.mocked(mkdirSync).mockClear().mockImplementation(() => { throw new Error('unexpected mkdir'); });
+  });
+  afterEach(() => {
+    const mkdir = vi.mocked(mkdirSync);
+    try {
+      expect(mkdir).not.toHaveBeenCalled();
+    } finally {
+      mkdir.mockReset();
+    }
+  });
+
+  it.each([
+    ['D:\\scratch\\..\\Media', 'D:\\Media'],
+    ['\\\\server\\share\\..\\..\\x', '\\\\server\\share\\x'],
+  ])('sends only the resolved dir for %s in addUri', async (folder, resolved) => {
+    rpc.script(complete(100));
+    const job = Object.freeze(fileJob({ dir: folder }));
+    engine.start(job, ctx);
+    await waitFor(ended);
+    expect(rpc.calls[0]).toEqual({
+      method: 'aria2.addUri', params: [[job.url], { dir: resolved, out: 'x.zip', 'max-download-limit': '0' }],
+    });
+    expect(job.dir).toBe(folder);
+  });
+
+  it('refuses an aria2 substitution before RPC, filesystem or process calls', async () => {
+    const job = fileJob({ dir: 'D:\\Media\\${HOME}' });
+    const exists = vi.mocked(existsSync).mockClear().mockReturnValue(false);
+    const read = vi.mocked(readdirSync).mockClear().mockReturnValue([]);
+    const rm = vi.mocked(rmSync).mockClear().mockImplementation(() => undefined);
+    const launch = vi.mocked(spawn).mockClear().mockImplementation(() => { throw Error('unexpected spawn'); });
+    try {
+      rpc.script(complete(100));
+      const { queue } = engineQueue(dir, job, { file: engine });
+      expect(queue.snapshot().jobs[0]).toMatchObject({ state: 'failed', reason: FOLDER_NOT_FIXED, attempts: 0 });
+      expect(rpc.calls).toEqual([]);
+      for (const spy of [exists, read, rm, launch]) expect(spy).not.toHaveBeenCalled();
+    } finally {
+      for (const spy of [exists, read, rm, launch]) spy.mockReset();
+      await engine.stop(job.id);
+    }
+  });
+
+  it.each(['paused', 'failed'] as const)('cancel of a %s unfixed file waits for stop and skips cleanup', async state => {
+    const exists = vi.mocked(existsSync).mockClear().mockReturnValue(true);
+    const rm = vi.mocked(rmSync).mockClear().mockImplementation(() => undefined);
+    const read = vi.mocked(readdirSync).mockClear().mockReturnValue([]);
+    try {
+      await cancelUnfixed(dir, fileJob({ dir: '\\Downloads', state }), engine, { file: engine });
+      for (const spy of [exists, rm, read]) expect(spy).not.toHaveBeenCalled();
+    } finally {
+      for (const spy of [exists, rm, read]) spy.mockReset();
+    }
   });
 });

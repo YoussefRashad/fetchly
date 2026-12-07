@@ -1,7 +1,12 @@
-import { describe, expect, it } from 'vitest';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, rmdirSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, win32 } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dirKey } from '../src/main/naming';
 import {
   creationPath,
+  isFixedDir,
   isReservedDir,
   isSpelledAsIs,
   makeDownloadDir,
@@ -485,5 +490,94 @@ describe('makeDownloadDir lstat failure (NON-BLOCKING 2)', () => {
     };
     expect(makeDownloadDir('C:\\data\\v\\w', RESERVED, fs)).toBe('refused');
     expect(made.made).toEqual([v]);
+  });
+});
+
+const lookup = vi.hoisted(() => vi.fn(() => { throw new Error('unexpected filesystem lookup'); }));
+vi.mock('node:fs', async importOriginal => ({
+  ...await importOriginal<typeof import('node:fs')>(),
+  existsSync: lookup, lstatSync: lookup, statSync: lookup, realpathSync: Object.assign(lookup, { native: lookup }),
+}));
+
+describe('isFixedDir', () => {
+  beforeEach(() => { lookup.mockClear(); });
+  afterEach(() => {
+    expect(lookup).not.toHaveBeenCalled();
+  });
+  const longest = 'a'.repeat(MAX_DIR_LENGTH - 3);
+  const accepted = [
+    ['drive root', 'D:\\', 'D:\\n'],
+    ['forward slashes', 'D:/x', 'D:\\x\\n'],
+    ['parent part', 'd:\\a\\..\\b', 'd:\\b\\n'],
+    ['current part', 'D:\\.\\b', 'D:\\b\\n'],
+    ['share root', '\\\\server\\share', '\\\\server\\share\\n'],
+    ['UNC subfolder', '\\\\server\\share\\x\\', '\\\\server\\share\\x\\n'],
+    ['parents above a share root', '//server/share/../../', '\\\\server\\share\\n'],
+    ['literal dollar', 'D:\\a$b', 'D:\\a$b\\n'],
+    ['literal braces', 'D:\\a{b}', 'D:\\a{b}\\n'],
+    ['literal percent, tilde and Unicode', 'D:\\~صور\\%TEMP%', 'D:\\~صور\\%TEMP%\\n'],
+    ['maximum length', 'D:\\' + longest, 'D:\\' + longest + '\\n'],
+  ] as const;
+
+  it.each(accepted)('accepts %s', (_label, folder) => {
+    expect(isFixedDir(folder)).toBe(true);
+  });
+
+  const refused: [string, string][] = [
+    ['empty', ''], ['relative', 'Downloads'], ['current drive', '\\Downloads'], ['current drive slash', '/Downloads'],
+    ['bare drive', 'D:'], ['drive relative', 'D:x'], ['non-letter drive', '1:\\x'],
+    ['no UNC server', '\\\\'], ['no share', '\\\\files'], ['empty share', '\\\\files\\'],
+    ['three initial separators', '///server/share'], ['four initial separators', '\\\\\\\\server\\share'],
+    ['dot share', '\\\\server\\.'], ['parent share', '\\\\server\\..'], ['device', '\\\\.\\C:\\x'],
+    ['extended', '\\\\?\\C:\\x'], ['dot server', '\\\\.\\share'], ['parent server', '\\\\..\\share'],
+    ['part ends in dot', 'D:\\a.\\b'], ['part ends in space', 'D:\\a \\b'],
+    ['part ends in U+0085', 'D:\\a\u0085\\b'], ['part ends in U+001F', 'D:\\a\u001f\\b'],
+    ['rewritten server', '\\\\host.\\share'], ['rewritten share', '\\\\host\\share.\\child'],
+    ['leading space', ' D:\\x'], ['trailing space', 'D:\\x '], ['NUL in cancelled part', 'D:\\a\0\\..\\b'],
+    ['too long', 'D:\\' + longest + 'b'], ['incomplete substitution', 'D:\\a${b'], ['substitution', 'D:\\${HOME}'],
+    ...Array.from('<>:"|?*', (ch): [string, string] => ['part contains ' + ch, 'D:\\a' + ch + 'b\\child']),
+  ];
+
+  it.each(refused)('refuses %s', (_label, folder) => {
+    expect(isFixedDir(folder)).toBe(false);
+  });
+
+  function checkPaths(): void {
+    for (const [label, folder, expected] of accepted) {
+      expect(isFixedDir(folder), label).toBe(true);
+      expect(win32.join(folder, 'n'), label).toBe(expected);
+      expect(win32.resolve(folder, 'n'), label).toBe(expected);
+    }
+  }
+
+  function checkFrom(cwd: string): void {
+    const original = process.cwd();
+    try {
+      process.chdir(cwd);
+      checkPaths();
+    } finally {
+      process.chdir(original);
+    }
+  }
+
+  it('joins and resolves every accepted spelling to the expected path before and after chdir', () => {
+    checkPaths();
+    const other = mkdtempSync(join(tmpdir(), 'fetchly-cwd-'));
+    try {
+      checkFrom(other);
+    } finally {
+      rmdirSync(other);
+    }
+  });
+
+  it('keeps the same full paths on a second local drive', ({ skip }) => {
+    if (process.platform !== 'win32') return skip('Local Windows drives are unavailable');
+    const roots = execFileSync('powershell.exe', [
+      '-NoProfile', '-NonInteractive', '-Command',
+      '[IO.DriveInfo]::GetDrives() | Where-Object { $_.DriveType -in "Fixed","Removable","Ram","CDRom" -and $_.IsReady } | ForEach-Object { $_.Name }',
+    ], { encoding: 'utf8', windowsHide: true }).trim().split(/\r?\n/u);
+    const other = roots.find(root => root && root.toLowerCase() !== win32.parse(process.cwd()).root.toLowerCase());
+    if (!other) return skip('Only one ready local drive is available');
+    checkFrom(other);
   });
 });

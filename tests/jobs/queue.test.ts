@@ -1,7 +1,7 @@
 import { cookie } from '../logins/fixtures';
 import { usesYtdlp } from '../../src/main/jobs/queue';
 import { createOneShot, oneShotSignIn } from '../../src/main/logins/oneShot';
-import { SIGN_IN_NOT_KEPT } from '../../src/main/extras';
+import { FOLDER_NOT_FIXED, SIGN_IN_NOT_KEPT } from '../../src/main/extras';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -13,7 +13,12 @@ import type { QueueAdd } from '../../src/main/jobs/queue';
 import type { Store } from '../../src/main/jobs/store';
 import { parseSnapshotFile } from '../../src/main/jobs/validate';
 import type { AddRequest, EntryReason, Group, Job, JobState, PlaylistEntry, Settings, Snapshot } from '../../src/shared/types';
-import { makeJob, makeSettings } from '../helpers';
+import { makeJob, makeSettings, unfixedFolders } from '../helpers';
+
+vi.mock('node:fs', async importOriginal => {
+  const fs = await importOriginal<typeof import('node:fs')>();
+  return { ...fs, existsSync: vi.fn(fs.existsSync), rmSync: vi.fn(fs.rmSync) };
+});
 
 /** What the fake engines and the fake store did, in order: 'start', 'stop' and 'save' (one entry per attempt). */
 let log: string[];
@@ -4867,4 +4872,79 @@ describe('C20-C23 queue sign-in', () => {
     expect(file.started).toHaveLength(0);
     expect(loadedLastSave()?.jobs[0]?.state).toBe('failed');
   });
+});
+
+describe.each(['media', 'one-shot file', 'aria2'] as const)('stored %s folder', route => {
+  const fields: Partial<Job> = route === 'media' ? {} : {
+    kind: 'file', quality: null, baseName: null, fileName: 'Clip.zip', oneShotLogin: route === 'one-shot file',
+  };
+
+  describe.each(['start', 'resume', 'retry', 'auto-resume'] as const)('%s', action => {
+    it.each(unfixedFolders)('refuses %s without sign-in, engine start or automatic retry', async (_label, folder) => {
+      const job = makeJob({
+        ...fields, dir: folder, attempts: 2, bytesDone: 12,
+        state: action === 'start' ? 'queued' : action === 'retry' ? 'failed' : 'paused',
+      });
+      const oneShot = createOneShot();
+      if (job.oneShotLogin) oneShot.hold(job.id, [cookie]);
+      const signIn = vi.fn(oneShotSignIn(oneShot));
+      const q = build({}, { jobs: [job], groups: [] }, true, { extrasFor: composeExtras(signIn) });
+      if (action === 'auto-resume') {
+        q.resumeAllPaused();
+        await tick();
+      } else if (action !== 'start') {
+        await q.job(job.id, action);
+      }
+      expect(jobAt(q, 0)).toMatchObject({
+        dir: folder, state: 'failed', reason: FOLDER_NOT_FIXED, bytesDone: 12, attempts: action === 'retry' ? 0 : 2,
+      });
+      expect(signIn).not.toHaveBeenCalled();
+      expect(media.started).toEqual([]);
+      expect(file.started).toEqual([]);
+      expect(timers).toEqual([]);
+    });
+  });
+
+  it('starts a stored fixed folder with literal characters', () => {
+    const job = makeJob({ ...fields, dir: 'D:\\~old\\a$b\\100%' });
+    const oneShot = createOneShot();
+    if (job.oneShotLogin) oneShot.hold(job.id, [cookie]);
+    build({}, { jobs: [job], groups: [] }, true, { extrasFor: composeExtras(oneShotSignIn(oneShot)) });
+    expect((route === 'aria2' ? file : media).started[0]?.job.dir).toBe(job.dir);
+  });
+
+  it.each(unfixedFolders)('refuses remove-with-file for a done %s job and still permits plain remove', async (_label, folder) => {
+    const job = makeJob({ ...fields, dir: folder, state: 'done', fileName: 'Clip.mp4' });
+    const q = build({}, { jobs: [job], groups: [] });
+    const exists = vi.mocked(existsSync).mockClear().mockReturnValue(true);
+    const rm = vi.mocked(rmSync).mockClear().mockImplementation(() => undefined);
+    try {
+      expect(await q.job(job.id, 'removeWithFile')).toEqual({
+        ok: false, code: 'folderNotFixed', error: "Fetchly cannot use this download's folder",
+      });
+      expect(q.snapshot().jobs).toEqual([job]);
+      expect(await q.job(job.id, 'remove')).toEqual(OK);
+      expect(q.snapshot().jobs).toEqual([]);
+      expect(rm).not.toHaveBeenCalled();
+      expect(exists).not.toHaveBeenCalled();
+    } finally {
+      rm.mockReset();
+      exists.mockReset();
+    }
+  });
+});
+
+it.each([
+  ['paused', 'Clip.mp4', true], ['failed', 'Clip.mp4', false], ['done', null, false],
+] as const)('preserves remove-with-file precedence for a %s unfixed job with name %s', async (state, fileName, kept) => {
+  const job = makeJob({ dir: '\\Downloads', state, fileName });
+  const q = build({}, { jobs: [job], groups: [] });
+  const rm = vi.mocked(rmSync).mockClear().mockImplementation(() => undefined);
+  try {
+    expect(await q.job(job.id, 'removeWithFile')).toEqual(OK);
+    expect(q.snapshot().jobs).toEqual(kept ? [job] : []);
+    expect(rm).not.toHaveBeenCalled();
+  } finally {
+    rm.mockReset();
+  }
 });
