@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dirKey } from '../src/main/naming';
 import {
   creationPath,
+  folderIdentity,
   isFixedDir,
   isReservedDir,
   isSpelledAsIs,
@@ -579,5 +580,43 @@ describe('isFixedDir', () => {
     const other = roots.find(root => root && root.toLowerCase() !== win32.parse(process.cwd()).root.toLowerCase());
     if (!other) return skip('Only one ready local drive is available');
     checkFrom(other);
+  });
+});
+
+describe('folderIdentity', () => {
+  it('identifies aliases by volume and file id, preserving the folded sequence of missing parts', () => {
+    const names = ['C:\\data', 'C:\\DATA', 'C:\\DATA~1', 'C:\\junction', '\\\\host\\share\\data'];
+    const { fs } = fakeFs({ ...DATA, [names[2]!]: dir(names[0]!, 10n),
+      [names[3]!]: { kind: 'link', real: names[0]!, dev: 7n, ino: 10n },
+      [names[4]!]: dir(names[4]!, 10n), 'C:\\other': dir('C:\\other', 11n), 'E:\\data': dir('E:\\data', 10n, 8n) });
+    const id = folderIdentity(names[0]!, fs);
+    expect(typeof id).toBe('string');
+    const missing = folderIdentity(join(names[0]!, 'New', 'ß'), fs);
+    expect(typeof missing).toBe('string');
+    for (const name of names) {
+      expect(folderIdentity(name, fs)).toBe(id);
+      expect(folderIdentity(join(name, 'NEW', 'SS'), fs)).toBe(missing);
+    }
+    expect(new Set([id, missing, folderIdentity('C:\\data\\SS\\NEW', fs),
+      folderIdentity('C:\\other', fs), folderIdentity('E:\\data', fs)]).size).toBe(5);
+  });
+
+  it('returns null for unavailable or inconsistent ids and beyond the missing-part limit', () => {
+    for (const [ino, dev] of [[0n, 7n], [10n, 0n], [11n, 7n], [10n, 8n]] as const) {
+      const { fs } = fakeFs({ ...DATA, 'C:\\alias': dir('C:\\data', ino, dev) });
+      expect(folderIdentity('C:\\alias', fs)).toBeNull();
+    }
+    const { fs } = fakeFs(DATA);
+    const atLimit = 'C:\\data' + '\\x'.repeat(MAX_MISSING_PARTS);
+    expect(typeof folderIdentity(atLimit, fs)).toBe('string');
+    expect(folderIdentity(atLimit + '\\x', fs)).toBeNull();
+  });
+
+  it('rejects unfixed paths before any disk call', () => {
+    const fs = { lstat: vi.fn(), realpath: vi.fn(), stat: vi.fn() };
+    for (const path of ['', '\\Downloads', 'D:100% Media', 'D:$Media', '\\\\server', 'D:\\' + 'a'.repeat(MAX_DIR_LENGTH)]) {
+      expect(folderIdentity(path, fs)).toBeNull();
+    }
+    for (const op of Object.values(fs)) expect(op).not.toHaveBeenCalled();
   });
 });

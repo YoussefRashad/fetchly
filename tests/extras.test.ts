@@ -326,3 +326,13 @@ it.each(unfixedFolders)('refuses %s before even an available sign-in or header r
   expect(reads()).not.toContain('referer');
   expect(reads()).not.toContain('userAgent');
 });
+
+it.each(['media', 'file'] as const)('checks a stored %s work folder before asking for sign-in', kind => {
+  const step = vi.fn<SignInStep>(() => null);
+  const reserved = vi.fn(() => true);
+  const extras = composeExtras(step, reserved);
+  const job = makeJob({ kind, dir: 'D:\\work' });
+  expect(() => extras(job)).toThrow(FOLDER_NOT_FIXED);
+  expect(reserved).toHaveBeenCalledExactlyOnceWith(job.dir);
+  expect(step).not.toHaveBeenCalled();
+});

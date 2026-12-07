@@ -178,8 +178,12 @@ describe('builder output templates', () => {
 
 describe('probeArgs', () => {
   it('asks for flat JSON, url after --', () => {
-    expect(probeArgs(URL, null)).toEqual(['-J', '--flat-playlist', '--no-warnings', '--', URL]);
+    expect(probeArgs(URL, null)).toEqual(['-J', '--flat-playlist', '--no-warnings', '--ignore-config', '--', URL]);
   });
+});
+
+it.each([null, 'cookie jar'])('probeArgs ignores user config exactly once with cookieFile %s', path => {
+  expect(probeArgs(URL, null, path).filter(arg => arg === '--ignore-config')).toHaveLength(1);
 });
 
 describe('heightProbeArgs', () => {

@@ -20,7 +20,7 @@ import { makeIpcServerFixture, type IpcFixture } from './server/fakes';
 // A recursive mkdir on an existing junction leaves no directory entry to observe.
 vi.mock('node:fs', async importOriginal => {
   const fs = await importOriginal<typeof import('node:fs')>();
-  return { ...fs, mkdirSync: vi.fn(fs.mkdirSync), existsSync: vi.fn(fs.existsSync) };
+  return { ...fs, readdirSync: vi.fn(fs.readdirSync), mkdirSync: vi.fn(fs.mkdirSync), existsSync: vi.fn(fs.existsSync) };
 });
 
 let dir: string;
@@ -2231,6 +2231,93 @@ describe('add with a handoffId (A3, M2)', () => {
       const chooseFolder = failure('Choose a download folder', 'chooseFolder');
       const handlersFor = (appDataDir: string) => createHandlers({
         ...deps(), reservedDir: join(appDataDir, 'tmp'), appDataDir,
+      });
+
+      it('checks current and previous work folders, including aliases and playlist children, before mkdir', async () => {
+        const root = realpathSync.native(dir);
+        const data = join(root, 'data');
+        mkdirSync(data);
+        const current = mkdtempSync(join(data, 'ytdlp-work-'));
+        const previous = join(data, 'ytdlp-work-abc123');
+        mkdirSync(previous);
+        const handlers = createHandlers({ ...deps(), appDataDir: data, reservedDir: join(data, 'tmp'), getWorkFolder: () => current });
+        for (const [i, work] of [current, previous].entries()) {
+          const parent = join(root, 'list-' + i);
+          mkdirSync(parent);
+          const alias = join(parent, 'Course');
+          symlinkSync(work, alias, 'junction');
+          for (const req of [request({ dir: work }), request({ dir: alias }), request({ dir: parent, probe: list }),
+            request({ dir: data, probe: { ...list, title: work.slice(data.length + 1) } })]) {
+            vi.mocked(mkdirSync).mockClear();
+            expect(await handlers.add(req)).toEqual(chooseFolder);
+            expect(mkdirSync).not.toHaveBeenCalled();
+          }
+        }
+        expect(added).toEqual([]);
+      });
+
+      it('checks only missing work-name components under the data folder or a parent alias', async () => {
+        const root = realpathSync.native(dir);
+        const data = join(root, 'data');
+        mkdirSync(data);
+        const alias = join(root, 'alias');
+        symlinkSync(data, alias, 'junction');
+        const work = mkdtempSync(join(data, 'ytdlp-work-'));
+        const handlers = createHandlers({ ...deps(), appDataDir: data, reservedDir: join(data, 'tmp'), getWorkFolder: () => work });
+        for (const parent of [data, alias]) {
+          for (const suffix of ['', 'subfolder']) {
+            const missing = join(parent, 'ytdlp-work-abc123', suffix);
+            expect(await handlers.add(request({ dir: missing }))).toEqual(chooseFolder);
+            expect(existsSync(missing)).toBe(false);
+          }
+        }
+        writeFileSync(join(data, 'ytdlp-work-012345'), 'regular');
+        mkdirSync(join(work, 'existing'));
+        for (const path of [join(work, 'existing'), join(work, 'new'), join(data, 'sibling'), join(root, 'ytdlp-work-abc123')]) {
+          expect(await handlers.add(request({ dir: path }))).toEqual(ACCEPTED);
+          expect(added.at(-1)?.dir).toBe(path);
+        }
+        expect(await handlers.add(request({ dir: work }))).toEqual(chooseFolder);
+      });
+
+      it('checks the getter’s folder when a successful data listing omits it', async () => {
+        const data = join(realpathSync.native(dir), 'data');
+        mkdirSync(data);
+        const current = mkdtempSync(join(data, 'ytdlp-work-'));
+        const alias = join(dir, 'downloads');
+        symlinkSync(current, alias, 'junction');
+        const handlers = createHandlers({ ...deps(), appDataDir: data, getWorkFolder: () => current });
+        const read = vi.mocked(readdirSync).mockReturnValue([]);
+        try {
+          expect(await handlers.add(request({ dir: alias }))).toEqual(chooseFolder);
+          expect(added).toEqual([]);
+        } finally { read.mockReset(); }
+      });
+
+      it('refuses a missing work-name component whose parent identity is unavailable', async () => {
+        const data = join(dir, 'data');
+        const parent = join(dir, 'unverified');
+        mkdirSync(data);
+        mkdirSync(parent);
+        const real = folders.folderIdentity;
+        const id = vi.spyOn(folders, 'folderIdentity').mockImplementation((path, fs) => path === parent ? null : real(path, fs));
+        try {
+          const path = join(parent, 'ytdlp-work-abc123', 'child');
+          expect(await handlersFor(data).add(request({ dir: path }))).toEqual(chooseFolder);
+          expect(existsSync(path)).toBe(false);
+          expect(added).toEqual([]);
+        } finally { id.mockRestore(); }
+      });
+
+      it('refuses Add when the data folder cannot be listed', async () => {
+        const data = join(dir, 'data');
+        mkdirSync(data);
+        const handlers = handlersFor(data);
+        const read = vi.mocked(readdirSync).mockImplementation(() => { throw Error('denied'); });
+        try {
+          expect(await handlers.add(request())).toEqual(chooseFolder);
+          expect(added).toEqual([]);
+        } finally { read.mockReset(); }
       });
 
       it('refuses a jobs.json.tmp playlist in the data folder and leaves the next snapshot writable', async () => {

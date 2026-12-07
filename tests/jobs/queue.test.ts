@@ -1,23 +1,27 @@
+import * as folders from '../../src/main/reservedDir';
+import { MediaEngine } from '../../src/main/engines/media';
+import { GENERIC_FAILURE } from '../../src/main/appReason';
+import { killThenSweep } from '../../src/main/logins/wiring';
 import { cookie } from '../logins/fixtures';
 import { usesYtdlp } from '../../src/main/jobs/queue';
 import { createOneShot, oneShotSignIn } from '../../src/main/logins/oneShot';
 import { FOLDER_NOT_FIXED, SIGN_IN_NOT_KEPT } from '../../src/main/extras';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { join, resolve } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ExtrasError, type Engine, type EngineEvent, type EngineListener, type RunExtras, type StartContext } from '../../src/main/engines/engine';
 import { composeExtras, noSignIn } from '../../src/main/extras';
 import { Queue, RETRY_DELAYS_MS, SAVE_RETRY_MS } from '../../src/main/jobs/queue';
 import type { QueueAdd } from '../../src/main/jobs/queue';
-import type { Store } from '../../src/main/jobs/store';
+import { Store } from '../../src/main/jobs/store';
 import { parseSnapshotFile } from '../../src/main/jobs/validate';
 import type { AddRequest, EntryReason, Group, Job, JobState, PlaylistEntry, Settings, Snapshot } from '../../src/shared/types';
 import { makeJob, makeSettings, unfixedFolders } from '../helpers';
 
 vi.mock('node:fs', async importOriginal => {
   const fs = await importOriginal<typeof import('node:fs')>();
-  return { ...fs, existsSync: vi.fn(fs.existsSync), rmSync: vi.fn(fs.rmSync) };
+  return { ...fs, readdirSync: vi.fn(fs.readdirSync), existsSync: vi.fn(fs.existsSync), rmSync: vi.fn(fs.rmSync) };
 });
 
 /** What the fake engines and the fake store did, in order: 'start', 'stop' and 'save' (one entry per attempt). */
@@ -84,7 +88,7 @@ function buildBare(
   settings: Partial<Settings> = {},
   initial: Snapshot = { jobs: [], groups: [] },
   straysCleared = true,
-  extra: Partial<Pick<ConstructorParameters<typeof Queue>[0], 'markDownloaded' | 'extrasFor'>> = {},
+  extra: Partial<Pick<ConstructorParameters<typeof Queue>[0], 'markDownloaded' | 'extrasFor' | 'folderIdentity'>> = {},
 ): Queue {
   const store = {
     saveSnapshot: (s: Snapshot) => {
@@ -111,7 +115,7 @@ function build(
   settings: Partial<Settings> = {},
   initial: Snapshot = { jobs: [], groups: [] },
   straysCleared = true,
-  extra: Partial<Pick<ConstructorParameters<typeof Queue>[0], 'markDownloaded' | 'extrasFor'>> = {},
+  extra: Partial<Pick<ConstructorParameters<typeof Queue>[0], 'markDownloaded' | 'extrasFor' | 'folderIdentity'>> = {},
 ): Queue {
   const queue = buildBare(settings, initial, straysCleared, extra);
   queue.onFinished((e) => finished.push(e));
@@ -4947,4 +4951,182 @@ it.each([
   } finally {
     rm.mockReset();
   }
+});
+
+describe('folder identity claims', () => {
+  const long = 'D:\\Long Folder';
+  const alias = 'D:\\LONGFO~1';
+  const id = (path: string) => path.replace(alias, long);
+  beforeEach(() => { vi.mocked(readdirSync).mockClear().mockReturnValue([]); });
+  afterEach(() => { vi.mocked(readdirSync).mockReset(); });
+
+  it('reserves media, file, playlist and item names across aliases while the slot is occupied', () => {
+    const q = build({ maxConcurrent: 1 }, { jobs: [makeJob({ dir })], groups: [] }, true, { folderIdentity: id });
+    for (const folder of [long, alias]) {
+      for (const req of [video('Clip'), fileReq('a.zip'), playlist(1, { title: 'Course' })]) q.add({ ...req, dir: folder });
+    }
+    q.add({ ...video('Course'), dir: alias });
+    expect(q.snapshot().jobs.slice(1).map(j => [j.state, j.baseName ?? j.fileName])).toEqual(
+      ['Clip', 'a.zip', '01 - Part 1', 'Clip (2)', 'a (2).zip', '01 - Part 1 (2)', 'Course (2)'].map(name => ['queued', name]));
+    expect(media.started).toHaveLength(1);
+    expect(file.started).toHaveLength(0);
+  });
+
+  it.each([
+    ['A', 'B', 'Clip'], ['A', null, 'Clip (2)'], [null, 'B', 'Clip (2)'], [null, null, 'Clip (2)'],
+  ])('reserves claims for existing id %s and incoming id %s', (old, incoming, expected) => {
+    const folderIdentity = (path: string) => path === long ? old ?? null : incoming ?? null;
+    const q = build({ maxConcurrent: 1 }, { jobs: [makeJob({ dir })], groups: [] }, true, { folderIdentity });
+    q.add({ ...video('Clip'), dir: long });
+    q.add({ ...video('Clip'), dir: alias });
+    expect(q.snapshot().jobs.at(-1)?.baseName).toBe(expected);
+  });
+
+  it.each([
+    ['physical', 'physical', 'Course (2)'], ['A', null, 'Course (2)'], [null, 'B', 'Course (2)'],
+    [null, null, 'Course (2)'], ['A', 'B', 'Course'],
+  ] as const)('checks a playlist folder claim from one parent spelling, ids %s and %s', (parent, incoming, expected) => {
+    const folderIdentity = (path: string) => path === long ? parent : path === alias ? incoming : path;
+    const q = build({ maxConcurrent: 1 }, { jobs: [makeJob({ dir })], groups: [] }, true, { folderIdentity });
+    q.add({ ...playlist(1, { title: 'Course' }), dir: long });
+    q.add({ ...video('Course'), dir: alias });
+    expect(q.snapshot().jobs.at(-1)?.baseName).toBe(expected);
+    expect(q.snapshot().jobs.at(-1)?.state).toBe('queued');
+  });
+
+  it('keeps a same-dirKey claim even when the two folder identities differ', () => {
+    const q = build({ maxConcurrent: 1 }, { jobs: [makeJob({ dir })], groups: [] }, true, { folderIdentity: path => path });
+    q.add({ ...video('Clip'), dir: 'D:\\A\\x' });
+    q.add({ ...video('Clip'), dir: 'D:\\A\\X' });
+    expect(q.snapshot().jobs.at(-1)?.baseName).toBe('Clip (2)');
+  });
+
+  it('caches identity once per exact spelling per Add, including case-sensitive siblings', () => {
+    const lower = 'D:\\A\\x';
+    const upper = 'D:\\A\\X';
+    const link = 'D:\\junction';
+    const folderIdentity = vi.fn((path: string) => path === long ? null : path === link ? upper : path);
+    const jobs = [makeJob({ dir }), ...[lower, upper, upper].map(folder => makeJob({ dir: folder, baseName: 'Clip' })),
+      ...['Other', 'Other (2)'].map(baseName => makeJob({ dir: long, baseName }))];
+    const q = build({ maxConcurrent: 1 }, { jobs, groups: [] }, true, { folderIdentity });
+    for (let i = 2; i <= 3; i++) {
+      folderIdentity.mockClear();
+      q.add({ ...video('Clip'), dir: link });
+      expect(q.snapshot().jobs.at(-1)?.baseName).toBe('Clip (' + i + ')');
+      const checked = folderIdentity.mock.calls.map(([path]) => path);
+      expect(new Set(checked).size).toBe(checked.length);
+      expect(checked).toEqual(expect.arrayContaining([lower, upper, link, long]));
+    }
+  });
+
+  it('keeps restored unfixed rows and group claims without looking up derived paths', () => {
+    const unfixed = '\\Downloads';
+    const group = { id: 'g', title: 'Downloads', dir: unfixed, url: 'https://example.com/list', createdAt: 1 };
+    const held = makeJob({ dir: unfixed, groupId: 'g', index: 1, baseName: 'Clip', state: 'paused' });
+    const initial = parseSnapshotFile({ version: 1, jobs: [makeJob({ dir }), held], groups: [group] });
+    expect(initial?.jobs[1]?.dir).toBe(unfixed);
+    expect(initial?.groups).toEqual([group]);
+    const lstat = vi.fn((path: string) => {
+      if (path !== dir && path !== long) throw Error('unexpected disk lookup');
+      return { dev: 1n, ino: path === dir ? 1n : 2n, isDirectory: () => true };
+    });
+    const fs = { lstat, stat: lstat, realpath: (p: string) => p };
+    const folderIdentity = (path: string) => folders.folderIdentity(path, fs);
+    const q = build({ maxConcurrent: 1 }, initial!, true, { folderIdentity });
+    for (const title of ['Clip', 'Downloads']) q.add({ ...video(title), dir: long });
+    expect(q.snapshot().jobs.slice(-2).map(j => j.baseName)).toEqual(['Clip (2)', 'Downloads (2)']);
+    expect(lstat.mock.calls.every(([path]) => path === dir || path === long)).toBe(true);
+    expect(vi.mocked(readdirSync).mock.calls.every(([path]) => path === long)).toBe(true);
+  });
+});
+
+it('drains 5000 restored failures once each and starts another job after the getter recovers', async () => {
+  let available = false;
+  const releases: (() => void)[] = [];
+  const work = mkdtempSync(join(dir, 'ytdlp-work-'));
+  const getWorkFolder = vi.fn(() => { if (!available) throw Error('unavailable'); return work; });
+  const exe = { command: process.execPath, prefixArgs: [resolve('tests/fakes/fake-ytdlp.mjs')] };
+  const engine = new MediaEngine(exe, 'ffmpeg', { getWorkFolder, deferRelease: fn => releases.push(fn) });
+  const outcomes: string[] = [];
+  engine.on(e => { if (e.type === 'error') outcomes.push(e.jobId); });
+  const jobs = Array.from({ length: 5000 }, () => makeJob({ dir, sourceHeight: 720 }));
+  const initial = parseSnapshotFile({ version: 1, jobs, groups: [] });
+  expect(initial?.jobs.length).toBe(5000);
+  const store = new Store(dir, dir);
+  vi.spyOn(store, 'saveSnapshot').mockImplementation(() => undefined);
+  const q = new Queue({
+    media: engine, file, initial: initial!, store,
+    extrasFor: composeExtras(noSignIn), straysCleared: true, settings: makeSettings({ maxConcurrent: 1 }),
+  });
+  try {
+    for (let i = 0; i < jobs.length; i++) {
+      if (releases.length !== 1) throw Error('expected one deferred release at job ' + i);
+      releases.shift()!();
+    }
+    expect(releases).toEqual([]);
+    expect(outcomes).toEqual(jobs.map(j => j.id));
+    expect(q.snapshot().jobs.every(j => j.state === 'failed' && j.reason === GENERIC_FAILURE && j.attempts === 0)).toBe(true);
+    available = true;
+    vi.stubEnv('FAKE_YTDLP', 'ok');
+    q.add(video('Recovered'));
+    await vi.waitFor(() => expect(q.snapshot().jobs.at(-1)?.state).toBe('done'));
+  } finally { await q.shutdown(); vi.unstubAllEnvs(); }
+}, 30000);
+
+describe.each(['media', 'file'] as const)('stored %s work folder at dispatch', kind => {
+  it.each([
+    ['current with unavailable ids', true], ['current alias', true], ['previous after false stray check', true],
+    ['unverifiable alias', true], ['$ alias', true], ['% alias', true], ['unlistable', true],
+    ['D:100% Media', true], ['D:$Media', true], ['D:\\100% Media', false], ['D:\\$Media', false],
+    ['unrelated', false], ['pre-A5 data folder', false],
+  ] as const)('%s checks the waiting row only when a slot opens', async (scenario, refused) => {
+    const { createWorkFolder, isWorkFolder, sweepWorkFolders } = await import('../../src/main/workFolder');
+    const root = realpathSync.native(dir);
+    const data = join(root, 'data');
+    mkdirSync(data);
+    const get = createWorkFolder(data);
+    const current = get();
+    const earlier = join(data, 'ytdlp-work-abc123');
+    mkdirSync(earlier);
+    writeFileSync(join(data, 'ytdlp-work-123ABC'), 'regular');
+    writeFileSync(join(data, 'deno.exe'), 'inert');
+    await killThenSweep(async () => false, vi.fn(), () => sweepWorkFolders(data, get))();
+    let path = join(root, scenario);
+    if (scenario.startsWith('D:')) path = scenario;
+    else if (scenario === 'pre-A5 data folder') path = data;
+    else if (scenario.startsWith('current with')) path = current;
+    else if (scenario.startsWith('previous')) path = earlier;
+    else if (scenario.includes('alias')) symlinkSync(current, path, 'junction');
+    const signIn = vi.fn(noSignIn);
+    let dispatchWaiting = false;
+    const check = (p: string) => isWorkFolder(p, data, {
+      readdirSync: dataDir => {
+        if (dispatchWaiting && scenario === 'unlistable') throw Error('denied');
+        return readdirSync(dataDir);
+      },
+      lstatSync: entry => lstatSync(entry),
+      folderIdentity: folder => {
+        if (dispatchWaiting && folder === path && (scenario === 'unverifiable alias' || scenario.startsWith('current with'))) return null;
+        if (folder === path && scenario.startsWith('D:')) return 'distinct fixed folder';
+        return folders.folderIdentity(folder);
+      },
+    });
+    const extras = composeExtras(signIn, check);
+    const held = makeJob({ dir: root });
+    const row = makeJob({ dir: path, ...(kind === 'file' ? { kind, baseName: null, quality: null, fileName: 'deno.exe' } : {}) });
+    // Drive-relative inputs reach the start guard directly. Other fixtures go through the stored-row validator.
+    const raw = { jobs: [held, row], groups: [] };
+    const initial = scenario === 'D:$Media' || scenario === 'D:100% Media' ? raw : parseSnapshotFile(raw);
+    expect(initial?.jobs[1]?.dir).toBe(path);
+    const q = build({ maxConcurrent: 1 }, initial!, true, { extrasFor: extras });
+    expect(media.started.map(call => call.job.id)).toEqual([held.id]);
+    expect(jobAt(q, 1).state).toBe('queued');
+    signIn.mockClear();
+    dispatchWaiting = true;
+    media.emit(done(held.id));
+    const started = [...media.started.slice(1), ...file.started].map(call => call.job.id);
+    expect(started).toEqual(refused ? [] : [row.id]);
+    expect(signIn).toHaveBeenCalledTimes(refused ? 0 : 1);
+    expect(jobAt(q, 1)).toMatchObject(refused ? { dir: path, reason: FOLDER_NOT_FIXED, state: 'failed' } : { dir: path, reason: null });
+  });
 });

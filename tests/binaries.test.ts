@@ -1,8 +1,9 @@
+import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import type { createWriteStream as CreateWriteStream, rmSync as RmSync } from 'node:fs';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { Writable } from 'node:stream';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ARIA2_ZIP_SHA256, Binaries, ChecksumMismatch, SOURCES } from '../src/main/binaries';
@@ -14,6 +15,11 @@ import { makeZip } from './zip';
 const archiveFault = vi.hoisted(() => ({ code: null as string | null }));
 /** While `on`, removing an install's partial files (`<name>.download`, `<name>.exe.new`) throws; `attempts` counts those removals. */
 const cleanupFault = vi.hoisted(() => ({ on: false, attempts: 0 }));
+
+vi.mock('node:child_process', async importOriginal => {
+  const actual = await importOriginal<typeof import('node:child_process')>();
+  return { ...actual, execFile: vi.fn() };
+});
 
 vi.mock('node:fs', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs')>();
@@ -462,5 +468,29 @@ describe('Binaries: failures while writing and downloading', () => {
     await expect(make().ensureAll(() => undefined)).rejects.toThrow(`could not install ffmpeg: ${text}`);
     expect(existsSync(join(binDir, 'ffmpeg.exe'))).toBe(false);
     expect(leftovers()).toEqual([]);
+  });
+});
+
+describe('installed version working directory', () => {
+  it.each([false, true])('checks each installed binary through execFile with getter failure=%s', async failed => {
+    const cwd = mkdtempSync(join(dirname(binDir), 'ytdlp-work-'));
+    mkdirSync(binDir);
+    const getWorkFolder = vi.fn(() => {
+      if (failed) throw Error('unavailable');
+      return cwd;
+    });
+    const bins = new Binaries(binDir, { getWorkFolder });
+    const names = ['yt-dlp', 'ffmpeg', 'aria2c'] as const;
+    for (const name of names) writeFileSync(bins.path(name), 'inert');
+    const exec = vi.mocked(execFile).mockReset();
+    const fake = join(dirname(binDir), 'version.cjs');
+    writeFileSync(fake, "console.log(process.cwd()); console.log('second line');");
+    const actual = await vi.importActual<typeof import('node:child_process')>('node:child_process');
+    exec.mockImplementation(((_path: string, args: string[], opts: object, cb: (err: Error | null, stdout: string) => void) =>
+      actual.execFile(process.execPath, [fake, ...args], opts, cb)) as typeof execFile);
+    expect(await bins.status()).toEqual(names.map(name => ({ name, installed: true, version: failed ? null : cwd })));
+    expect(getWorkFolder).toHaveBeenCalledTimes(3);
+    expect(exec.mock.calls.map(([path, args, opts]) => [path, args, opts])).toEqual(failed ? [] :
+      names.map(name => [bins.path(name), [name === 'ffmpeg' ? '-version' : '--version'], expect.objectContaining({ cwd })]));
   });
 });

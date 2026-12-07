@@ -30,6 +30,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { Engine } from '../src/main/engines/engine';
 import { vi } from 'vitest';
 import { createResolver } from '../src/main/fallback';
+import { FOLDER_NOT_FIXED } from '../src/main/extras';
 import { WEB_PAGE } from '../src/main/appReason';
 import { createHandoff } from '../src/main/handoff';
 import { createHandlers, type HandlerDeps } from '../src/main/ipc';
@@ -37,11 +38,11 @@ import { Queue } from '../src/main/jobs/queue';
 import { Store } from '../src/main/jobs/store';
 import { parseSnapshotFile } from '../src/main/jobs/validate';
 import { JAR_MARKER } from '../src/main/logins/cookieFile';
-import { InvalidUrl, ProbeError, probeUrl, validateUrl as realValidateUrl, type ProbeHeaders } from '../src/main/probe';
+import { InvalidUrl, ProbeError, probeUrl, STOPPED_EARLY, validateUrl as realValidateUrl, type ProbeHeaders } from '../src/main/probe';
 import { parseProbe } from '../src/main/ytdlp/parse';
 import type { Handoff } from '../src/shared/protocol';
 import type { AddRequest, EngineStatus, FetchlyApi, HandoffOffer, Job, ProbeResult } from '../src/shared/types';
-import { appText, makeSettings } from './helpers';
+import { appText, makeJob, makeSettings } from './helpers';
 import { FakeClock, makeIpcServerFixture } from './server/fakes';
 
 /** The text of plan 4.5 and 10 (A3b): sent by main, translated through S.reasons. */
@@ -974,7 +975,7 @@ describe('a stored probe is validated before it is queued (M2-B1)', () => {
   });
 });
 
-it.each(['absent','stale file','mkdir failure'])('C29 startup with %s still wires the pasted-link probe directly', async mode => {
+it.each(['absent','stale file','mkdir failure','work folder launches'])('C29 startup with %s still wires the pasted-link probe directly', async mode => {
   vi.resetModules();
   const tmp = join(dir,'tmp');
   if (mode === 'stale file') {
@@ -987,9 +988,60 @@ it.each(['absent','stale file','mkdir failure'])('C29 startup with %s still wire
   let ipc: ReturnType<typeof createHandlers> | undefined;
   const stop = new Error('captured handlers');
   let browserResolve: Parameters<typeof createHandoff>[0]['resolve'] | undefined;
-  const resolve = vi.fn(async (h: Handoff) => ({ url: h.url, referer: h.referer, probe: MEDIA, pass: 1 as const }));
+  const resolveHandoff = vi.fn(async (h: Handoff) => ({ url: h.url, referer: h.referer, probe: MEDIA, pass: 1 as const }));
   const direct = vi.fn<typeof import('../src/main/probe').probeUrl>(async () => MEDIA);
-  const factory = vi.fn<(deps: Parameters<typeof createResolver>[0]) => typeof resolve>(() => resolve);
+  let failWorkFolder = false;
+  let cleared = false;
+  let killAndSweep: (() => Promise<boolean>) | undefined;
+  let lifecycle: import('../src/main/queueLifecycle').QueueLifecycleDeps | undefined;
+  let mediaGetter: (() => string) | undefined;
+  let binariesGetter: (() => string) | undefined;
+  vi.doMock('../src/main/strays', () => ({ killStrays: async () => cleared }));
+  vi.doMock('../src/main/engineHost', async importOriginal => {
+    const original = await importOriginal<typeof import('../src/main/engineHost')>();
+    return { EngineHost: class extends original.EngineHost<Queue> {
+      constructor(deps: import('../src/main/engineHost').EngineHostDeps<Queue>) {
+        super(deps);
+        killAndSweep = deps.killStrays;
+      }
+    } };
+  });
+  vi.doMock('../src/main/queueLifecycle', async importOriginal => {
+    const original = await importOriginal<typeof import('../src/main/queueLifecycle')>();
+    return { createQueueLifecycle: (deps: import('../src/main/queueLifecycle').QueueLifecycleDeps) => {
+      lifecycle = deps;
+      return original.createQueueLifecycle(deps);
+    } };
+  });
+  vi.doMock('../src/main/binaries', async importOriginal => {
+    const original = await importOriginal<typeof import('../src/main/binaries')>();
+    return { ...original, Binaries: class extends original.Binaries {
+      constructor(...args: ConstructorParameters<typeof original.Binaries>) {
+        super(...args);
+        binariesGetter = args[1]?.getWorkFolder;
+      }
+    } };
+  });
+  vi.doMock('../src/main/engines/media', async importOriginal => {
+    const original = await importOriginal<typeof import('../src/main/engines/media')>();
+    return { ...original, MediaEngine: class extends original.MediaEngine {
+      constructor(...args: ConstructorParameters<typeof original.MediaEngine>) {
+        super(...args);
+        mediaGetter = args[2]?.getWorkFolder;
+      }
+    } };
+  });
+  vi.doMock('../src/main/workFolder', async importOriginal => {
+    const work = await importOriginal<typeof import('../src/main/workFolder')>();
+    return { ...work, createWorkFolder: (data: string) => {
+      const get = work.createWorkFolder(data);
+      return () => {
+        if (failWorkFolder) throw Object.assign(Error('work folder'), { code: 'ENOENT' });
+        return get();
+      };
+    } };
+  });
+  const factory = vi.fn<(deps: Parameters<typeof createResolver>[0]) => typeof resolveHandoff>(() => resolveHandoff);
   vi.doMock('electron', () => ({
     app: {
       requestSingleInstanceLock: () => true, on: () => {}, getPath: () => dir, getVersion: () => '1',
@@ -1023,13 +1075,13 @@ it.each(['absent','stale file','mkdir failure'])('C29 startup with %s still wire
     expect(await ipc.probe('https://pasted.example/')).toStrictEqual({ ok: true, value: MEDIA });
     expect(direct).toHaveBeenCalledTimes(1);
     expect(direct.mock.calls[0]).toContain('https://pasted.example/');
-    expect(resolve).not.toHaveBeenCalled();
+    expect(resolveHandoff).not.toHaveBeenCalled();
 
     // The same main composition forwards the resolver's candidate-only final URL policy to probeUrl.
     if (!browserResolve) throw new Error('main did not wire the hand-off resolver');
     const browserSignal = new AbortController().signal;
     await browserResolve(STORED, browserSignal, () => null);
-    expect(resolve).toHaveBeenCalledTimes(1);
+    expect(resolveHandoff).toHaveBeenCalledTimes(1);
     const boundProbe = factory.mock.calls.at(-1)?.[0].probe;
     if (!boundProbe) throw new Error('main did not wire the resolver probe');
     const headers = { referer: 'https://player.example/', userAgent: 'Browser/1' };
@@ -1043,7 +1095,54 @@ it.each(['absent','stale file','mkdir failure'])('C29 startup with %s still wire
     const accept = call?.[4]?.acceptFinalUrl;
     expect(accept?.('https://cdn.example/video')).toBe(true);
     expect(accept?.('http://localhost/')).toBe(false);
+    if (mode === 'work folder launches') {
+      const log = join(dir, 'cwd.log');
+      writeFileSync(join(dir, 'deno.exe'), 'inert pre-A5 download');
+      vi.stubEnv('FAKE_YTDLP', 'probe-video');
+      vi.stubEnv('FAKE_YTDLP_CWD', log);
+      const exe = { command: process.execPath, prefixArgs: [resolve('tests/fakes/fake-ytdlp.mjs')] };
+      direct.mockImplementation((url, _exe, fetchImpl, timeout, options) => probeUrl(url, exe, fetchImpl, timeout, options));
+      expect(await ipc.probe('https://pasted.example/')).toMatchObject({ ok: true });
+      await boundProbe('https://cdn.example/video', headers, signal);
+      await boundProbe('https://cdn.example/video', headers, signal, undefined, { tools: 'chain', cookies: [cookie] });
+      const [pasted, handoff, signed] = readFileSync(log, 'utf8').trimEnd().split('\n');
+      const [work] = readdirSync(dir).filter(name => /^ytdlp-work-[A-Za-z0-9]{6}$/u.test(name));
+      expect(work).toBeDefined();
+      expect([pasted, handoff, signed]).toEqual(Array(3).fill(join(dir, work!)));
+      expect(existsSync(join(pasted!, 'deno.exe'))).toBe(false);
+
+      if (!lifecycle || !killAndSweep) throw Error('main did not wire the queue and stray cleanup');
+      lifecycle.engines({ rpc: { call: vi.fn(async () => undefined) }, alive: () => true, onExit: vi.fn(), stop: vi.fn() });
+      const getWorkFolder = direct.mock.calls.at(-1)?.[4]?.getWorkFolder;
+      expect(getWorkFolder).toBeTypeOf('function');
+      expect(mediaGetter).toBe(getWorkFolder);
+      expect(binariesGetter).toBe(getWorkFolder);
+      expect(() => lifecycle!.extrasFor(makeJob({ dir: pasted! }))).toThrow(FOLDER_NOT_FIXED);
+      const old = join(dir, 'ytdlp-work-abc123');
+      mkdirSync(old);
+      expect(await killAndSweep()).toBe(false);
+      expect(existsSync(old)).toBe(true);
+      cleared = true;
+      expect(await killAndSweep()).toBe(true);
+      expect(existsSync(old)).toBe(false);
+      expect(existsSync(pasted!)).toBe(true);
+      failWorkFolder = true;
+      const spawn = vi.fn(() => { throw Error('unexpected launch'); });
+      const write = vi.fn(() => { throw Error('unexpected jar'); });
+      direct.mockImplementation((url, _exe, fetchImpl, timeout, options) => probeUrl(url, exe, fetchImpl, timeout, {
+        ...options, spawn, ...(options?.cookieFiles && { cookieFiles: { ...options.cookieFiles, write } }),
+      }));
+      expect(await ipc.probe('https://pasted.example/')).toMatchObject({ ok: false, error: STOPPED_EARLY });
+      for (const auth of [undefined, { tools: 'chain' as const, cookies: [cookie] }]) {
+        await expect(boundProbe('https://cdn.example/video', headers, signal, undefined, auth)).rejects.toMatchObject({ reason: STOPPED_EARLY });
+      }
+      expect(spawn).not.toHaveBeenCalled();
+      expect(write).not.toHaveBeenCalled();
+    }
   } finally {
+    vi.unstubAllEnvs();
+    for (const id of ['strays', 'engineHost', 'queueLifecycle', 'binaries', 'engines/media']) vi.doUnmock('../src/main/' + id);
+    vi.doUnmock('../src/main/workFolder');
     vi.doUnmock('../src/main/ipc');
     vi.doUnmock('../src/main/server/server');
     vi.doUnmock('../src/main/probe');

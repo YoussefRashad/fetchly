@@ -352,8 +352,8 @@ describe('probeUrl on a fake process (X18)', () => {
       expect(command).toBe(FAKE.command);
       expect(args.slice(0, FAKE.prefixArgs.length)).toEqual(FAKE.prefixArgs);
       const probe = args.slice(FAKE.prefixArgs.length);
-      expect(without(probe, FOUR)).toEqual(['-J', '--flat-playlist', '--no-warnings', '--', URL]);
-      expect(probe).toHaveLength(5 + 4);
+      expect(without(probe, FOUR)).toEqual(['-J', '--flat-playlist', '--no-warnings', '--ignore-config', '--', URL]);
+      expect(probe).toHaveLength(6 + 4);
       expect(options['shell']).toBe(false);
       expect(options['windowsHide']).toBe(true);
       expect(options['env']).toMatchObject({ FETCHLY_PROBE_MARKER: 'kept', PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1' });
@@ -363,23 +363,23 @@ describe('probeUrl on a fake process (X18)', () => {
       for (const over of [{}, { headers: undefined }, { headers: { referer: null, userAgent: null } }] as Partial<ProbeOpts>[]) {
         const r = await start(over);
         const args = (r.spawn.mock.calls[0] as unknown as [string, string[]])[1];
-        expect(args.slice(FAKE.prefixArgs.length)).toEqual(['-J', '--flat-playlist', '--no-warnings', '--', URL]);
+        expect(args.slice(FAKE.prefixArgs.length)).toEqual(['-J', '--flat-playlist', '--no-warnings', '--ignore-config', '--', URL]);
       }
     });
 
     it('adds no argv element for a hostile or unfit header, and none holds its text', async () => {
       const r = await start({ headers: { referer: 'https://a.example/p?token=1', userAgent: 'x\r\nX-Evil: 1' } });
       const args = (r.spawn.mock.calls[0] as unknown as [string, string[]])[1].slice(FAKE.prefixArgs.length);
-      expect(args).toEqual(['-J', '--flat-playlist', '--no-warnings', '--', URL]);
+      expect(args).toEqual(['-J', '--flat-playlist', '--no-warnings', '--ignore-config', '--', URL]);
       for (const a of args) expect(a.includes('token=1') || a.includes('X-Evil')).toBe(false);
     });
 
     it("passes PA3-6's User-Agent as exactly one element, byte for byte", async () => {
       const r = await start({ headers: { referer: null, userAgent: PA3_6_UA } });
       const args = (r.spawn.mock.calls[0] as unknown as [string, string[]])[1].slice(FAKE.prefixArgs.length);
-      expect(args).toHaveLength(5 + 2);
+      expect(args).toHaveLength(6 + 2);
       expect(args.filter((a) => a === `User-Agent:${PA3_6_UA}`)).toHaveLength(1);
-      expect(without(args, ['--add-headers', `User-Agent:${PA3_6_UA}`])).toEqual(['-J', '--flat-playlist', '--no-warnings', '--', URL]);
+      expect(without(args, ['--add-headers', `User-Agent:${PA3_6_UA}`])).toEqual(['-J', '--flat-playlist', '--no-warnings', '--ignore-config', '--', URL]);
     });
 
     it('keeps a link that starts with a dash after --', async () => {
@@ -993,6 +993,7 @@ describe('probeUrl on a real process (A3)', () => {
       '-J',
       '--flat-playlist',
       '--no-warnings',
+      '--ignore-config',
       '--',
       URL,
     ]);
@@ -1004,7 +1005,7 @@ describe('probeUrl on a real process (A3)', () => {
     process.env['FAKE_YTDLP_ARGS'] = log;
     await probe('probe-video');
     const args = JSON.parse(readFileSync(log, 'utf8').split('\n')[0] ?? '[]') as string[];
-    expect(args).toEqual(['-J', '--flat-playlist', '--no-warnings', '--', URL]);
+    expect(args).toEqual(['-J', '--flat-playlist', '--no-warnings', '--ignore-config', '--', URL]);
   });
 
   it('a timed-out probe ends the whole tree: the child that holds stdout is gone when it settles', async () => {
@@ -1839,6 +1840,19 @@ const filesSpy = () => ({ write: vi.fn(() => 'fixture jar'), remove: vi.fn(), sw
 describe('C18 probe process lifetime', () => {
   beforeEach(() => { vi.useFakeTimers(); });
   afterEach(() => vi.useRealTimers());
+  it.each(['ENOENT', 'EACCES', undefined])('maps work folder failure %s to STOPPED_EARLY before cookies or spawn', async code => {
+    for (const auth of [undefined, signIn]) {
+      const files = filesSpy();
+      const getWorkFolder = vi.fn(() => { throw Object.assign(Error('work folder'), { code }); });
+      const r = await start({ signIn: auth, cookieFiles: files, getWorkFolder });
+      try {
+        expect(getWorkFolder).toHaveBeenCalledTimes(1);
+        expect(reasonText(r.outcome.error)).toBe(STOPPED_EARLY);
+        expect(r.spawn).not.toHaveBeenCalled();
+        expect(files.write).not.toHaveBeenCalled();
+      } finally { r.child.emit('close', 0); }
+    }
+  });
   it('writes before spawn and removes only on close, even after a grace settle', async () => {
     const files = filesSpy();
     const r = await start({ signIn, cookieFiles: files });
