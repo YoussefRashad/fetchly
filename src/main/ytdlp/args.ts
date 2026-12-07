@@ -76,9 +76,10 @@ export function probeArgs(url: string, headers: ProbeHeaders | null, cookiePath:
   return ['-J', '--flat-playlist', '--no-warnings', ...cookieArgs(cookiePath), ...headerArgs(headers), '--', url];
 }
 
-/** Full JSON of one video, read before a Best download to learn its real height. `cookiePath`: as probeArgs. */
+/** Full JSON of one video for a Best download's height check. Always ignores yt-dlp config, with or without cookies. */
 export function heightProbeArgs(url: string, headers: ProbeHeaders | null, cookiePath: string | null = null): string[] {
-  return ['-J', '--no-playlist', '--no-warnings', ...cookieArgs(cookiePath), ...headerArgs(headers), '--', url];
+  const runArgs = cookiePath === null ? ['--ignore-config'] : cookieRunArgs(cookiePath);
+  return ['-J', '--no-playlist', '--no-warnings', ...runArgs, ...headerArgs(headers), '--', url];
 }
 
 export interface DownloadOptions {

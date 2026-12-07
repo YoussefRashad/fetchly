@@ -1,7 +1,7 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { readdirSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, join } from 'node:path';
+import { basename, join, win32 } from 'node:path';
 import type { WireCookie } from '../../shared/protocol';
 import type { Job } from '../../shared/types';
 import { GENERIC_FAILURE, UNSUPPORTED_SITE, WEB_PAGE } from '../appReason';
@@ -445,7 +445,8 @@ export class MediaEngine implements Engine {
         quality: job.quality,
         preferMp4Max1080: ctx.settings.preferMp4Max1080,
         subtitleLangs: job.subtitleLangs,
-        dir: job.dir,
+        // yt-dlp runs in os.tmpdir(). Resolve \folder and \\host here on the same drive as the folder check.
+        dir: win32.resolve(job.dir),
         baseName: job.baseName,
         ffmpegPath: this.ffmpegPath,
         rateLimitBytes: ctx.rateLimitBytes,
@@ -516,7 +517,14 @@ export class MediaEngine implements Engine {
       return;
     }
     const child = this.launchSignedIn(job.id, entry, release, cookies, (cookieFile) =>
-      plainFileArgs({ url: job.url, dir: job.dir, fileName, cookieFile, rateLimitBytes: ctx.rateLimitBytes, headers: headersOf(ctx) }),
+      plainFileArgs({
+        url: job.url,
+        dir: win32.resolve(job.dir),
+        fileName,
+        cookieFile,
+        rateLimitBytes: ctx.rateLimitBytes,
+        headers: headersOf(ctx),
+      }),
     );
     if (child === null) return;
 
