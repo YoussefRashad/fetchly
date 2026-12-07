@@ -31,16 +31,29 @@ connection with `--use-extractors generic`, `--fixup never`, `--continue` and `-
 `--no-part`. For `-o`, `inFolder` concatenates the folder and full file name, and `literalTemplate` escapes the result
 so yt-dlp treats `$`, `%` and a leading `~` literally. This mode skips the height check, format selection, merge,
 subtitles and downloader override. A zero exit succeeds only if that destination is a regular file. A stop keeps partial
-data. Discard removes only the job's `.part` and `.ytdl` files after stopping it.
+data. In a fixed folder, discard removes only the job's `.part` and `.ytdl` files after stopping it.
 
 Each header is checked again by `sendableHeaders` (`src/main/ytdlp/args.ts`) and is the second half of one argv element,
 so it can never start an option; a refused value adds nothing.
 
+## Download folders
+
+A fixed download folder starts at a drive root or a complete UNC share with exactly two leading separators.
+`isFixedDir` (`src/main/reservedDir.ts`) rejects device prefixes, paths over 32,767 UTF-16 units, NUL, `${`
+and surrounding whitespace. Named components cannot contain `<>:"|?*` or end in a dot or whitespace (including
+U+0085). `.` and `..` are allowed below the root. Stored folders may contain literal `$`, `%` and `~` within
+those rules. Add also applies its stricter spelling check, which excludes `$` and `%`.
+
+Add checks the selected folder before joining a playlist title, then checks the resulting folder. Add and
+Settings save return `chooseFolder` for a folder that fails `isFixedDir`. Older settings and jobs still load.
+On any start, `composeExtras` fails a job with an unfixed folder before sign-in or engine launch. Open Folder,
+opening a finished file and removing it from disk return `folderNotFixed` before accessing the path. See the
+[job lifecycle](../business-rules/job-lifecycle.md#queue-rules) for action precedence and recovery.
+
+Before building `-o` for media or plain files, the main process resolves the fixed folder with `win32.resolve(job.dir)`.
 The media engine runs yt-dlp in the system temp folder, where yt-dlp writes its format-test files.
-Before building `-o` for media or plain files, the engine calls `win32.resolve(job.dir)` in the main process,
-just as the folder checks do. This keeps yt-dlp from resolving a drive-rooted or shareless folder from its temp working directory.
-Spawned with `windowsHide`, no shell, stdin ignored, and `PYTHONIOENCODING=utf-8`, `PYTHONUTF8=1`. stderr is kept
-up to 64 KB.
+Fetchly spawns it with `windowsHide`, no shell, stdin ignored, and `PYTHONIOENCODING=utf-8`, `PYTHONUTF8=1`.
+It keeps up to 64 KB of stderr.
 
 ffmpeg is never called for media directly: yt-dlp uses it through `--ffmpeg-location` to merge, extract audio or
 remux. Video above 1080p is never re-encoded. The app runs `ffmpeg -version` only to check the install.
@@ -72,12 +85,17 @@ last. Ties keep the extension's order.
 ## Output parsing
 
 `parseLine` reads the progress lines, the final file line and `[Merger]` / `[ExtractAudio]` lines (shown as
-merging). If yt-dlp exits 0 without printing a path, the engine looks for `<base>.<media ext>` in the folder.
+merging). On exit 0, `matchesReportedFile` checks the media `after_move` path. It must be fully qualified, name
+a file below the root and have no trailing separator. Its resolved parent must exactly equal the resolved job folder.
+The leaf must match the literal base name (case-insensitive) plus one extension of 1–10 ASCII letters or digits.
+For example, a reported `Clip.avi` can finish a job named `Clip`. A mismatch fails the job with `finished without a file`,
+without a retry, folder scan or Mark-of-the-Web. Only an absent report triggers `findFinished`, which looks for
+a regular `<base>.<media ext>` file using its existing extension list.
 
 ## Errors and retries
 
-- An ordered table of patterns (`parse.ts`) marks known errors as final (not retryable). Any other error is
-  retryable. Without cookies its reason is the last `ERROR:` line, capped at 200 characters. On a cookie run,
+- For a nonzero yt-dlp exit, an ordered table of patterns (`parse.ts`) marks known errors as final. An unmatched
+  error is retryable. Without cookies its reason is the last `ERROR:` line, capped at 200 characters. On a cookie run,
   unmatched tool text becomes `SIGN_IN_HIDDEN` (`src/main/logins/safeReason.ts`).
 - yt-dlp retries itself (`--retries 3`). The queue then retries a retryable failure up to 3 times, after 5 s,
   20 s and 60 s (`RETRY_DELAYS_MS`, `src/main/jobs/queue.ts`).
@@ -89,8 +107,8 @@ merging). If yt-dlp exits 0 without printing a path, the engine looks for `<base
 ## Stop and cancel
 
 Stop runs `taskkill /T /F` on the process tree (yt-dlp and its ffmpeg), falling back to `child.kill()`, and waits
-up to 10 s for the exit. Cancel deletes only the job's own partial files (`isPartialOf`), and only after the stop
-is confirmed.
+up to 10 s for the exit. After a confirmed stop, cancel deletes only the job's own partial files in a fixed folder.
+For an unfixed folder, discard skips all folder reads and deletions. If the stop fails, the queue keeps the job.
 
 ## Logging and redaction
 

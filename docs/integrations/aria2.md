@@ -22,8 +22,10 @@ every 500 ms; after 5 unanswered polls the job shows as stalled.
 Download options: `--continue=true --auto-save-interval=1`, 8 connections and 8 splits (1M minimum split),
 `--auto-file-renaming=false --allow-overwrite=false --max-tries=3 --retry-wait=5`.
 
-Headers: `aria2.addUri` gets the options `referer` and `user-agent` when the job has a value that is sendable
-(`src/main/engines/file.ts`). The `header` option is never set, and no cookies are sent.
+`aria2.addUri` receives `win32.resolve(job.dir)` as `dir` and the stored file name as `out`
+(`src/main/engines/file.ts`). Resolving first keeps aria2 from creating a folder that a later `..` removes.
+The start check rejects `${` in the folder before aria2 can substitute it. The call adds `referer` and
+`user-agent` when sendable. The `header` option is never set, and no cookies are sent.
 
 Only plain HTTP(S): `--follow-torrent=false --follow-metalink=false`, DHT, DHT6, local peer discovery and peer
 exchange off, `--seed-time=0`. A link to a `.torrent` or metalink is saved as a file, never followed.
@@ -40,7 +42,8 @@ exchange off, `--seed-time=0`. A link to a `.torrent` or metalink is saved as a 
 ## Stop
 
 Pause runs `forcePause`, then `remove`; partial files are kept. At quit the daemon gets `aria2.shutdown`, then
-`child.kill()`, inside the 5 s quit budget.
+`child.kill()`, inside the 5 s quit budget. On cancel, `discard` waits for the stop and skips all folder reads and
+deletions if the stored folder fails `isFixedDir`.
 
 ## Logging
 

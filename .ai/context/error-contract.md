@@ -182,6 +182,13 @@ that is not a wire reply. See `critical-modules.md`, section 1.
   `reason`) and `ERROR_TEXT` the English text of every code that is not a `reason` (a `reason` code's `error` is
   the reason token), from which main builds those failures. Engine and server error statuses carry the same
   `code` (with `detail` or `port`).
+- Add and Settings save (`src/main/ipc.ts`) return `fail('chooseFolder')` for an unfixed destination, with
+  English text `Choose a download folder`. Add checks both the selected folder and any derived playlist folder.
+- For an unfixed stored folder, `openFolder` in `ipc.ts` returns `fail('folderNotFixed')` in any job state.
+  `openFile` checks for a done job with a file name first (`notFinished` otherwise). Remove with File checks
+  the folder only when deleting a done job's named file. `Queue.removeVerb` returns the failure through the
+  `job` IPC handler and keeps the row. All three refusals return `{ ok: false, code: 'folderNotFixed',
+  error: "Fetchly cannot use this download's folder" }`. The fixed code displays as `يتعذّر على Fetchly استخدام مجلد هذا التنزيل` in Arabic.
 - The window turns them into text in one place, `src/renderer/src/errors.ts` (`errorText`, `statusMessage`,
   `noticeText`), through `S.errors` in English and Arabic; `reason` codes go through `S.reasons`. A code the
   window does not know, or one missing its detail or port, shows the text as it came (English, inside one isolate
@@ -200,3 +207,7 @@ that is not a wire reply. See `critical-modules.md`, section 1.
 - Dialog errors: `<p className="error" role="alert">`.
 - Every failed or skipped item carries a reason (`Job.reason`; playlist entries `private`, `removed`,
   `unavailable`), shown as "failed: ..." or "skipped: ...". No silent failures.
+- Before sign-in, `composeExtras` (`src/main/extras.ts`) throws `ExtrasError(FOLDER_NOT_FIXED)` for an unfixed folder.
+  The queue writes `Fetchly cannot use this download's folder; add the link again and choose a folder` to `Job.reason`.
+  `queueLifecycle.ts` sends the failed job in `fetchly:changed`. The window's `reasonText` uses `S.reasons` to show
+  `يتعذّر على Fetchly استخدام مجلد هذا التنزيل؛ أضف الرابط مرة أخرى واختر مجلدًا` in Arabic.

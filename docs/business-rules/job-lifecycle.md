@@ -35,14 +35,23 @@ apply. `probing`, `downloading` and `merging` are active: they hold a queue slot
 - Automatic retry: a retryable failure with fewer than 3 attempts goes back to `queued` with reason
   "retrying (n/3)", after 5 s, 20 s, then 60 s. A final error fails the job with its reason.
 - `usesYtdlp(job)` selects the media engine for every media job and for a file job with `oneShotLogin`.
-  Other file jobs use aria2. If a one-shot job starts after Fetchly has quit, the missing sign-in fails
-  the job before the engine starts. Partial data is kept and the user can send the link again.
-- Before an engine starts, the queue asks for the job's run extras (`extrasFor`). If that throws, the job goes
-  `queued → probing → failed` with the reason of an `ExtrasError`; any other throw gives the fixed "could not start the download". No engine call is made,
-  `attempts` is unchanged, and the freed slot goes to the next queued job.
+  Other file jobs use aria2.
+- On start, resume, retry and auto-resume, `composeExtras` checks the [fixed folder rule](../integrations/yt-dlp.md#download-folders)
+  before sign-in. An unfixed stored folder throws `ExtrasError(FOLDER_NOT_FIXED)`. With a fixed folder, a missing
+  one-shot sign-in after restart still fails the job and keeps its partial data. The user can resend the link.
+- If `extrasFor` throws, the queue moves the job `queued → probing → failed` and records the `ExtrasError` reason
+  (or `could not start the download` for another exception). The queue skips the engine and automatic retries,
+  frees the slot and preserves `attempts`. Manual Retry resets it to zero before this check. The
+  [folder reason](../../.ai/context/error-contract.md#3-in-the-window) tells the user to add the link again and choose a folder.
 - Pause frees the slot only after the engine confirms the stop; otherwise the user is told the pause was not
   confirmed and the job keeps its slot.
-- A finished file gets Mark-of-the-Web before the job shows as `done`.
+- A finished file gets Mark-of-the-Web before the job shows as `done`. Media completion first checks the reported
+  folder, base name and extension. A mismatch fails with `finished without a file` before marking. Only a missing
+  report triggers the [folder scan](../integrations/yt-dlp.md#output-parsing).
+- For an unfixed stored folder, Open Folder returns `folderNotFixed` in any state. Open File still returns
+  `notFinished` unless the job is done and has a file name. At that point both Open File and Remove with File
+  return `folderNotFixed` before touching the path. The job stays listed. Plain Remove can still clear a terminal
+  row. Cancel waits for the engine to stop, then skips cleanup in an unfixed folder. A failed stop keeps the row.
 - At quit, active jobs are saved as interrupted before their engines stop.
 
 ## After a crash

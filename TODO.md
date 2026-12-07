@@ -33,12 +33,17 @@
   (`extension/src/lib/candidates.ts`, `onSendHeaders` and `onHeadersReceived`). Confirm the performance expectation in M11.
 - **yt-dlp output names fixed.** Both `downloadArgs` and `plainFileArgs` pass the joined folder and name through
   `literalTemplate` in `src/main/ytdlp/args.ts`. See the [literal names plan](docs/plans/2026-12-05-ytdlp-literal-names.md).
-- Compare the media path printed at `after_move` with `join(dir, baseName + ext)` and fail the job if they differ.
-  This would also catch stored names containing `|`, `?`, `*`, `<`, `>` or `"`, which yt-dlp replaces with `#`.
-- On Windows, yt-dlp replaces a trailing U+0085 in a plain-file name with `#`. The done check looks for the original
-  name (`src/main/engines/media.ts:572`) and fails. Handle U+0085 and other characters yt-dlp rewrites in
-  `sanitizeFileName` (`src/main/naming.ts:59`). Check stored plain-file names on the plain-file launch path. The media
-  `after_move` check cannot cover that branch.
+- **Media completion fixed.** `matchesReportedFile` checks the reported folder, literal base name and single extension
+  (`src/main/engines/media.ts:79`). `isBaseName` already rejects Windows-forbidden characters in stored media basenames
+  (`src/main/jobs/validate.ts:83`).
+- **Open · plain-file names.** yt-dlp rewrites a trailing U+0085 to `#`. The plain-file completion check looks for
+  the original name (`src/main/engines/media.ts:581`). Normalize new names in `sanitizeFileName` before collision
+  checks and reject stored names yt-dlp would rewrite before plain-file launch. Test `Clip.pdf` followed by U+0085 alongside `Clip.pdf#`.
+- **Open · aria2 file names.** `aria2.addUri` passes the stored file name as `out` (`src/main/engines/file.ts:140`).
+  aria2 can substitute `${…}` there. Handle stored names containing `${` before sending `out`.
+- **Possible later migration.** Stored jobs and settings still load their original folder spellings
+  (`src/main/jobs/validate.ts:155` and `:242`). Rejecting unfixed folders at load would require a migration
+  that sets affected jobs aside with a notice.
 
 ## Missing Information
 <!-- Could not be inferred from code. -->
@@ -118,11 +123,10 @@
     mkdir can create the cookie folder before the final check refuses it (`src/main/reservedDir.ts:224`).
   - After EEXIST at a missing component, libuv lstat can report a volume-GUID mount point as a directory.
     Later folders are then created on the mounted volume (`src/main/reservedDir.ts:230`).
-  - Node resolves the shareless UNC folder `\\host` on the current drive. The queue stores the supplied spelling,
-    and yt-dlp now receives the same resolved folder the checks use. Rejecting shareless `\\host` and drive-rooted
-    `\folder` spellings at Add remains a migration-class follow-up because `isAbsoluteDir` also validates stored folders.
-  - A U+0000 in a component cancelled by `..` still passes the folder check (`src/main/reservedDir.ts:176`).
-    Concatenation preserves that character in `-o`, so Node rejects the argument at spawn.
+  - **Shareless UNC fixed.** `isFixedDir` rejects a UNC server without a share at Add, before playlist joining,
+    and at Settings save. The same check prevents a stored job with that spelling from starting.
+  - **NUL fixed.** `isFixedDir` rejects U+0000 in the raw folder, even in a component cancelled by `..`.
+    `win32.resolve` would remove that component before `-o` construction. Its NUL never reaches spawn.
 
   Both BLOCKING findings from the review of `dda24cd` are fixed.
 
@@ -148,7 +152,7 @@
 
   The review of `905fb64` recorded four NON-BLOCKING playlist findings.
 
-  - Add builds `join(req.dir, folderName(probe.title))` before checking the path length (`src/main/ipc.ts:282`).
+  - **Fixed.** Add checks the raw parent length before joining the playlist title, then checks the child's length (`src/main/ipc.ts:284`).
   - The trailing-dot regex in `sanitizeName` can scan a long title repeatedly before truncation.
     Add and the queue each run `folderName` (`src/main/ipc.ts:282`, `src/main/jobs/queue.ts:277`).
   - Add creates the playlist folder immediately. It can take the name of a queued direct-file download
@@ -168,9 +172,8 @@
   as a destination (`chooseFolder`), fail-closed (A5 re-review BLOCKING 1). A share like that cannot be a download
   folder; revisit if a user reports one.
 - **A5 re-review NON-BLOCKING 1.** Done: `plan` checks both raw lengths before the spelling check and `dirKey`.
-- **A5 re-review NON-BLOCKING 2.** A current-drive-rooted destination (`\downloads`) passes `isAbsoluteDir`; the check
-  resolves it on the current drive, but the queue stores `\downloads` as sent, which can name another folder after a
-  restart. Require a fully qualified destination at Add, or pass the resolved path through check, mkdir and queue.
+- **A5 re-review NON-BLOCKING 2 (cross-drive restart) fixed.** `isFixedDir` rejects a current-drive-rooted folder
+  such as `\downloads` at Add and before a restored job can resume on another drive.
 - **A5 fresh review NON-BLOCKING 1 (case-sensitive folders).** `makeDownloadDir` (`src/main/reservedDir.ts`) accepts the
   made folder when `dirKey(now.real) === dirKey(at)`, a lower-cased compare. In a per-directory case-sensitive tree, a
   junction moved during Add between two sibling trees whose names differ only by case, with the leaf existing in
@@ -178,12 +181,12 @@
   give the regression fixture both leaves.
 - **A5 fresh review NON-BLOCKING 2 (separate failure specs).** Done in the same commit: `tests/reservedDir.test.ts`
   injects `stat` failing after `realpath` worked, and `lstat` failing right after `mkdir` and after EEXIST.
-- **A5 R8 (folder spellings refused).** `isSpelledAsIs` refuses (`chooseFolder`) a destination the engines would read
-  differently: surrounding white space, `%`, `$`, a leading `~`, a `\\?\` or `\\.\` prefix, and a part ending in a dot
+- **A5 R8 (folder spellings refused).** Add's `isSpelledAsIs` check still refuses surrounding white space, `%`, `$`,
+  a leading `~`, a `\\?\` or `\\.\` prefix, and a part ending in a dot
   or white space or holding `<>:"|?*` (A5 fresh review BLOCKING 2). Both white-space checks use Python's set:
   U+0009–U+000D, U+001C–U+001F, U+0020, U+0085, U+00A0, U+1680, U+2000–U+200A, U+2028, U+2029, U+202F,
   U+205F and U+3000. A real folder like `C:\Games$` or `D:\100%` cannot
-  be a download folder; revisit if a user reports one (escape for yt-dlp instead of refusing).
+  be selected at Add. Revisit the restriction if a user reports one.
 
 ## Inconsistencies
 <!-- Pattern / naming / config deviations. -->
