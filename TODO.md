@@ -36,8 +36,9 @@
 - Compare the media path printed at `after_move` with `join(dir, baseName + ext)` and fail the job if they differ.
   This would also catch stored names containing `|`, `?`, `*`, `<`, `>` or `"`, which yt-dlp replaces with `#`.
 - On Windows, yt-dlp replaces a trailing U+0085 in a plain-file name with `#`. The done check looks for the original
-  name (`src/main/engines/media.ts:564`) and fails. Handle U+0085 and other characters yt-dlp rewrites in
-  `sanitizeFileName` (`src/main/naming.ts:59`) and check restored file names before launch.
+  name (`src/main/engines/media.ts:572`) and fails. Handle U+0085 and other characters yt-dlp rewrites in
+  `sanitizeFileName` (`src/main/naming.ts:59`). Check stored plain-file names on the plain-file launch path. The media
+  `after_move` check cannot cover that branch.
 
 ## Missing Information
 <!-- Could not be inferred from code. -->
@@ -117,10 +118,9 @@
     mkdir can create the cookie folder before the final check refuses it (`src/main/reservedDir.ts:224`).
   - After EEXIST at a missing component, libuv lstat can report a volume-GUID mount point as a directory.
     Later folders are then created on the mounted volume (`src/main/reservedDir.ts:230`).
-  - Node treats the shareless UNC folder `\\host` as absolute and resolves it on the current drive, but the queue
-    stores `\\host` as supplied (`src/main/reservedDir.ts:90`, `src/main/ipc.ts:317`). `inFolder` concatenates the folder
-    and name, so yt-dlp receives `\\host\name`. Rejecting shareless UNC folders in `isAbsoluteDir` is a migration-class
-    follow-up because it also validates stored folders.
+  - Node resolves the shareless UNC folder `\\host` on the current drive. The queue stores the supplied spelling,
+    and yt-dlp now receives the same resolved folder the checks use. Rejecting shareless `\\host` and drive-rooted
+    `\folder` spellings at Add remains a migration-class follow-up because `isAbsoluteDir` also validates stored folders.
   - A U+0000 in a component cancelled by `..` still passes the folder check (`src/main/reservedDir.ts:176`).
     Concatenation preserves that character in `-o`, so Node rejects the argument at spawn.
 
