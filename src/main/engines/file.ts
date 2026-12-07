@@ -2,8 +2,9 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, rmSync } from 'node:fs';
 import { createServer } from 'node:net';
-import { join } from 'node:path';
+import { join, win32 } from 'node:path';
 import type { Job } from '../../shared/types';
+import { isFixedDir } from '../reservedDir';
 import { sendableHeaders } from '../ytdlp/args';
 import type { Engine, EngineEvent, EngineListener, StartContext } from './engine';
 
@@ -134,7 +135,11 @@ export class FileEngine implements Engine {
     };
     this.tracked.set(jobId, entry);
 
-    const options: Record<string, string> = { dir: job.dir, out: entry.fileName, 'max-download-limit': String(ctx.rateLimitBytes ?? 0) };
+    const options: Record<string, string> = {
+      dir: win32.resolve(job.dir),
+      out: entry.fileName,
+      'max-download-limit': String(ctx.rateLimitBytes ?? 0),
+    };
     // Only the keys `referer` and `user-agent`, each when its value is sendable; never `header`, and never the cookies.
     const headers = sendableHeaders(ctx.extras);
     if (headers.referer !== null) options['referer'] = headers.referer;
@@ -180,6 +185,8 @@ export class FileEngine implements Engine {
   async discard(job: Job): Promise<void> {
     // Not confirmed: the download may still write, so nothing is deleted.
     await this.stop(job.id);
+    // Leave partials behind if cleanup could delete another folder's files.
+    if (!isFixedDir(job.dir)) return;
     if (job.fileName === null) return;
     const file = join(job.dir, job.fileName);
     const control = `${file}.aria2`;

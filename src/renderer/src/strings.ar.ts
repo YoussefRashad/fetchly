@@ -82,6 +82,8 @@ export const AR: Strings = {
     'the sign-in sent with this link was not kept; send it again from the browser':
       'لم يُحتفظ بتسجيل الدخول المرسل مع هذا الرابط؛ أرسله مرة أخرى من المتصفح',
     'could not start the download': 'تعذّر بدء التنزيل',
+    "Fetchly cannot use this download's folder; add the link again and choose a folder":
+      'يتعذّر على Fetchly استخدام مجلد هذا التنزيل؛ أضف الرابط مرة أخرى واختر مجلدًا',
     'download failed (details hidden because a sign-in was used)': 'فشل التنزيل (التفاصيل مخفية لأنه تم استخدام تسجيل دخول)',
     'playlists behind a sign-in need Use my login for this site':
       'قوائم التشغيل التي تتطلب تسجيل الدخول تحتاج إلى «استخدام تسجيل الدخول لهذا الموقع»',
@@ -111,6 +113,7 @@ export const AR: Strings = {
     notFinished: 'هذا التنزيل لم يكتمل',
     fileGone: 'الملف لم يعد موجودًا',
     folderGone: 'المجلد لم يعد موجودًا',
+    folderNotFixed: 'يتعذّر على Fetchly استخدام مجلد هذا التنزيل',
     closing: 'جارٍ إغلاق Fetchly',
     pauseNotConfirmed: 'تعذّر التأكد من توقف التنزيل. ما زال مدرجًا كتنزيل جارٍ؛ حاول مرة أخرى.',
     cancelNotConfirmed: 'تعذّر التأكد من توقف التنزيل، فلم يُحذف شيء. ما زال في القائمة؛ حاول مرة أخرى.',

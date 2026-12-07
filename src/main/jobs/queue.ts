@@ -5,6 +5,7 @@ import { ERROR_TEXT, SAVE_FAILED_PREFIX } from '../../shared/errors';
 import type { AddRequest, Group, GroupVerb, Job, JobVerb, Result, Settings, Snapshot } from '../../shared/types';
 import { ExtrasError, type Engine, type EngineEvent, type RunExtras } from '../engines/engine';
 import { dirKey, folderName, freeName, itemBaseName, nameConflicts } from '../naming';
+import { isFixedDir } from '../reservedDir';
 import { ACTIVE, canApply, transition, type JobEvent } from './state';
 import type { Store } from './store';
 import { isUsableDoneName } from './validate';
@@ -21,7 +22,11 @@ const COULD_NOT_START = 'could not start the download';
 
 const ok = (): Result<null> => ({ ok: true, value: null });
 /** A failure with a fixed code: its English text and the code. */
-const fail = (code: 'pauseNotConfirmed' | 'cancelNotConfirmed' | 'closing' | 'cutOff'): Result<null> => ({ ok: false, error: ERROR_TEXT[code], code });
+const fail = (code: 'pauseNotConfirmed' | 'cancelNotConfirmed' | 'closing' | 'cutOff' | 'folderNotFixed'): Result<null> => ({
+  ok: false,
+  error: ERROR_TEXT[code],
+  code,
+});
 const noop = (): void => undefined;
 
 /** A finite, non-negative number, else null. */
@@ -449,6 +454,7 @@ export class Queue {
     const job = this.find(id);
     if (!job || !TERMINAL.has(job.state)) return ok();
     if (withFile && job.state === 'done' && job.fileName !== null) {
+      if (!isFixedDir(job.dir)) return fail('folderNotFixed');
       try {
         // No force and no recursive: a folder in the file's place is refused and left intact.
         rmSync(join(job.dir, job.fileName));

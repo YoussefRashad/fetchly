@@ -31,7 +31,7 @@ import type { OneShot } from './logins/oneShot';
 import { copyQuality, everyPosition, isAbsoluteDir, isLangList, isQuality } from './jobs/validate';
 import { folderName, sanitizeFileName } from './naming';
 import { InvalidUrl, ProbeError } from './probe';
-import { isReservedDir, makeDownloadDir, touchesAppData } from './reservedDir';
+import { isFixedDir, isReservedDir, makeDownloadDir, touchesAppData } from './reservedDir';
 import { FOUR_PAIRED_TEXT, NOT_LISTENING_TEXT, type PairingStore } from './server/pairing';
 import type { RunningServer } from './server/server';
 import { MAX_HEIGHTS } from './ytdlp/parse';
@@ -281,10 +281,15 @@ export function createHandlers(deps: HandlerDeps) {
           if (!validProbe(req.probe, deps.validateUrl)) return fail('badRequest');
           probe = req.probe;
         }
-        if (!isAbsoluteDir(req.dir)) return fail('chooseFolder');
+        if (!isAbsoluteDir(req.dir) || !isFixedDir(req.dir)) return fail('chooseFolder');
         // The cookie folder is Fetchly's own: a download there could be swept (review A5-09).
         // A playlist downloads into a folder named after its title: that folder is checked and made too (A5-21).
-        const folders = probe.kind === 'playlist' ? [req.dir, join(req.dir, folderName(probe.title))] : [req.dir];
+        const folders = [req.dir];
+        if (probe.kind === 'playlist') {
+          const child = join(req.dir, folderName(probe.title));
+          if (!isFixedDir(child)) return fail('chooseFolder');
+          folders.push(child);
+        }
         const reserved = deps.reservedDir;
         if (reserved !== undefined && folders.some((folder) => isReservedDir(folder, reserved))) return fail('chooseFolder');
         // The data folder itself, or a folder where a store file goes (a playlist titled `jobs.json.tmp`): refused too.
@@ -401,7 +406,7 @@ export function createHandlers(deps: HandlerDeps) {
         return await guarded(async () => {
           if (!isObject(s)) return fail('badRequest');
           if (!isLanguageSetting(s.language) || !isThemeSetting(s.theme)) return fail('badRequest');
-          if (!isAbsoluteDir(s.downloadDir)) return fail('chooseFolder');
+          if (!isAbsoluteDir(s.downloadDir) || !isFixedDir(s.downloadDir)) return fail('chooseFolder');
           if (!isQuality(s.defaultQuality)) return fail('badRequest');
           if (!isLangList(s.subtitleLangs)) return fail('subtitleLangs');
           // Tested as given, with no Number(...) coercion: "38917" is not a port (S14).
@@ -482,6 +487,7 @@ export function createHandlers(deps: HandlerDeps) {
       guarded(async () => {
         const job = deps.queue()?.snapshot().jobs.find((j) => j.id === jobId);
         if (!job || job.state !== 'done' || job.fileName === null) return fail('notFinished');
+        if (!isFixedDir(job.dir)) return fail('folderNotFixed');
         const path = join(job.dir, job.fileName);
         if (!existsSync(path)) return fail('fileGone');
         // A program, shortcut, script or disk image runs only after the user says yes.
@@ -494,6 +500,7 @@ export function createHandlers(deps: HandlerDeps) {
       guarded(async () => {
         const job = deps.queue()?.snapshot().jobs.find((j) => j.id === jobId);
         if (!job) return fail('badRequest');
+        if (!isFixedDir(job.dir)) return fail('folderNotFixed');
         const file = job.state === 'done' && job.fileName !== null ? join(job.dir, job.fileName) : null;
         if (file !== null && existsSync(file)) {
           deps.showItem(file);

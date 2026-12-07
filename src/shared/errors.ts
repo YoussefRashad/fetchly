@@ -30,6 +30,7 @@ export const ERROR_CODES = {
   notFinished: 'fixed',
   fileGone: 'fixed',
   folderGone: 'fixed',
+  folderNotFixed: 'fixed',
   closing: 'fixed',
   pauseNotConfirmed: 'fixed',
   cancelNotConfirmed: 'fixed',
@@ -56,8 +57,7 @@ export type ErrorTexts = { [C in CodeOfKind<'fixed'>]: string } & { [C in CodeOf
 };
 
 /**
- * The English text of every code that is not a reason: the words English users saw before codes existed. The main
- * process builds every coded failure from it. Not `as const`: the Arabic dictionary must be able to hold other strings.
+ * English messages for fixed, detail and port errors. Their string types also allow translated messages.
  */
 export const ERROR_TEXT = {
   badRequest: 'That request is not valid',
@@ -79,6 +79,7 @@ export const ERROR_TEXT = {
   notFinished: 'This download is not finished',
   fileGone: 'The file is no longer there',
   folderGone: 'The folder is no longer there',
+  folderNotFixed: "Fetchly cannot use this download's folder",
   closing: 'Fetchly is closing',
   pauseNotConfirmed: 'Could not confirm that the download stopped. It is still listed as running; try again.',
   cancelNotConfirmed: 'Could not confirm that the download stopped, so nothing was deleted. It is still in the list; try again.',

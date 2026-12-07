@@ -1,7 +1,7 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { readdirSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, join, win32 } from 'node:path';
+import { join, win32 } from 'node:path';
 import type { WireCookie } from '../../shared/protocol';
 import type { Job } from '../../shared/types';
 import { GENERIC_FAILURE, UNSUPPORTED_SITE, WEB_PAGE } from '../appReason';
@@ -9,6 +9,7 @@ import { killTree } from '../killTree';
 import type { CookieFiles } from '../logins/cookieFile';
 import { safeClassify } from '../logins/safeReason';
 import type { ProbeHeaders } from '../probe';
+import { isFixedDir, isFullyQualified } from '../reservedDir';
 import { downloadArgs, heightProbeArgs, plainFileArgs } from '../ytdlp/args';
 import { classifyError, parseLine, parseProbe, type Classified } from '../ytdlp/parse';
 import type { Engine, EngineEvent, EngineListener, StartContext } from './engine';
@@ -66,12 +67,21 @@ const PARTIAL_RESTS = [
   /^\.f\d+\.[a-z0-9]{1,5}$/iu,
 ];
 
-/** After `<baseName>`, the rest of a finished download's name. */
+/** Extensions eligible for the folder scan when yt-dlp reports no path. */
 const FINISHED_REST = /^\.(?:mp4|mkv|webm|m4a|mp3|opus|ogg|flac|wav|mov)$/iu;
 
 /** True when `fileName` begins with `baseName`, ignoring letter case (Windows names). */
 function startsWithBase(fileName: string, baseName: string): boolean {
   return fileName.length > baseName.length && fileName.slice(0, baseName.length).toLowerCase() === baseName.toLowerCase();
+}
+
+/** A reported file must be in the job's folder and have its base name plus one extension. */
+function matchesReportedFile(job: MediaJob, path: string): boolean {
+  if (!isFullyQualified(path) || /[\\/]$/u.test(path)) return false;
+  const dir = win32.dirname(path);
+  if (dir === path || win32.resolve(dir) !== win32.resolve(job.dir)) return false;
+  const name = win32.basename(path);
+  return startsWithBase(name, job.baseName) && /^\.[A-Za-z0-9]{1,10}$/u.test(name.slice(job.baseName.length));
 }
 
 /**
@@ -230,12 +240,10 @@ export class MediaEngine implements Engine {
     return stopping;
   }
 
-  /**
-   * Stops the job, then deletes exactly its partial files. Rejects, deleting nothing, when the stop fails. A plain-file
-   * job's partial files are exactly `<fileName>.part` and `<fileName>.ytdl` (C27).
-   */
   async discard(job: Job): Promise<void> {
     await this.stop(job.id);
+    // Leave partials behind if cleanup could delete another folder's files.
+    if (!isFixedDir(job.dir)) return;
     if (job.kind === 'file') {
       if (job.fileName === null) return;
       for (const name of [`${job.fileName}.part`, `${job.fileName}.ytdl`]) {
@@ -445,7 +453,7 @@ export class MediaEngine implements Engine {
         quality: job.quality,
         preferMp4Max1080: ctx.settings.preferMp4Max1080,
         subtitleLangs: job.subtitleLangs,
-        // yt-dlp runs in os.tmpdir(). Resolve \folder and \\host here on the same drive as the folder check.
+        // Resolve the output folder in the main process before launching yt-dlp in the temp folder.
         dir: win32.resolve(job.dir),
         baseName: job.baseName,
         ffmpegPath: this.ffmpegPath,
@@ -497,8 +505,9 @@ export class MediaEngine implements Engine {
       if (stdoutBuf !== '') onLine(stdoutBuf);
       if (entry.stopping !== null) return release(null);
       if (code !== 0) return release({ jobId: job.id, type: 'error', ...classify(stderr, cookies) });
-      const done = file ?? this.findFinished(job);
-      if (done) return release({ jobId: job.id, type: 'done', fileName: basename(done.path), actualHeight: done.height });
+      if (file === null) file = this.findFinished(job);
+      else if (!matchesReportedFile(job, file.path)) file = null;
+      if (file) return release({ jobId: job.id, type: 'done', fileName: win32.basename(file.path), actualHeight: file.height });
       release({ jobId: job.id, type: 'error', outcome: 'failed', reason: 'finished without a file', retryable: false });
     });
   }
