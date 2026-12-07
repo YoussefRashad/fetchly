@@ -33,14 +33,33 @@
   (`extension/src/lib/candidates.ts`, `onSendHeaders` and `onHeadersReceived`). Confirm the performance expectation in M11.
 - **yt-dlp output names fixed.** Both `downloadArgs` and `plainFileArgs` pass the joined folder and name through
   `literalTemplate` in `src/main/ytdlp/args.ts`. See the [literal names plan](docs/plans/2026-12-05-ytdlp-literal-names.md).
-- **Media completion fixed.** `matchesReportedFile` checks the reported folder, literal base name and single extension
+- **Media report spelling fixed.** `matchesReportedFile` checks the reported folder, exact base name and single extension
   (`src/main/engines/media.ts:79`). `isBaseName` already rejects Windows-forbidden characters in stored media basenames
   (`src/main/jobs/validate.ts:83`).
-- **Open · plain-file names.** yt-dlp rewrites a trailing U+0085 to `#`. The plain-file completion check looks for
-  the original name (`src/main/engines/media.ts:581`). Normalize new names in `sanitizeFileName` before collision
-  checks and reject stored names yt-dlp would rewrite before plain-file launch. Test `Clip.pdf` followed by U+0085 alongside `Clip.pdf#`.
-- **Open · aria2 file names.** `aria2.addUri` passes the stored file name as `out` (`src/main/engines/file.ts:140`).
-  aria2 can substitute `${…}` there. Handle stored names containing `${` before sending `out`.
+- **Review 4 #1 · missing reported file.** A matching `after_move` path can still finish a job after the file is moved.
+  Check for a regular file before emitting `done` and test removal before close with zero marks (`src/main/engines/media.ts:578`).
+- **Review 4 #2 · empty path report.** `parseLine` drops an empty `FETCHLY_FILE` path (`src/main/ytdlp/parse.ts:98`).
+  Preserve an invalid-report result through close so a different file cannot be adopted and marked by the fallback scan
+  (`src/main/engines/media.ts:576`). Test with an eligible file already present.
+- **Review 4 #3 · aria2 file names.** A new server-supplied name or a restored name can contain `${…}`, which aria2
+  substitutes in `out` (`src/main/engines/file.ts:140`). Handle new names before collision checks and stored names before RPC.
+- **Review 4 #4 · signed-in plain-file names.** yt-dlp rewrites a trailing U+0085 to `#`. Completion checks the
+  original name (`src/main/engines/media.ts:649`). Normalize new names in `sanitizeFileName` before collision checks
+  and reject affected stored names before plain-file launch. Test U+0085 alongside a genuine trailing `#`.
+- **Review 4b #5 · unpaired UTF-16 surrogates.** A folder or name containing an isolated surrogate can reach the
+  child as U+FFFD. Reject ill-formed folders before filesystem access, normalize new names before collision checks
+  and refuse affected restored names at start while keeping their rows loadable (`src/main/reservedDir.ts:191`).
+- **Review 4b #6 · Windows device names.** The reserved-name check misses superscript ¹, ² and ³ in names such as
+  `COM¹` and `LPT².pdf`. Cover these digits for new names and check restored names before launch (`src/main/naming.ts:4`).
+- **Review 4b #7 · synchronous spawn failures.** A cookie-free spawn throw releases inside `Queue.commit()` and can
+  re-enter scheduling until a large restored batch exhausts the stack (`src/main/engines/media.ts:372`). Drain scheduling
+  iteratively and test a failing batch followed by a healthy job. Work-folder creation failures already defer release.
+- **Stored name collisions.** Folder identity protects new reservations. Older jobs that already share a name can
+  still point to the same file, including on Remove with File. Address existing rows separately (`src/main/jobs/queue.ts:855`).
+- **Greek filename collisions.** JavaScript lowercasing keeps `σ` and `ς` distinct where Windows can treat them as
+  one name. Account for both in reservation and disk checks (`src/main/naming.ts:85`).
+- **Work-folder leftovers.** A non-empty work folder from an earlier run stays reserved. The startup sweep only
+  removes empty directories. Leave retained contents for manual inspection (`src/main/workFolder.ts:101`).
 - **Possible later migration.** Stored jobs and settings still load their original folder spellings
   (`src/main/jobs/validate.ts:155` and `:242`). Rejecting unfixed folders at load would require a migration
   that sets affected jobs aside with a notice.
@@ -115,8 +134,9 @@
   missing folder on its own under the final path of the nearest existing folder, refuses a name that lstat does not
   report as a plain folder, and queues the folder only once it exists, passes the reserved check again and resolves
   to the folder made (A5 re-review BLOCKING 2 and NON-BLOCKING 3). The queue still keeps the pathname: a junction in
-  it retargeted to `tmp/` after Add sends the download there. Replacing an existing real folder of the final
-  path with a link during Add is also possible for someone who can retarget the user's junctions.
+  it retargeted to `tmp/` after Add sends the download there. A junction retargeted to a yt-dlp work folder after
+  the start check can likewise put downloaded files in yt-dlp's working folder. Replacing an existing real folder
+  of the final path with a link during Add is also possible for someone who can retarget the user's junctions.
   The owner accepted these four residuals from the Codex review of `1f9eb00` on 2026-12-05.
 
   - If a junction on the path to Fetchly's `userData` parent moves to the ordinary parent between planning and mkdir,

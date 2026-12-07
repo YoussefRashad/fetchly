@@ -188,7 +188,7 @@ Invariants: atomic writes; strict validation from known keys; an invalid file is
 ## 3. Tool downloads and process supervision
 
 Files: `src/main/binaries.ts`, `src/main/strays.ts`, `src/main/toolGate.ts`, `src/main/engines/*`,
-`src/main/engineHost.ts`. Details: `docs/integrations/`.
+`src/main/engineHost.ts`, `src/main/workFolder.ts`. Details: `docs/integrations/`.
 
 Invariants:
 - Tools come only from their GitHub release pages and are SHA-256 checked before extraction (aria2 against the

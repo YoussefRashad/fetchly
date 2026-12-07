@@ -22,8 +22,8 @@ a stream, cookies may appear on ffmpeg's command line. File lifetime and cleanup
 
 | Call | Arguments | Timeout |
 |---|---|---|
-| Link probe (`probeArgs`) | `-J --flat-playlist --no-warnings [--add-headers Referer:<r>] [--add-headers User-Agent:<ua>] -- <url>`, run with `spawn`, 64 MiB stdout cap | 30 s; on "unsupported site" or a generic direct link, falls back to an HTTP Range probe (20 s) |
-| Height probe (`heightProbeArgs`) | `-J --no-playlist --no-warnings [--cookies <path>] --ignore-config [--no-cache-dir] [--add-headers Referer:<r>] [--add-headers User-Agent:<ua>] -- <url>`, before a Best download with no known height. The probe passes `--ignore-config` exactly once, with or without a cookie file. | 30 s |
+| Link probe (`probeArgs`) | `-J --flat-playlist --no-warnings [--cookies <path>] --ignore-config [--no-cache-dir] [--add-headers Referer:<r>] [--add-headers User-Agent:<ua>] -- <url>`, run with `spawn`, 64 MiB stdout cap | 30 s; on "unsupported site" or a generic direct link, falls back to an HTTP Range probe (20 s) |
+| Height probe (`heightProbeArgs`) | `-J --no-playlist --no-warnings [--cookies <path>] --ignore-config [--no-cache-dir] [--add-headers Referer:<r>] [--add-headers User-Agent:<ua>] -- <url>`, before a Best download with no known height. Both probes pass `--ignore-config` exactly once, with or without a cookie file. | 30 s |
 | Download (`downloadArgs`) | `--no-playlist --newline --progress --no-warnings --continue --no-overwrites --retries 3`, `--ffmpeg-location`, `-o <literal dir\base>.%(ext)s`, with `inFolder` concatenating the folder and base name and `literalTemplate` escaping the result, a `FETCHLY_PROGRESS` progress template, `--print after_move:FETCHLY_FILE ...`, format and merge flags, optional subtitles and `--limit-rate`, `--ignore-config` on every download, then the optional `--add-headers Referer:<r>` and `--add-headers User-Agent:<ua>` elements, then `-- <url>` | none (stopped by the user or the queue) |
 
 **Plain-file mode.** For a file job that used cookies, `plainFileArgs` runs yt-dlp on one
@@ -46,14 +46,32 @@ those rules. Add also applies its stricter spelling check, which excludes `$` an
 
 Add checks the selected folder before joining a playlist title, then checks the resulting folder. Add and
 Settings save return `chooseFolder` for a folder that fails `isFixedDir`. Older settings and jobs still load.
-On any start, `composeExtras` fails a job with an unfixed folder before sign-in or engine launch. Open Folder,
-opening a finished file and removing it from disk return `folderNotFixed` before accessing the path. See the
-[job lifecycle](../business-rules/job-lifecycle.md#queue-rules) for action precedence and recovery.
+For an unfixed stored folder, Open Folder, opening a finished file and removing it from disk return `folderNotFixed`
+before accessing the path. See the [job lifecycle](../business-rules/job-lifecycle.md#queue-rules) for action precedence and recovery.
 
 Before building `-o` for media or plain files, the main process resolves the fixed folder with `win32.resolve(job.dir)`.
-The media engine runs yt-dlp in the system temp folder, where yt-dlp writes its format-test files.
-Fetchly spawns it with `windowsHide`, no shell, stdin ignored, and `PYTHONIOENCODING=utf-8`, `PYTHONUTF8=1`.
+The media engine spawns yt-dlp with `windowsHide`, no shell, stdin ignored, `PYTHONIOENCODING=utf-8` and `PYTHONUTF8=1`.
 It keeps up to 64 KB of stderr.
+
+Fetchly creates one empty `ytdlp-work-` folder with a random six-character ASCII alphanumeric suffix under its data
+folder on first use. Pasted-link and browser probes, height checks, downloads and all three tools’ version checks
+share it for that app run. On Windows, yt-dlp looks for a JavaScript runtime in its working folder before searching
+`PATH`. A fresh folder keeps existing downloads and shared temp files out of that lookup. yt-dlp writes its
+format-test files there. If creation fails, the launch stops before writing cookies or starting a child. The link
+probe rejects with `ProbeError(STOPPED_EARLY)` and `runVersion` returns `null`. The media engine releases the job
+on the next event-loop turn with `download failed`, retryable only for a signed-in run. A stop before that callback
+releases the job without a failure event.
+
+Add returns `chooseFolder` for a selected or playlist folder that resolves to a current or earlier work folder.
+It also refuses a missing component it would create with a work-folder name directly under the data folder,
+including aliases, or under a parent of unknown identity. A subfolder inside an existing work folder is allowed.
+At every job start, `composeExtras` checks the fixed-folder rule and work-folder identity before sign-in or engine
+dispatch. Both Add and start refuse the destination if the data folder cannot be listed or either identity in a
+work-folder comparison is unknown. Start throws `ExtrasError(FOLDER_NOT_FIXED)`, which the queue records as a final failure.
+
+After startup cleanup confirms that stray tools are gone, `sweepWorkFolders` uses non-recursive `rmdir` on earlier
+matching plain directories. The current folder, links, files and non-empty directories stay in place. If stray
+cleanup is unconfirmed, the sweep skips all work folders.
 
 ffmpeg is never called for media directly: yt-dlp uses it through `--ffmpeg-location` to merge, extract audio or
 remux. Video above 1080p is never re-encoded. The app runs `ffmpeg -version` only to check the install.
@@ -87,10 +105,17 @@ last. Ties keep the extension's order.
 `parseLine` reads the progress lines, the final file line and `[Merger]` / `[ExtractAudio]` lines (shown as
 merging). On exit 0, `matchesReportedFile` checks the media `after_move` path. It must be fully qualified, name
 a file below the root and have no trailing separator. Its resolved parent must exactly equal the resolved job folder.
-The leaf must match the literal base name (case-insensitive) plus one extension of 1–10 ASCII letters or digits.
-For example, a reported `Clip.avi` can finish a job named `Clip`. A mismatch fails the job with `finished without a file`,
-without a retry, folder scan or Mark-of-the-Web. Only an absent report triggers `findFinished`, which looks for
-a regular `<base>.<media ext>` file using its existing extension list.
+The leaf must start with the job’s exact base name, followed by one extension of 1–10 ASCII letters or digits
+or the exact fallback `unknown_video`. For `Clip`, a report of `Clip.MP4`, `Clip.avi` or `Clip.unknown_video`
+qualifies. A parsed path that fails the check ends the job with `finished without a file`, without a retry, scan
+or Mark-of-the-Web. If `parseLine` supplied no file path, `findFinished` scans for a regular file with a known media extension.
+
+The scan and media Cancel use the job’s exact base, a lowercase extension and yt-dlp’s marker spelling, including
+`f` in `.f137.mp4`, `.part`, `.ytdl`, `.part.ytdl`, `.part-Frag1` and `.part-Frag1.part`. A case variant qualifies
+only if `lstat` on both spellings identifies regular files with equal, nonzero volume and file IDs. Fetchly uses the
+expected spelling once. If listed names differ only in extension case and cannot all be proven to name one file,
+Fetchly skips the whole group. For example, in a case-sensitive folder, a lone `Clip.MP4.part` from an uppercase
+source extension survives Cancel. A lone `Clip.MP4` with no printed path yields `finished without a file`.
 
 ## Errors and retries
 

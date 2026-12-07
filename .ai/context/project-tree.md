@@ -31,6 +31,7 @@ extension --HTTP POST 127.0.0.1:<port>--> main (local server)
 | `queueLifecycle.ts` | Creates, wires and disposes the queue in one owned order; auto-resume |
 | `engineHost.ts` | aria2 daemon start, retry and restart (single-flight) |
 | `engines/media.ts` | yt-dlp supervision (spawn, progress, stop, cancel) |
+| `workFolder.ts` | Creates the per-run working folder for yt-dlp and version checks, identifies reserved destinations and sweeps empty work folders from earlier runs |
 | `engines/file.ts` | aria2 daemon and JSON-RPC client |
 | `engines/engine.ts` | Engine interface shared by both |
 | `ytdlp/args.ts`, `ytdlp/parse.ts` | yt-dlp argument building and output parsing |

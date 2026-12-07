@@ -32,13 +32,18 @@ apply. `probing`, `downloading` and `merging` are active: they hold a queue slot
 - At most `maxConcurrent` active jobs (1 to 8, default 3), counted across all playlists, not per playlist.
 - A playlist is a group whose items are separate jobs: each can be paused, cancelled and retried alone. A group
   verb (`pause`, `resume`, `cancel`, `Queue.group`) runs the same verb on every item of the group.
+- Add checks disk entries and names claimed by non-skipped jobs or by playlist folders in their parent. Two folder
+  spellings share claims if their resolved, lowercased paths match or `folderIdentity` matches (volume and file IDs
+  of the nearest existing folder, plus any folded missing components). This covers junctions and short-name aliases.
+  If either identity is `null`, the queue counts the claim, so the new name may get ` (2)`.
 - Automatic retry: a retryable failure with fewer than 3 attempts goes back to `queued` with reason
   "retrying (n/3)", after 5 s, 20 s, then 60 s. A final error fails the job with its reason.
 - `usesYtdlp(job)` selects the media engine for every media job and for a file job with `oneShotLogin`.
   Other file jobs use aria2.
-- On start, resume, retry and auto-resume, `composeExtras` checks the [fixed folder rule](../integrations/yt-dlp.md#download-folders)
-  before sign-in. An unfixed stored folder throws `ExtrasError(FOLDER_NOT_FIXED)`. With a fixed folder, a missing
-  one-shot sign-in after restart still fails the job and keeps its partial data. The user can resend the link.
+- On start, resume, retry and auto-resume, `composeExtras` checks the [download folder](../integrations/yt-dlp.md#download-folders)
+  before sign-in. It throws `ExtrasError(FOLDER_NOT_FIXED)` for an unfixed folder or a destination that cannot be
+  distinguished from a work folder. If the folder passes, a missing one-shot sign-in after restart still fails the
+  job and keeps its partial data. The user can resend the link.
 - If `extrasFor` throws, the queue moves the job `queued → probing → failed` and records the `ExtrasError` reason
   (or `could not start the download` for another exception). The queue skips the engine and automatic retries,
   frees the slot and preserves `attempts`. Manual Retry resets it to zero before this check. The
@@ -46,8 +51,8 @@ apply. `probing`, `downloading` and `merging` are active: they hold a queue slot
 - Pause frees the slot only after the engine confirms the stop; otherwise the user is told the pause was not
   confirmed and the job keeps its slot.
 - A finished file gets Mark-of-the-Web before the job shows as `done`. Media completion first checks the reported
-  folder, base name and extension. A mismatch fails with `finished without a file` before marking. Only a missing
-  report triggers the [folder scan](../integrations/yt-dlp.md#output-parsing).
+  folder, base name and extension. A mismatched parsed path fails with `finished without a file` before marking.
+  If the parser supplied no path, the engine tries the [folder scan](../integrations/yt-dlp.md#output-parsing).
 - For an unfixed stored folder, Open Folder returns `folderNotFixed` in any state. Open File still returns
   `notFinished` unless the job is done and has a file name. At that point both Open File and Remove with File
   return `folderNotFixed` before touching the path. The job stays listed. Plain Remove can still clear a terminal
