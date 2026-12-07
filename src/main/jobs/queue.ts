@@ -5,7 +5,7 @@ import { ERROR_TEXT, SAVE_FAILED_PREFIX } from '../../shared/errors';
 import type { AddRequest, Group, GroupVerb, Job, JobVerb, Result, Settings, Snapshot } from '../../shared/types';
 import { ExtrasError, type Engine, type EngineEvent, type RunExtras } from '../engines/engine';
 import { dirKey, folderName, freeName, itemBaseName, nameConflicts } from '../naming';
-import { isFixedDir } from '../reservedDir';
+import { folderIdentity, isFixedDir } from '../reservedDir';
 import { ACTIVE, canApply, transition, type JobEvent } from './state';
 import type { Store } from './store';
 import { isUsableDoneName } from './validate';
@@ -63,6 +63,7 @@ export interface Finished {
 }
 
 export interface QueueDeps {
+  folderIdentity?: (dir: string) => string | null;
   store: Store;
   media: Engine;
   /** setRateLimit resolves true only when aria2 confirmed the limit; any other outcome counts as not sent. */
@@ -118,6 +119,7 @@ export class Queue {
   private groups: Group[];
   private settings: Settings;
   private readonly store: Store;
+  private readonly folderIdentity: (dir: string) => string | null;
   private readonly media: Engine;
   private readonly file: QueueDeps['file'];
   private readonly markDownloaded: (path: string, url: string) => void;
@@ -153,6 +155,7 @@ export class Queue {
 
   constructor(deps: QueueDeps) {
     this.store = deps.store;
+    this.folderIdentity = deps.folderIdentity ?? folderIdentity;
     this.media = deps.media;
     this.file = deps.file;
     this.markDownloaded = deps.markDownloaded ?? (() => undefined);
@@ -226,13 +229,20 @@ export class Queue {
     };
     const probe = req.probe;
     const folders = new Map<string, FolderNames>();
+    const identities = new Map<string, string | null>();
+    const identity = (dir: string): string | null => {
+      const cached = identities.get(dir);
+      if (cached !== undefined) return cached;
+      const id = isFixedDir(dir) ? this.folderIdentity(dir) : null;
+      identities.set(dir, id);
+      return id;
+    };
     /** A free name in `dir`; when `claim`, it joins the claims for the next item of this call. */
     const name = (dir: string, stem: string, ext: string, claim = true): string => {
-      const key = dirKey(dir);
-      let names = folders.get(key);
+      let names = folders.get(dir);
       if (!names) {
-        names = { claims: this.claimsIn(key), disk: this.diskNames(dir) };
-        folders.set(key, names);
+        names = { claims: this.claimsIn(dir, identity), disk: this.diskNames(dir) };
+        folders.set(dir, names);
       }
       const known = names;
       const free = freeName(stem, ext, (n) => nameConflicts(n, known.claims, known.disk));
@@ -841,16 +851,23 @@ export class Queue {
     }, forget);
   }
 
-  /** Names held in the folder with this key: every listed job that is not skipped, and every playlist folder in it. */
-  private claimsIn(key: string): string[] {
+  /** Reserve names in the same folder, including folders whose identity is uncertain. */
+  private claimsIn(dir: string, identity: (path: string) => string | null): string[] {
+    const key = dirKey(dir);
+    const sameFolder = (other: string): boolean => {
+      if (!isFixedDir(other) || dirKey(other) === key) return true;
+      const incoming = identity(dir);
+      const existing = identity(other);
+      return incoming === null || existing === null || incoming === existing;
+    };
     const claims: string[] = [];
     for (const j of this.jobs) {
-      if (j.state === 'skipped' || dirKey(j.dir) !== key) continue;
+      if (j.state === 'skipped' || !sameFolder(j.dir)) continue;
       const held = j.kind === 'media' ? j.baseName : j.fileName;
       if (held !== null) claims.push(held);
     }
     for (const g of this.groups) {
-      if (dirKey(win32.dirname(g.dir)) === key) claims.push(win32.basename(g.dir));
+      if (!isFixedDir(g.dir) || sameFolder(win32.dirname(g.dir))) claims.push(win32.basename(g.dir));
     }
     return claims;
   }

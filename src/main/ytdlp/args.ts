@@ -68,18 +68,17 @@ export function cookieRunArgs(path: string): string[] {
   return ['--cookies', path, '--ignore-config', '--no-cache-dir'];
 }
 
-/** cookieRunArgs for a cookie file's path; nothing for null (no cookies). */
-const cookieArgs = (path: string | null): string[] => (path === null ? [] : cookieRunArgs(path));
+/** Probes ignore user configuration whether signed in or not. */
+const probeRunArgs = (path: string | null): string[] => (path === null ? ['--ignore-config'] : cookieRunArgs(path));
 
 /** Flat JSON of a link; `--` so a link can never be read as an option. `cookiePath`: the run's cookie file (A5). */
 export function probeArgs(url: string, headers: ProbeHeaders | null, cookiePath: string | null = null): string[] {
-  return ['-J', '--flat-playlist', '--no-warnings', ...cookieArgs(cookiePath), ...headerArgs(headers), '--', url];
+  return ['-J', '--flat-playlist', '--no-warnings', ...probeRunArgs(cookiePath), ...headerArgs(headers), '--', url];
 }
 
 /** Full JSON of one video for a Best download's height check. Always ignores yt-dlp config, with or without cookies. */
 export function heightProbeArgs(url: string, headers: ProbeHeaders | null, cookiePath: string | null = null): string[] {
-  const runArgs = cookiePath === null ? ['--ignore-config'] : cookieRunArgs(cookiePath);
-  return ['-J', '--no-playlist', '--no-warnings', ...runArgs, ...headerArgs(headers), '--', url];
+  return ['-J', '--no-playlist', '--no-warnings', ...probeRunArgs(cookiePath), ...headerArgs(headers), '--', url];
 }
 
 export interface DownloadOptions {

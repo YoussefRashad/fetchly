@@ -116,6 +116,13 @@ function locate(dir: string, fs: DirFs): Located {
   }
 }
 
+/** Volume, file id and folded missing components, or null when the folder cannot be identified. */
+export function folderIdentity(dir: string, fs: DirFs = nodeDirFs): string | null {
+  if (!isFixedDir(dir)) return null;
+  const found = locate(dir, fs);
+  return found.kind === 'unknown' ? null : JSON.stringify([String(found.dev), String(found.ino), ...found.missing]);
+}
+
 function sameParts(a: readonly string[], b: readonly string[]): boolean {
   return a.length === b.length && a.every((part, i) => part === b[i]);
 }

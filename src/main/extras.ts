@@ -31,9 +31,9 @@ export const noSignIn: SignInStep = (job) => {
  * Checks the stored folder before requesting sign-in, then reads the headers if sign-in succeeds.
  * Returns null when the referer, the User-Agent and the cookies are all null; otherwise the three as one RunExtras.
  */
-export function composeExtras(signIn: SignInStep): (job: Job) => RunExtras | null {
+export function composeExtras(signIn: SignInStep, isWorkFolder?: (dir: string) => boolean): (job: Job) => RunExtras | null {
   return (job) => {
-    if (!isFixedDir(job.dir)) throw new ExtrasError(FOLDER_NOT_FIXED);
+    if (!isFixedDir(job.dir) || isWorkFolder?.(job.dir)) throw new ExtrasError(FOLDER_NOT_FIXED);
     const cookies = signIn(job);
     const { referer, userAgent } = headersFor(job);
     if (referer === null && userAgent === null && cookies === null) return null;

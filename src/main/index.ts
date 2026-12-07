@@ -29,6 +29,7 @@ import { shellStrings } from './shellStrings';
 import { killStrays } from './strays';
 import { ToolGate } from './toolGate';
 import { goneIfCurrent, showRecovered } from './windowRecovery';
+import { createWorkFolder, isWorkFolder, sweepWorkFolders } from './workFolder';
 
 let win: BrowserWindow | null = null;
 let tray: Tray | null = null;
@@ -93,6 +94,7 @@ function send(channel: string, ...args: unknown[]): void {
 
 async function main(): Promise<void> {
   const userData = app.getPath('userData');
+  const getWorkFolder = createWorkFolder(userData);
   const store = new Store(userData, app.getPath('downloads'));
   const loaded = store.load();
   let settings: Settings = loaded.settings;
@@ -124,7 +126,7 @@ async function main(): Promise<void> {
   flushPairings = () => pairing.flush();
 
   const binDir = join(userData, 'bin');
-  const binaries = new Binaries(binDir);
+  const binaries = new Binaries(binDir, { getWorkFolder });
   // The start-up cleanup ends every tool started from binDir; the window's own tool runs
   // (probe, version check, yt-dlp update) wait for it instead of being ended by it.
   const tools = new ToolGate();
@@ -164,7 +166,7 @@ async function main(): Promise<void> {
     initial: loaded.snapshot,
     settings: () => settings,
     engines: (daemon) => ({
-      media: new MediaEngine({ command: binaries.path('yt-dlp'), prefixArgs: [] }, binaries.path('ffmpeg'), { cookieFiles }),
+      media: new MediaEngine({ command: binaries.path('yt-dlp'), prefixArgs: [] }, binaries.path('ffmpeg'), { cookieFiles, getWorkFolder }),
       file: new FileEngine(daemon.rpc, { daemonAlive: () => daemon.alive() }),
     }),
     send,
@@ -178,7 +180,7 @@ async function main(): Promise<void> {
     },
     markDownloaded: (path, url) => void markFromInternet(path, url),
     // A5's sign-in step: a job added with a one-shot sign-in starts with the cookies held for it, or fails when none are.
-    extrasFor: a5Extras(oneShot),
+    extrasFor: a5Extras(oneShot, (dir) => isWorkFolder(dir, userData)),
     // Only the current queue's lists drop the held cookies of removed and done jobs (C21).
     retainOneShot: (jobs) => oneShot.retain(jobs),
   });
@@ -186,8 +188,12 @@ async function main(): Promise<void> {
   const engines = new EngineHost<Queue>({
     toolsInstalled: async () => (await binaries.status()).every((b) => b.installed),
     // A previous run that was killed may have left its tools writing to the partial files. Once they are gone, the
-    // cookie files they may have left in tmp/ are swept too (C29); no cookie probe runs during it (tools.shared).
-    killStrays: () => tools.exclusive(killThenSweep(() => killStrays(binDir), cookieFiles.sweep)),
+    // sweep their cookies and empty work folders before releasing the tool gate.
+    killStrays: () => tools.exclusive(killThenSweep(
+      () => killStrays(binDir),
+      cookieFiles.sweep,
+      () => sweepWorkFolders(userData, getWorkFolder),
+    )),
     startAria2: () => startAria2(binaries.path('aria2c'), join(userData, 'aria2')),
     createQueue: lifecycle.createQueue,
     wireQueue: lifecycle.wireQueue,
@@ -209,6 +215,7 @@ async function main(): Promise<void> {
         exe: () => ({ command: binaries.path('yt-dlp'), prefixArgs: [] }),
         fetch,
         cookieFiles,
+        getWorkFolder,
       }),
       now: serverDeps.now,
       setTimer: serverDeps.setTimer,
@@ -263,7 +270,7 @@ async function main(): Promise<void> {
       if (tray) refreshTray(tray, trayActions, lang());
     },
     validateUrl,
-    probe: (url) => tools.shared(() => probeUrl(url, { command: binaries.path('yt-dlp'), prefixArgs: [] })),
+    probe: (url) => tools.shared(() => probeUrl(url, { command: binaries.path('yt-dlp'), prefixArgs: [] }, undefined, undefined, { getWorkFolder })),
     binaries: {
       status: () => tools.shared(() => binaries.status()),
       ensureAll: (onProgress) => binaries.ensureAll(onProgress),
@@ -319,6 +326,7 @@ async function main(): Promise<void> {
     oneShot,
     reservedDir: tmpDir,
     appDataDir: userData,
+    getWorkFolder,
     confirmPortChange: async (count) => {
       const t = shellStrings(lang());
       const options: MessageBoxOptions = {

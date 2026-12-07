@@ -32,6 +32,7 @@ import { copyQuality, everyPosition, isAbsoluteDir, isLangList, isQuality } from
 import { folderName, sanitizeFileName } from './naming';
 import { InvalidUrl, ProbeError } from './probe';
 import { isFixedDir, isReservedDir, makeDownloadDir, touchesAppData } from './reservedDir';
+import { isWorkFolder, wouldCreateWorkFolder } from './workFolder';
 import { FOUR_PAIRED_TEXT, NOT_LISTENING_TEXT, type PairingStore } from './server/pairing';
 import type { RunningServer } from './server/server';
 import { MAX_HEIGHTS } from './ytdlp/parse';
@@ -84,15 +85,14 @@ export interface HandlerDeps {
   /** A5 C19: holds a hand-off's one-shot cookies for the job `add` makes from it (main memory only). */
   oneShot: Pick<OneShot, 'hold'>;
   /**
-   * A5 review A5-09: the folder of the cookie files (`tmp/`), which the sweep empties of jar-named files; `add` refuses it
-   * as a download folder (`chooseFolder`), so no download lands there. Absent: nothing is reserved.
+   * Add refuses the cookie folder (`tmp/`) as a download destination.
    */
   reservedDir?: string;
   /**
-   * Fetchly's data folder (userData): `add` refuses it and any folder standing where the store writes its files
-   * (`touchesAppData`), so a download or a folder made for one never breaks a save. Absent: not checked.
+   * Add checks the destination against this folder, its store paths and the work directories.
    */
   appDataDir?: string;
+  getWorkFolder?: () => string;
 }
 
 /** An `add` for a hand-off that is not open and shown any more (A3, plan 10); a reason the window translates. */
@@ -292,9 +292,12 @@ export function createHandlers(deps: HandlerDeps) {
         }
         const reserved = deps.reservedDir;
         if (reserved !== undefined && folders.some((folder) => isReservedDir(folder, reserved))) return fail('chooseFolder');
-        // The data folder itself, or a folder where a store file goes (a playlist titled `jobs.json.tmp`): refused too.
         const appData = deps.appDataDir;
-        if (appData !== undefined && folders.some((folder) => touchesAppData(folder, appData))) return fail('chooseFolder');
+        if (appData !== undefined && folders.some((folder) =>
+          touchesAppData(folder, appData) ||
+          isWorkFolder(folder, appData, undefined, deps.getWorkFolder) ||
+          wouldCreateWorkFolder(folder, appData)
+        )) return fail('chooseFolder');
         if (!isLangList(req.subtitleLangs)) return fail('subtitleLangs');
         let quality: Quality | null = null;
         if (probe.kind !== 'file') {

@@ -63,9 +63,16 @@ export const ARIA2_ZIP_SHA256 = '67d015301eef0b612191212d564c5bb0a14b5b9c4796b76
 const NAMES: BinName[] = ['yt-dlp', 'ffmpeg', 'aria2c'];
 const VERSION_FLAG: Record<BinName, string> = { 'yt-dlp': '--version', ffmpeg: '-version', aria2c: '--version' };
 
-function runVersion(name: BinName, path: string): Promise<string | null> {
+function runVersion(name: BinName, path: string, getWorkFolder?: () => string): Promise<string | null> {
   return new Promise((resolve) => {
-    execFile(path, [VERSION_FLAG[name]], { timeout: 10000, windowsHide: true }, (err, stdout) => {
+    if (!getWorkFolder) return resolve(null);
+    let cwd: string;
+    try {
+      cwd = getWorkFolder();
+    } catch {
+      return resolve(null);
+    }
+    execFile(path, [VERSION_FLAG[name]], { cwd, timeout: 10000, windowsHide: true }, (err, stdout) => {
       const first = err ? '' : (stdout.split(/\r?\n/u)[0]?.trim() ?? '');
       resolve(first === '' ? null : first);
     });
@@ -150,6 +157,7 @@ function extractMember(name: BinName, zipPath: string, member: string, dest: str
 }
 
 export interface BinariesOptions {
+  getWorkFolder?: () => string;
   fetchImpl?: typeof fetch;
   versionOf?: (name: BinName, path: string) => Promise<string | null>;
   aria2Sha256?: string;
@@ -170,7 +178,7 @@ export class Binaries {
     opts: BinariesOptions = {},
   ) {
     this.fetchImpl = opts.fetchImpl ?? fetch;
-    this.versionOf = opts.versionOf ?? runVersion;
+    this.versionOf = opts.versionOf ?? ((name, path) => runVersion(name, path, opts.getWorkFolder));
     this.aria2Sha256 = opts.aria2Sha256 ?? ARIA2_ZIP_SHA256;
     this.createWrite = opts.createWrite ?? ((path) => createWriteStream(path));
   }
