@@ -36,6 +36,19 @@
 - **Media report spelling fixed.** `matchesReportedFile` checks the reported folder, exact base name and single extension
   (`src/main/engines/media.ts:79`). `isBaseName` already rejects Windows-forbidden characters in stored media basenames
   (`src/main/jobs/validate.ts:83`).
+- **Review 6 #4 · interrupted writers (medium).** After a failed `killStrays`, a new engine can have no
+  local record of a writer that is still active. Separate cancelling the row from permission to discard files
+  and release the name. Exercise a surviving writer in `tests/jobs/queue.test.ts:3290-3303` and check
+  `src/main/jobs/queue.ts:457-465` and both engines' stop paths.
+- **Review 6 #5 · test executable lookup (medium).** `tests/reservedDir.test.ts:576` launches bare
+  `powershell.exe` for drive discovery. Use the trusted system executable or avoid the child process.
+  Keep the second-drive check and cover a working directory containing a namesake.
+- **Review 6 #6 · playlist parent listing (low).** `tests/ipc.test.ts:2222` exercises the playlist only for a
+  child listing error. Inject both `ENOENT` and `EACCES` at the parent while adding a playlist. Check that
+  nothing is queued, the handoff survives and a later valid submission succeeds.
+- **Review 6 #7 · exhaustive validation (info).** Keep the binary and verb lists aligned with their unions
+  in `src/main/binaries.ts:64`, `tests/binaries.test.ts:494,514` and `src/main/ipc.ts:101-102,166`.
+  Derive them from exhaustive maps or require `Record<Union, true>` so new members fail typecheck until covered.
 - **Review 5 #7 · work-folder identity.** A literal `${` in the app data path can make unrelated downloads fail
   the folder comparison. Identify the app-owned folder directly from filesystem metadata. Keep the aria2
   spelling restriction on destinations and test a distinct ordinary download folder.
