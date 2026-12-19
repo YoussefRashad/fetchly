@@ -1,8 +1,9 @@
+import { MediaEngine } from '../../src/main/engines/media';
 import { cookie } from '../logins/fixtures';
 import { usesYtdlp } from '../../src/main/jobs/queue';
 import { createOneShot, oneShotSignIn } from '../../src/main/logins/oneShot';
 import { SIGN_IN_NOT_KEPT } from '../../src/main/extras';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -10,7 +11,7 @@ import { ExtrasError, type Engine, type EngineEvent, type EngineListener, type R
 import { composeExtras, noSignIn } from '../../src/main/extras';
 import { Queue, RETRY_DELAYS_MS, SAVE_RETRY_MS } from '../../src/main/jobs/queue';
 import type { QueueAdd } from '../../src/main/jobs/queue';
-import type { Store } from '../../src/main/jobs/store';
+import { Store } from '../../src/main/jobs/store';
 import { parseSnapshotFile } from '../../src/main/jobs/validate';
 import type { AddRequest, EntryReason, Group, Job, JobState, PlaylistEntry, Settings, Snapshot } from '../../src/shared/types';
 import { makeJob, makeSettings } from '../helpers';
@@ -4866,5 +4867,38 @@ describe('C20-C23 queue sign-in', () => {
     expect(media.started).toHaveLength(0);
     expect(file.started).toHaveLength(0);
     expect(loadedLastSave()?.jobs[0]?.state).toBe('failed');
+  });
+});
+
+describe('ownership at cancellation', () => {
+  it.each(['direct', 'group'])('keeps another playlist partial on %s cancellation of a skipped row', async mode => {
+    const folder = join(dir, 'Course');
+    mkdirSync(folder);
+    const partial = join(folder, '01 - Part 1.mp4.part');
+    writeFileSync(partial, 'paused bytes');
+    const groups = ['old', 'new'].map(id => ({ id, title: 'Course', dir: folder, url: 'https://example.com/list', createdAt: 1 }));
+    const skipped = makeJob({ dir: folder, groupId: 'old', index: 1, baseName: '01 - Part 1', state: 'skipped', reason: 'unavailable' });
+    const paused = makeJob({ dir: folder, groupId: 'new', index: 1, baseName: '01 - Part 1', state: 'paused' });
+    const engine = new MediaEngine({ command: 'unused', prefixArgs: [] }, 'unused');
+    const discard = vi.spyOn(engine, 'discard');
+    const q = new Queue({
+      initial: { groups, jobs: [skipped, paused] }, media: engine, file, straysCleared: true,
+      store: new Store(dir, dir), settings: makeSettings({ autoResumeOnStart: false }), extrasFor: () => null,
+    });
+    expect(await (mode === 'group' ? q.group('old', 'cancel') : q.job(skipped.id, 'cancel'))).toEqual(OK);
+    expect(discard).not.toHaveBeenCalled();
+    expect(q.snapshot()).toEqual({ jobs: [paused], groups: [groups[1]] });
+    expect(readFileSync(partial, 'utf8')).toBe('paused bytes');
+  });
+
+  it('does not discard a job skipped by the engine', async () => {
+    const q = build();
+    q.add(video());
+    const { id } = jobAt(q, 0);
+    media.emit(error(id, 'private', false, 'skipped'));
+    expect(jobAt(q, 0).state).toBe('skipped');
+    expect(await q.job(id, 'cancel')).toEqual(OK);
+    expect(media.discarded).toEqual([]);
+    expect(q.snapshot().jobs).toEqual([]);
   });
 });

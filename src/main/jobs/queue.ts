@@ -425,6 +425,8 @@ export class Queue {
   private async cancelVerb(id: string, announce: boolean): Promise<Result<null>> {
     const job = this.find(id);
     if (!job || job.state === 'done') return ok();
+    // Skipped rows hold no claim. Another download may already own this name.
+    if (job.state === 'skipped') return this.removeVerb(id, false);
     const wasTerminal = TERMINAL.has(job.state);
     this.cancelling.add(id);
     try {
