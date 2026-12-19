@@ -47,6 +47,12 @@ apply. `probing`, `downloading` and `merging` are active: they hold a queue slot
   "retrying (n/3)", after 5 s, 20 s, then 60 s. A final error fails the job with its reason.
 - `usesYtdlp(job)` selects the media engine for every media job and for a file job with `oneShotLogin`.
   Other file jobs use aria2.
+- Before sign-in or launch, the queue checks each destination against the installer directory and
+  its descendants. A match or uncertain identity fails the job with `FOLDER_NOT_FIXED`. A restored job
+  in this area can be cancelled after a confirmed stop, keeping files intact. Remove with File returns
+  `folderNotFixed` and retains the row. Plain Remove can still clear a terminal row.
+- An [unacknowledged aria2 add](../integrations/aria2.md#errors-retries-and-restart) holds the slot
+  and the filename while its daemon may still be writing. There is no automatic retry in that interval.
 - On start, resume, retry and auto-resume, `composeExtras` checks the [download folder](../integrations/yt-dlp.md#download-folders)
   before sign-in. It throws `ExtrasError(FOLDER_NOT_FIXED)` for an unfixed folder or a destination that cannot be
   distinguished from a work folder. If the folder passes, a missing one-shot sign-in after restart still fails the

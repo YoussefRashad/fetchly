@@ -49,6 +49,10 @@ Settings save return `chooseFolder` for a folder that fails `isFixedDir`. Older 
 For an unfixed stored folder, Open Folder, opening a finished file and removing it from disk return `folderNotFixed`
 before accessing the path. See the [job lifecycle](../business-rules/job-lifecycle.md#queue-rules) for action precedence and recovery.
 
+The [installer directory](tool-downloads.md#verification-and-install) and its descendants are reserved
+at Add and at each engine start. This includes existing aliases and missing folders under the tools directory.
+Open Folder checks that its fallback path still names a directory before opening it.
+
 Before building `-o` for media or plain files, the main process resolves the fixed folder with `win32.resolve(job.dir)`.
 The media engine spawns yt-dlp with `windowsHide`, no shell, stdin ignored, `PYTHONIOENCODING=utf-8` and `PYTHONUTF8=1`.
 It keeps up to 64 KB of stderr. Fetchly sets `YTDLP_NO_PLUGINS=1` for every yt-dlp child, including

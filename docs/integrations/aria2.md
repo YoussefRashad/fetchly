@@ -38,8 +38,15 @@ for the separate restored-name risk before Resume.
 
 ## Errors, retries and restart
 
-- A fixed set of aria2 error codes is final; any other failure is retryable and follows the queue's retry rule
-  (up to 3 times, after 5 s, 20 s, 60 s).
+- Fetchly checks that the `addUri` response is JSON-RPC 2.0 with the matching request ID and exactly one
+  result or error. A usable GID has 16 hexadecimal digits and is nonzero. An explicit valid RPC refusal
+  follows the existing retry policy. For known transfers, a fixed set of error codes is final.
+  Retryable failures wait 5 s, 20 s and 60 s for up to three retries.
+- If the add reply is lost or ambiguous, the daemon may already be writing. The job holds its name
+  and queue slot, shows the last byte counts at zero speed and watches only for daemon exit. It sends
+  no second add, status query or rate change. Pause and Cancel cannot confirm a stop while the daemon
+  is alive. Both files remain in place. Quitting leaves the job interrupted if the stop is unconfirmed.
+  This state can last until the daemon exits. Confirmed exit permits a pending stop or a retry.
 - Retries resume from the `.aria2` control file next to the download. A late aria2 answer never releases a job
   that was restarted, and a job is never added to aria2 twice.
 - No automatic daemon restart. When aria2 fails, the `engine` banner offers a retry, which runs

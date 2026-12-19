@@ -187,6 +187,10 @@ that is not a wire reply. See `critical-modules.md`, section 1.
   English text `Choose a download folder`. Add checks both the selected folder and any derived playlist folder.
   A failed destination listing or a name allocation lookup error also returns `chooseFolder` before insertion.
   Only an intentionally uncreated playlist child can use an empty listing on `ENOENT`.
+- Add also returns `chooseFolder` for destinations in the installer tree or of uncertain identity.
+  A stored job pointing there fails before launch with the existing folder reason. Remove with File
+  returns `folderNotFixed` and keeps the row. The Open Folder fallback requires a directory on disk.
+  A missing, unreadable or non-directory target returns `folderGone` without opening a shell path.
 - Remove with File keeps the row on `deleteFailed`. For a non-regular exact entry the detail is
   `The selected item is not a regular file`. The window translates the whole refusal in Arabic.
   Actual listing, lookup and removal errors retain their OS message, isolated in Arabic. An absent file
