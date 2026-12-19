@@ -1,6 +1,8 @@
 import { Fragment, useContext, useId, useState, type CSSProperties } from 'react';
 import type { ErrorInfo, Group, GroupVerb, Job, JobLive } from '../../../shared/types';
 import { addedText, addedTitle, formatSpeed, groupView } from '../format';
+import { runQueueCommand } from '../queueCommand';
+import { groupImpact } from '../model/queueInteraction';
 import { groupStatusParts } from '../rows';
 import { S } from '../strings';
 import { Icon } from './Icon';
@@ -22,25 +24,42 @@ interface Props {
 export function GroupRow({ group, members, visible, live, today, onError }: Props) {
   const [open, setOpen] = useState(true);
   const id = useId();
+  const nameId = `${id}-name`;
+  const scopeId = `${id}-scope`;
+  const resumeId = `${id}-resume`;
+  const description = `${nameId} ${scopeId}`;
   const cancelGroup = useContext(GroupCancelContext);
   const view = groupView(members);
+  const impact = groupImpact(members, visible, open);
   const speed = formatSpeed(view.speed);
 
   async function act(verb: GroupVerb) {
-    if (verb === 'cancel' && !window.confirm(S.confirmCancelGroup(group.title))) return;
-    const res = verb === 'cancel' ? await cancelGroup(group.id) : await window.fetchly.group(group.id, verb);
-    if (!res.ok) onError(res);
+    if (verb === 'cancel' && !window.confirm(S.confirmCancelGroup(group.title, impact))) return;
+    await runQueueCommand(
+      { kind: 'group', id: group.id, verb, jobIds: members.map((job) => job.id) },
+      () => verb === 'cancel' ? cancelGroup(group.id) : window.fetchly.group(group.id, verb),
+      onError,
+    );
   }
 
   return (
-    <li className="group" data-open={open ? '' : undefined}>
+    <li className="group" data-queue-id={group.id} data-open={open ? '' : undefined}>
       {/* The head sticks to the top of the list while its members scroll under it; its lane stays in view with it. */}
       <div className="group-head">
-        <button type="button" className="twisty" onClick={() => setOpen(!open)} aria-expanded={open} aria-controls={open ? id : undefined} aria-label={group.title}>
+        <button
+          type="button"
+          className="twisty"
+          data-action="toggle"
+          onClick={() => setOpen(!open)}
+          aria-expanded={open}
+          aria-controls={open ? id : undefined}
+          aria-label={group.title}
+          aria-describedby={scopeId}
+        >
           {open ? <Icon name="chevronDown" /> : <Icon name="chevronEnd" />}
         </button>
         <span className="job-name" title={group.title}>
-          <bdi dir="auto" className="job-name-text">
+          <bdi dir="auto" className="job-name-text" id={nameId}>
             {group.title}
           </bdi>
         </span>
@@ -61,21 +80,40 @@ export function GroupRow({ group, members, visible, live, today, onError }: Prop
         </span>
         <span className="job-actions">
           {view.canPause && (
-            <button type="button" className="icon-btn" onClick={() => void act('pause')} title={S.groupVerbs.pause} aria-label={S.groupVerbs.pause}>
+            <button
+              type="button"
+              className="icon-btn"
+              data-action="pause"
+              onClick={() => void act('pause')}
+              title={S.groupVerbs.pause}
+              aria-label={S.groupVerbs.pause}
+              aria-describedby={description}
+            >
               <Icon name="pause" />
             </button>
           )}
           {view.canResume && (
-            <button type="button" className="icon-btn" onClick={() => void act('resume')} title={S.groupVerbs.resume} aria-label={S.groupVerbs.resume}>
+            <button
+              type="button"
+              className="icon-btn"
+              data-action="resume"
+              disabled={impact.eligible === 0}
+              onClick={() => void act('resume')}
+              title={S.groupVerbs.resume}
+              aria-label={S.groupVerbs.resume}
+              aria-describedby={`${description} ${resumeId}`}
+            >
               <Icon name="play" />
             </button>
           )}
           <button
             type="button"
             className="icon-btn"
+            data-action="cancel"
             onClick={() => void act('cancel')}
             title={view.unfinished ? S.groupVerbs.cancel : S.verbs.remove}
             aria-label={view.unfinished ? S.groupVerbs.cancel : S.verbs.remove}
+            aria-describedby={description}
           >
             <Icon name="close" />
           </button>
@@ -91,6 +129,10 @@ export function GroupRow({ group, members, visible, live, today, onError }: Prop
         >
           <i className="lane-fill" style={{ '--f': view.percent / 100 } as CSSProperties} />
         </div>
+      </div>
+      <div className="group-scope">
+        <span id={scopeId}>{S.groupScope(impact)}</span>
+        {view.canResume && <span id={resumeId}>{S.resumeScope(impact)}</span>}
       </div>
       {open && (
         <ul className="group-members" id={id}>

@@ -1,6 +1,7 @@
 import { ERROR_TEXT, SAVE_FAILED_PREFIX } from '../../shared/errors';
-import type { Lang } from '../../shared/i18n';
+import { fsi, type Lang } from '../../shared/i18n';
 import type { BinName, EntryReason, GroupVerb, JobVerb } from '../../shared/types';
+import type { GroupImpact } from './model/queueInteraction';
 import type { Filter } from './format';
 import { AR } from './strings.ar';
 
@@ -33,7 +34,14 @@ export const EN = {
   openFile: 'Open',
   openFolder: 'Open folder',
   confirmCancel: (title: string) => `Cancel "${title}"? What was downloaded so far will be deleted.`,
-  confirmCancelGroup: (title: string) => `Cancel the rest of "${title}"? Finished files are kept; unfinished ones are deleted.`,
+  commandFailed: 'Couldn’t complete this action. Try again.',
+  groupScope: (v: GroupImpact) => `Showing ${v.displayed} of ${v.total} · ${v.matched} ${v.matched === 1 ? 'matches' : 'match'} the filter · Actions apply to the whole playlist`,
+  resumeScope: (v: GroupImpact) => `${v.eligible} ready to resume · ${v.interrupted} waiting for a safety check`,
+  confirmCancelGroup: (title: string, v: GroupImpact) =>
+    (v.total === 1 ? `Remove the only item in “${fsi(title)}” from the list?\n\n` : `Remove all ${v.total} items in “${fsi(title)}” from the list?\n\n`) +
+    `${v.displayed} shown · ${v.matched} ${v.matched === 1 ? 'matches' : 'match'} the filter · ${v.hiddenUnfinished} unfinished ${v.hiddenUnfinished === 1 ? 'item' : 'items'} hidden.\n` +
+    `Finished files are kept. Skipped items only leave the list.` +
+    (v.cleanupCandidates ? `\nPartial files may be deleted for ${v.cleanupCandidates} ${v.cleanupCandidates === 1 ? 'item' : 'items'}, including failed downloads (${v.hiddenCleanupCandidates} hidden).` : ''),
   confirmDeleteFile: (title: string) => `Delete the file of "${title}" from disk?`,
   items: (done: number, total: number) => `${done} / ${total}`,
   /** Formats the date-added column (Western digits in both languages). */

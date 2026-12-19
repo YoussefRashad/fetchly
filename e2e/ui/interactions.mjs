@@ -1,0 +1,277 @@
+/* global window, document, requestAnimationFrame */
+import assert from 'node:assert/strict';
+import { group, job, snapshot } from './synthetic.mjs';
+
+const labels = {
+  en: {
+    settings: 'Settings', done: 'Done', downloading: 'Downloading', pause: 'Pause', resume: 'Resume', retry: 'Retry',
+    remove: 'Remove from list', openFolder: 'Open folder', cancelGroup: 'Cancel all', resumeGroup: 'Resume all',
+    openFile: 'Open', rejected: /Couldn’t complete this action/, blocked: /Could not confirm that the download stopped/,
+    starting: /The download tools are still starting/,
+  },
+  ar: {
+    settings: 'الإعدادات', done: 'مكتمل', downloading: 'قيد التنزيل', pause: 'إيقاف مؤقت', resume: 'استئناف', retry: 'إعادة المحاولة',
+    remove: 'إزالة من القائمة', openFolder: 'فتح المجلد', cancelGroup: 'إلغاء الكل', resumeGroup: 'استئناف الكل',
+    openFile: 'فتح', rejected: /تعذّر إتمام الإجراء/, blocked: /تعذّر التأكد من توقف التنزيل/,
+    starting: /ما زال تشغيل أدوات التنزيل جاريًا/,
+  },
+};
+
+const A = 'https://example.invalid/a';
+const B = 'https://example.invalid/b';
+const media = { kind: 'media', title: 'Media A', thumbnail: null, heights: [1080] };
+const link = page => page.locator('.urlbar input');
+const submit = page => page.locator('.urlbar button[type="submit"]');
+const button = (page, name) => page.getByRole('button', { name, exact: true });
+const render = page => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+
+async function probeRace(page, language, outcome) {
+  const input = link(page);
+  await input.fill(A);
+  await input.press('Enter');
+  assert.ok(await submit(page).isDisabled());
+  if (outcome !== 'unchanged' && outcome !== 'current rejection') await input.fill(B);
+  if (outcome === 'edited back') await input.fill(A);
+  if (outcome === 'handoff') {
+    await page.evaluate(probe => window.fixture.offer({
+      url: 'https://example.invalid/handoff', handoffId: 'offer', probe: { ...probe, title: 'Browser offer' },
+    }), media);
+    await page.getByRole('dialog').getByText('Browser offer').waitFor();
+    await page.keyboard.press('Escape');
+    await page.getByRole('dialog').waitFor({ state: 'hidden' });
+  }
+  if (outcome === 'language') {
+    const next = language === 'en' ? 'ar' : 'en';
+    await button(page, labels[language].settings).click();
+    const dialog = page.getByRole('dialog');
+    await dialog.locator('select').filter({ has: page.locator('option[value="ar"]') }).selectOption(next);
+    await dialog.locator('.dialog-actions .primary').click();
+    await page.locator('html[lang="' + next + '"] .urlbar').waitFor();
+  }
+  await page.evaluate(({ outcome, media }) => window.fixture.settle(outcome, media), {
+    outcome: outcome === 'current rejection' ? 'reject' : outcome, media,
+  });
+  await render(page);
+  assert.deepEqual(await page.evaluate(() => window.fixture.probes), [A]);
+  if (['success', 'language', 'unchanged', 'edited back'].includes(outcome)) {
+    const dialog = page.getByRole('dialog');
+    await dialog.getByText(media.title).waitFor();
+    assert.deepEqual(await page.evaluate(() => window.fixture.adds), []);
+    await dialog.locator('.dialog-actions .primary').click();
+    await dialog.waitFor({ state: 'hidden' });
+    const adds = await page.evaluate(() => window.fixture.adds);
+    assert.deepEqual(adds.map(add => add.url), [A]);
+    assert.deepEqual(adds[0].probe, media);
+  } else {
+    assert.equal(await page.getByRole('dialog').count(), 0);
+  }
+  if (outcome === 'unchanged') {
+    assert.equal(await input.inputValue(), '');
+    return;
+  }
+  const alert = page.locator('.urlbar [role="alert"]');
+  if (outcome === 'current rejection') {
+    assert.equal(await alert.count(), 1, 'Show a translated failure for the current probe');
+    assert.match(await alert.innerText(), labels[language].rejected);
+    assert.equal(await input.inputValue(), A);
+  } else {
+    assert.equal(await input.inputValue(), outcome === 'edited back' ? A : B, 'The newer draft must survive probe A');
+    assert.equal(await alert.count(), 0, 'Stale probe errors must stay off draft B');
+  }
+  assert.ok(await submit(page).isEnabled(), 'The probe must release busy');
+  await input.fill(B + '/edit');
+  assert.equal(await input.inputValue(), B + '/edit');
+}
+
+const playlist = ['done', 'failed', 'skipped', 'paused'].map((state, i) =>
+  job('member-' + i, state, { groupId: group.id, index: i + 1 }));
+const commands = page => page.evaluate(() => window.fixture.commands);
+const respond = (page, outcome) => page.evaluate(value => { window.fixture.outcome = value; }, outcome);
+const focused = target => target.evaluate(element => document.activeElement === element);
+
+async function publish(page, jobs) {
+  await page.evaluate(next => window.fixture.publish(next), snapshot(jobs));
+  await render(page);
+}
+
+async function confirmGroup(page, names, accept) {
+  let message;
+  page.once('dialog', dialog => {
+    message = dialog.message();
+    return accept ? dialog.accept() : dialog.dismiss();
+  });
+  await button(page, names.cancelGroup).press('Enter');
+  await render(page);
+  assert.ok(message, 'Confirm cancelling the whole playlist');
+  return message;
+}
+
+async function cancelScope(page, language, collapsed) {
+  const names = labels[language];
+  await button(page, names.done).click();
+  if (collapsed) await button(page, group.title).click();
+  const shown = collapsed ? 0 : 1;
+  assert.equal(await page.locator('.group-members .job').count(), shown);
+  await verifyDescriptions(button(page, names.cancelGroup), group.title);
+  const message = await confirmGroup(page, names, false);
+  assert.deepEqual(await commands(page), [], 'Back must send no commands');
+  assert.ok(message.includes(group.title));
+  const expected = language === 'en'
+    ? ['Remove all 4', shown + ' shown', '1 matches the filter', '1 unfinished item hidden', 'Finished files are kept',
+      'Partial files may be deleted for 2', 'failed downloads', '2 hidden']
+    : ['إزالة كل', 'وعددها 4', 'المعروض ' + shown, 'المطابق للتصفية 1', 'غير المكتمل المخفي 1',
+      'ستبقى الملفات المكتملة', 'قد تُحذف الملفات الجزئية لعناصر عددها 2', 'التنزيلات الفاشلة', 'المخفي منها 2'];
+  for (const part of expected) assert.ok(message.includes(part), 'Missing playlist impact: ' + part);
+  await respond(page, 'fail');
+  await confirmGroup(page, names, true);
+  assert.deepEqual(await commands(page), [['group', group.id, 'cancel']]);
+  assert.match(await page.locator('.banners').innerText(), names.blocked);
+  assert.ok(await button(page, names.cancelGroup).isEnabled());
+  await publish(page, [playlist[3]]);
+  assert.equal(await page.locator('.empty-filter button').count(), 1, 'Reflect the actual snapshot after a failed stop');
+}
+
+async function resumeScope(page, names) {
+  const resume = button(page, names.resumeGroup);
+  const text = page.locator('.group-scope');
+  assert.ok(await resume.isEnabled());
+  assert.deepEqual((await text.innerText()).match(/\d+/g).slice(-2), ['1', '1']);
+  await resume.press('Enter');
+  assert.deepEqual(await commands(page), [['group', group.id, 'resume']]);
+  await publish(page, [{ ...playlist[3], interrupted: true }]);
+  assert.ok(await resume.isDisabled());
+  assert.deepEqual((await text.innerText()).match(/\d+/g).slice(-2), ['0', '1']);
+}
+
+async function failedAction(page, names, action, outcome) {
+  const target = button(page, names[action]);
+  await respond(page, outcome);
+  if (action === 'cancelGroup') await confirmGroup(page, names, true);
+  else await target.press('Enter');
+  await render(page);
+  const expected = action === 'cancelGroup' ? ['group', group.id, 'cancel']
+    : action.startsWith('open') ? [action, 'first'] : ['job', 'first', action];
+  assert.deepEqual(await commands(page), [expected]);
+  const notice = page.locator('.banner[role="status"]');
+  assert.equal(await notice.count(), 1, 'A failed command must show a notice');
+  assert.match(await notice.innerText(), outcome === 'reject' ? names.rejected : action === 'retry' ? names.starting : names.blocked);
+  assert.ok(await target.isEnabled() && await focused(target), 'Keep the failed action usable');
+}
+
+async function verifyDescriptions(control, name) {
+  const descriptions = await control.evaluate(element =>
+    (element.getAttribute('aria-describedby') ?? '').split(/\s+/).map(id => {
+      const node = document.getElementById(id);
+      return node?.matches('bdi[dir="auto"]') ? node.textContent : null;
+    }));
+  assert.ok(descriptions.includes(name), 'The control must describe its target using the isolated name');
+}
+
+async function errorDetails(page, names, failed) {
+  const status = page.locator('.job-status');
+  await button(page, names.openFolder).press('Shift+Tab');
+  assert.ok(await focused(status), 'Reach failed details with the keyboard');
+  assert.ok((await status.innerText()).includes(failed.reason));
+  await verifyDescriptions(status, failed.title);
+  await verifyDescriptions(button(page, names.retry), failed.title);
+  await page.evaluate(() => document.fonts.ready);
+  const fits = await status.evaluate(element => {
+    const box = element.getBoundingClientRect();
+    const row = element.closest('.job').getBoundingClientRect();
+    return element.scrollWidth <= element.clientWidth + 1 && element.scrollHeight <= element.clientHeight + 1 &&
+      box.left >= row.left && box.right <= row.right && box.top >= row.top && box.bottom <= row.bottom;
+  });
+  assert.ok(fits, 'The full error should wrap inside the row on focus');
+}
+
+async function focusChecks(check, names) {
+  const active = job('first', 'downloading');
+  const second = job('second', 'downloading');
+  const done = job('first', 'done');
+  const paused = job('first', 'paused');
+  const pause = page => button(page, names.pause).first();
+  await check('last job removed', [done], async page => {
+    await button(page, names.remove).press('Enter');
+    assert.deepEqual(await commands(page), [['job', 'first', 'remove']]);
+    await publish(page, []);
+    assert.ok(await focused(link(page)), 'An empty queue returns to the URL field');
+  });
+  await check('last playlist removed', playlist, async page => {
+    await confirmGroup(page, names, true);
+    assert.deepEqual(await commands(page), [['group', group.id, 'cancel']]);
+    await publish(page, []);
+    assert.ok(await focused(link(page)), 'Removing the last playlist returns to the URL field');
+  });
+  await check('pause replaced by resume', [active], async page => {
+    await pause(page).press('Enter');
+    assert.deepEqual(await commands(page), [['job', 'first', 'pause']]);
+    await publish(page, [paused]);
+    assert.ok(await focused(button(page, names.resume)), 'Focus must follow the replacement action');
+  });
+  await check('merge displaces pause', [active], async page => {
+    await pause(page).focus();
+    await publish(page, [job('first', 'merging')]);
+    assert.ok(await focused(button(page, names.openFolder)), 'Automatic merge should select a safe action');
+    assert.deepEqual(await commands(page), []);
+  });
+  for (const automatic of [true, false]) {
+    await check('empty filter after ' + (automatic ? 'completion' : 'pause'), [active], async page => {
+      await button(page, names.downloading).click();
+      if (automatic) await pause(page).focus();
+      else await pause(page).press('Enter');
+      await publish(page, [automatic ? done : paused]);
+      assert.ok(await focused(page.locator('.empty-filter button')), 'An empty filter should focus Show all');
+      assert.deepEqual(await commands(page), automatic ? [] : [['job', 'first', 'pause']]);
+    });
+  }
+  for (const index of [0, 1]) {
+    await check(index === 0 ? 'next row' : 'preceding row', [active, second], async page => {
+      await button(page, names.downloading).click();
+      await button(page, names.pause).nth(index).press('Enter');
+      await publish(page, index === 0 ? [paused, second] : [active, job('second', 'paused')]);
+      assert.ok(await focused(button(page, names.pause)), 'Move to the same action in the remaining row');
+    });
+  }
+  for (const destination of ['link', 'dialog', 'new action']) {
+    await check('respect newer focus on ' + destination, [active, second], async page => {
+      await pause(page).press('Enter');
+      if (destination === 'link') await link(page).focus();
+      if (destination === 'dialog') await button(page, names.settings).click();
+      if (destination === 'new action') await button(page, names.openFolder).last().focus();
+      await publish(page, [paused, second]);
+      if (destination === 'dialog') {
+        assert.ok(await page.getByRole('dialog').evaluate(element => element.contains(document.activeElement)));
+      } else {
+        assert.ok(await focused(destination === 'link' ? link(page) : button(page, names.openFolder).last()));
+      }
+    });
+  }
+}
+
+export async function interactions(test) {
+  for (const language of ['en', 'ar']) {
+    for (const outcome of ['success', 'fail', 'reject', 'handoff', 'language', 'unchanged', 'edited back', 'current rejection']) {
+      await test({ name: 'probe ' + outcome, language, snapshot: snapshot() }, page => probeRace(page, language, outcome));
+    }
+    const names = labels[language];
+    const check = (name, jobs, run) => test({ name, language, snapshot: snapshot(jobs) }, run);
+    const failed = job('failed', 'failed', {
+      title: 'Example مثال.mp4', reason: 'Example failure ' + 'x'.repeat(170) + ' نهاية',
+    });
+    await test({ name: 'failed details by keyboard', language, width: 706, snapshot: snapshot([failed]) },
+      page => errorDetails(page, names, failed));
+    for (const collapsed of [false, true]) {
+      await check('filtered cancel ' + (collapsed ? 'collapsed' : 'expanded'), playlist, page => cancelScope(page, language, collapsed));
+    }
+    await check('mixed and interrupted resume', [playlist[3], { ...playlist[3], id: 'blocked', index: 5, interrupted: true }],
+      page => resumeScope(page, names));
+    for (const [action, outcome] of [
+      ['pause', 'reject'], ['openFolder', 'reject'], ['openFile', 'reject'], ['cancelGroup', 'reject'], ['retry', 'fail'], ['pause', 'fail'],
+    ]) {
+      const state = action === 'retry' ? 'failed' : action === 'openFile' ? 'done' : 'downloading';
+      const jobs = action === 'cancelGroup' ? playlist : [job('first', state)];
+      await check(action + ' ' + outcome, jobs, page => failedAction(page, names, action, outcome));
+    }
+    await focusChecks(check, names);
+  }
+}

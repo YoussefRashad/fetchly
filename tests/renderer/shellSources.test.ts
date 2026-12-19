@@ -561,9 +561,10 @@ describe('components/UrlBar.tsx (beyond 6.8: 4.4)', () => {
     expect(source()).toContain(needle);
   });
 
-  // After the main merge: A3's hand-off props onProbeStart and onProbeEnd sit beside C3's two.
-  it('takes exactly onProbed, onProbeStart, onProbeEnd and shortcutEnabled', () => {
-    expect(propNames(SRC + 'components/UrlBar.tsx').sort()).toEqual(['onProbeEnd', 'onProbeStart', 'onProbed', 'shortcutEnabled']);
+  // Pulse adds the draft and its updater to A3's hand-off props and C3's shortcut.
+  it('takes the App-owned draft, probe callbacks and shortcut flag', () => {
+    expect(propNames(SRC + 'components/UrlBar.tsx').sort()).toEqual(['draft', 'onProbeEnd', 'onProbeStart', 'onProbed', 'setDraft', 'shortcutEnabled']);
+    expect(code(SRC + 'App.tsx')).toMatch(/<UrlBar\b[^>]*draft=\{draft\}[^>]*setDraft=\{setDraft\}/);
   });
 
   it('hides the key hint from the accessible name: the kbd is aria-hidden', () => {

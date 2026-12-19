@@ -5,6 +5,7 @@ import { dayStamp, listItems } from '../rows';
 import { S } from '../strings';
 import { GroupRow } from './GroupRow';
 import { JobRow } from './JobRow';
+import { QueueFocusBoundary } from './QueueFocusBoundary';
 import { ShowAllContext } from './showAllContext';
 
 interface Props {
@@ -13,7 +14,11 @@ interface Props {
   onError(info: ErrorInfo): void;
 }
 
-export function JobList({ snapshot, filter, onError }: Props) {
+export function JobList(props: Props) {
+  return <QueueFocusBoundary><QueueContent {...props} /></QueueFocusBoundary>;
+}
+
+function QueueContent({ snapshot, filter, onError }: Props) {
   const showAll = useContext(ShowAllContext);
   const { jobs } = snapshot;
   if (jobs.length === 0) {
@@ -63,9 +68,9 @@ export function JobList({ snapshot, filter, onError }: Props) {
       <ul className="jobs">
         {items.map((item) =>
           item.kind === 'job' ? (
-            <JobRow key={item.job.id} job={item.job} live={snapshot.live?.[item.job.id]} today={today} onError={onError} />
+            <JobRow key={`job:${item.job.id}`} job={item.job} live={snapshot.live?.[item.job.id]} today={today} onError={onError} />
           ) : (
-            <GroupRow key={item.group.id} group={item.group} members={item.members} visible={item.visible} live={snapshot.live} today={today} onError={onError} />
+            <GroupRow key={`group:${item.group.id}`} group={item.group} members={item.members} visible={item.visible} live={snapshot.live} today={today} onError={onError} />
           ),
         )}
       </ul>

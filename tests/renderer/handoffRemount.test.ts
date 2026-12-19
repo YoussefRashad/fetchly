@@ -29,20 +29,9 @@
 //          With a token given and !isLatestPaste(track, token): 'drop', in every state and whatever the track's superseded mark says (the
 //          probe is not the one the track describes). Otherwise exactly the round-2 answer. A missing token means no identity check.
 //
-// 2. src/renderer/src/components/UrlBar.tsx. The pair `onProbing(running: boolean)` is REPLACED by two props, and onProbed gets the token:
-//
-//      onProbeStart(): PasteToken;
-//      onProbeEnd(token: PasteToken): void;
-//      onProbed(url: string, probe: ProbeResult, token: PasteToken): boolean;
-//
-//    and submit() becomes (comments aside):
-//
-//      const token = onProbeStart();                     // a local of this submit() call, taken where onProbing(true) was
-//      const res = await window.fetchly.probe(value);
-//      setBusy(false);
-//      onProbeEnd(token);                                // before the `!res.ok` return, as onProbing(false) was
-//      if (!res.ok) return setError(errorText(res));
-//      if (onProbed(value, res.value, token)) setUrl('');
+// 2. Pulse keeps A3's per-instance busy flag, with the draft in App above the language key.
+//    onProbeEnd(token) runs in finally before any outcome, returning whether an error is still relevant.
+//    onProbed(value, res.value, token) still decides on the dialog. Only an unchanged, accepted draft clears.
 //
 // 3. src/renderer/src/App.tsx (the ref `pasteTrack` and the model ref stay):
 //
@@ -53,13 +42,14 @@
 //      }, []);
 //      const onProbeEnd = useCallback((token: PasteToken) => {
 //        if (isLatestPaste(pasteTrack.current, token)) setPastedProbe(false);
+//        return onPastedProbe(model.current, pasteTrack.current, token) === 'open';
 //      }, []);
 //      function onProbed(url: string, probe: ProbeResult, token: PasteToken): boolean {
 //        if (onPastedProbe(model.current, pasteTrack.current, token) === 'drop') return false;
 //        openAdding({ url, probe, handoffId: null });
 //        return true;
 //      }
-//      <UrlBar onProbeStart={onProbeStart} onProbeEnd={onProbeEnd} onProbed={onProbed} onOpenSettings={...} />
+//      <UrlBar draft={draft} setDraft={setDraft} onProbeStart={onProbeStart} onProbeEnd={onProbeEnd} onProbed={onProbed} ... />
 //
 //    `onProbing` is gone from both files. The import from './handoffModel' adds isLatestPaste, latestPaste and the type PasteToken.
 //    (The early-return form `if (!isLatestPaste(...)) return; setPastedProbe(false);` also passes the source check.)
@@ -80,6 +70,7 @@ import {
   type PasteToken,
   type PasteTrack,
 } from '../../src/renderer/src/handoffModel';
+import { editDraft, settleDraft, type UrlDraft } from '../../src/renderer/src/model/urlDraft';
 import type { HandoffOffer } from '../../src/shared/types';
 
 const OFFER_A: HandoffOffer = { handoffId: 'A'.repeat(22), url: 'https://a.example/watch?v=1', probe: { kind: 'media', title: 'Talk', thumbnail: null, heights: [1080] } };
@@ -129,9 +120,8 @@ interface Dialog {
   url: string;
 }
 
-/** One UrlBar instance: its own text and busy flag. A remount makes a new one with both empty (UrlBar.tsx keeps them in state). */
+/** A remount replaces the busy flag. The draft stays with App. */
 interface Bar {
-  text: string;
   busy: boolean;
 }
 
@@ -154,7 +144,8 @@ function makeApp(opts: { installScreen?: boolean; settingsOpen?: boolean; dialog
   let track: PasteTrack = NO_PASTE;
   let dialog: Dialog | null = opts.dialog ?? null;
   let pastedProbe = false;
-  let bar: Bar = { text: '', busy: false };
+  let bar: Bar = { busy: false };
+  let draft: UrlDraft = { text: '', revision: 0, failure: null };
   const model = (): ModelState => ({
     installScreen: opts.installScreen ?? false,
     adding: dialog === null ? null : { handoffId: dialog.handoffId },
@@ -168,8 +159,9 @@ function makeApp(opts: { installScreen?: boolean; settingsOpen?: boolean; dialog
     pastedProbe = true;
     return latestPaste(track);
   };
-  const onProbeEnd = (token: PasteToken): void => {
+  const onProbeEnd = (token: PasteToken): boolean => {
     if (isLatestPaste(track, token)) pastedProbe = false;
+    return onPastedProbe(model(), track, token) === 'open';
   };
   const onProbed = (url: string, token: PasteToken): boolean => {
     if (onPastedProbe(model(), track, token) === 'drop') return false;
@@ -183,7 +175,10 @@ function makeApp(opts: { installScreen?: boolean; settingsOpen?: boolean; dialog
     },
     /** The text of the bar that is mounted now. */
     get bar(): string {
-      return bar.text;
+      return draft.text;
+    },
+    get failure() {
+      return draft.failure;
     },
     get pastedProbe(): boolean {
       return pastedProbe;
@@ -193,25 +188,27 @@ function makeApp(opts: { installScreen?: boolean; settingsOpen?: boolean; dialog
     },
     /** The user types into the mounted bar. */
     type(text: string): void {
-      bar.text = text;
+      draft = editDraft(draft, text);
     },
-    /** The language changes: the mounted bar is replaced by a new one (empty, not busy); the old one's pending probe keeps its callbacks. */
+    /** The language changes. The new bar can submit, while the old one's probe keeps its callbacks. */
     remount(): void {
-      bar = { text: '', busy: false };
+      bar = { busy: false };
     },
     /** The user submits the mounted bar (UrlBar.submit). null = refused (busy, or nothing typed). */
     submit(): Pending | null {
       const mine = bar;
-      const link = mine.text.trim();
+      const { revision } = draft;
+      const link = draft.text.trim();
       if (mine.busy || link === '') return null;
       mine.busy = true;
       const token = onProbeStart();
       let settled = false;
-      const finish = (): void => {
+      draft = { ...draft, failure: null };
+      const finish = (): boolean => {
         if (settled) throw new Error('a probe settles once');
         settled = true;
         mine.busy = false;
-        onProbeEnd(token);
+        return onProbeEnd(token);
       };
       return {
         token,
@@ -219,11 +216,11 @@ function makeApp(opts: { installScreen?: boolean; settingsOpen?: boolean; dialog
         settle(): boolean {
           finish();
           if (!onProbed(link, token)) return false;
-          mine.text = ''; // setUrl('') of THAT instance: a bar that was replaced since is not touched
+          draft = settleDraft(draft, revision, 'accepted');
           return true;
         },
         fail(): void {
-          finish();
+          if (finish()) draft = settleDraft(draft, revision, 'rejected');
         },
       };
     },
@@ -304,7 +301,37 @@ describe('a pasted probe\'s end and result count only while its start is the lat
     expect(a.settle()).toBe(true);
     expect(app.dialog).toStrictEqual({ handoffId: null, url: LINK });
     expect(app.pastedProbe).toBe(false); // A is still the latest start: its end applies
-    expect(app.bar).toBe(LINK_3); // A's clear reached the old bar only
+    expect(app.bar).toBe(LINK_3); // A's submitted revision is stale
+  });
+
+  it('keeps B through a remount even if A opens its dialog, then allows editing and submitting B', () => {
+    const app = makeApp();
+    const a = paste(app, LINK);
+    app.type(LINK_2);
+    app.remount();
+    expect(app.bar).toBe(LINK_2);
+    expect(a.settle()).toBe(true);
+    expect(app.dialog).toStrictEqual({ handoffId: null, url: LINK });
+    expect(app.bar).toBe(LINK_2);
+    app.closeDialog(null);
+    expect(paste(app, LINK_3).settle()).toBe(true);
+    expect(app.bar).toBe('');
+  });
+
+  it('suppresses stale failures even with the same draft revision after a hand-off or a second submit', () => {
+    const app = makeApp();
+    const a = paste(app, LINK);
+    app.remount();
+    const b = app.submit();
+    expect(b).not.toBeNull();
+    a.fail();
+    expect(app.failure).toBeNull();
+    app.offer(OFFER_A);
+    app.closeDialog(OFFER_A.handoffId);
+    b?.fail();
+    expect(app.failure).toBeNull();
+    expect(app.bar).toBe(LINK);
+    expect(app.pastedProbe).toBe(false);
   });
 
   it('A settles after the remount and no newer paste started, but an offer superseded it: dropped even though the dialog closed; the running flag still ends', () => {
@@ -723,10 +750,21 @@ describe('UrlBar.tsx carries the probe token from its start to both completion c
     expect(/\bonProbeEnd\(\s*\)/u.test(src), 'a tokenless onProbeEnd()').toBe(false);
   });
 
+  it('runs one probe per submit and releases busy and its token once, including rejected IPC', () => {
+    expect(src.match(/window\.fetchly\.probe\(/gu)).toHaveLength(1);
+    expect(src.match(/\bonProbeEnd\([^)]*\)(?!\s*:)/gu)).toHaveLength(1);
+    expect(src.match(/\bsetBusy\(false\)/gu)).toHaveLength(1);
+    const submit = src.replace(/\s+/gu, ' ');
+    expect(submit).toContain('try { res = await window.fetchly.probe(value); } catch { res = null; } finally {');
+    expect(submit).toContain('finally { setBusy(false); relevant = onProbeEnd(token); }');
+    expect(submit).toContain('if (relevant) setDraft(');
+  });
+
   it('passes that token as the third argument of onProbed, after the probe ended', () => {
     const at = src.search(resultCall);
     expect(at, 'onProbed(value, res.value, token)').toBeGreaterThan(src.search(endCall));
-    expect(src.match(/\bonProbed\(/gu) ?? []).not.toHaveLength(0);
+    expect(src.match(/\bonProbed\([^)]*\)(?!\s*:)/gu)).toHaveLength(1);
+    expect(src).toMatch(/if\s*\(onProbed\(value, res\.value, token\)\)\s*setDraft\(/u);
   });
 
   it('has no tokenless pair left: onProbing is gone', () => {
@@ -760,7 +798,9 @@ describe('App.tsx applies a probe\'s end and result only for the latest start (s
   });
 
   it('a stale result is ignored: onProbed answers with onPastedProbe(model, track, token), the token being the one it was given', () => {
-    expect(new RegExp(String.raw`\bonPastedProbe\(\s*[^(),]+,\s*[^(),]+,\s*${IDENT}\s*\)`, 'u').test(body), 'onPastedProbe(model.current, pasteTrack.current, token)').toBe(true);
+    const onProbed = /function onProbed\b[^{]*\{([^}]*)/u.exec(body)?.[1] ?? '';
+    expect(onProbed).toContain("if (onPastedProbe(model.current, pasteTrack.current, token) === 'drop') return false;");
+    expect(body).toContain("return onPastedProbe(model.current, pasteTrack.current, token) === 'open';");
   });
 
   it('hands all three to UrlBar, and the tokenless onProbing is gone', () => {

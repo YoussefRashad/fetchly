@@ -27,7 +27,14 @@ export const AR: Strings = {
   openFile: 'فتح',
   openFolder: 'فتح المجلد',
   confirmCancel: (title) => `إلغاء «${fsi(title)}»؟ سيُحذف ما تم تنزيله حتى الآن.`,
-  confirmCancelGroup: (title) => `إلغاء ما تبقّى من «${fsi(title)}»؟ تبقى الملفات المكتملة، وتُحذف غير المكتملة.`,
+  commandFailed: 'تعذّر إتمام الإجراء. حاول مرة أخرى.',
+  groupScope: (v) => `المعروض ${v.displayed} من ${v.total} · المطابق للتصفية ${v.matched} · الإجراءات تسري على قائمة التشغيل بالكامل`,
+  resumeScope: (v) => `جاهز للاستئناف ${v.eligible} · بانتظار فحص الأمان ${v.interrupted}`,
+  confirmCancelGroup: (title, v) =>
+    `إزالة كل عناصر «${fsi(title)}» وعددها ${v.total} من القائمة؟\n\n` +
+    `المعروض ${v.displayed} · المطابق للتصفية ${v.matched} · غير المكتمل المخفي ${v.hiddenUnfinished}.\n` +
+    `ستبقى الملفات المكتملة. ستُزال العناصر المتخطّاة من القائمة فقط.` +
+    (v.cleanupCandidates ? `\nقد تُحذف الملفات الجزئية لعناصر عددها ${v.cleanupCandidates}، بما فيها التنزيلات الفاشلة (المخفي منها ${v.hiddenCleanupCandidates}).` : ''),
   confirmDeleteFile: (title) => `حذف ملف «${fsi(title)}» من القرص؟`,
   items: (done, total) => `${done} / ${total}`,
   dateLocale: 'ar-EG-u-nu-latn',

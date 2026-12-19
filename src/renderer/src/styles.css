@@ -1037,6 +1037,22 @@ ul {
   overflow: hidden;
 }
 
+.group-scope {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  padding: 6px 12px;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.job-status[tabindex]:focus {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 .group-members {
   position: relative;
 }

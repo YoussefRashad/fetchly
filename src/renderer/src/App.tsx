@@ -33,6 +33,7 @@ import { dueOnVisible, holdHidden, holdWaiting, type HeldFinish } from './model/
 import { summary } from './model/summary';
 import type { SettingsSection } from './model/settingsSection';
 import { rememberThumb } from './model/thumbnail';
+import type { UrlDraft } from './model/urlDraft';
 import {
   TOASTS_EMPTY,
   markCancel,
@@ -58,6 +59,8 @@ export function App() {
   // null: Settings is closed. Open: the section to scroll to, null for the top.
   const [settingsAt, setSettingsAt] = useState<{ section: SettingsSection | null } | null>(null);
   const [pastedProbe, setPastedProbe] = useState(false);
+  // The text and edit history survive a language remount. Each bar still owns its busy flag.
+  const [draft, setDraft] = useState<UrlDraft>({ text: '', revision: 0, failure: null });
   // A value, not text: an ErrorInfo is translated at render, so it follows a language change (C3).
   const [message, setMessage] = useState<Notice | null>(null);
   const [pending, setPending] = useState<BannerAction | null>(null);
@@ -180,9 +183,10 @@ export function App() {
     return latestPaste(pasteTrack.current);
   }, []);
 
-  /** UrlBar's probe with this token ended. Only the probe started last clears the running flag. */
+  /** Only the latest start clears the running flag. A superseded probe cannot report an error either. */
   const onProbeEnd = useCallback((token: PasteToken) => {
     if (isLatestPaste(pasteTrack.current, token)) setPastedProbe(false);
+    return onPastedProbe(model.current, pasteTrack.current, token) === 'open';
   }, []);
 
   const applyOffer = useCallback(
@@ -323,7 +327,14 @@ export function App() {
       <Rail filter={filter} counts={counts} onFilter={setFilter} onOpenSettings={() => setSettingsAt({ section: null })} inert={dialogOpen} />
 
       <div className="frame" inert={dialogOpen}>
-        <UrlBar onProbeStart={onProbeStart} onProbeEnd={onProbeEnd} onProbed={onProbed} shortcutEnabled={adding === null && settingsAt === null} />
+        <UrlBar
+          draft={draft}
+          setDraft={setDraft}
+          onProbeStart={onProbeStart}
+          onProbeEnd={onProbeEnd}
+          onProbed={onProbed}
+          shortcutEnabled={adding === null && settingsAt === null}
+        />
         <SummaryStrip summary={totals} />
         <Banners
           banners={banners(status, snapshot)}
