@@ -36,6 +36,16 @@
 - **Media report spelling fixed.** `matchesReportedFile` checks the reported folder, exact base name and single extension
   (`src/main/engines/media.ts:79`). `isBaseName` already rejects Windows-forbidden characters in stored media basenames
   (`src/main/jobs/validate.ts:83`).
+- **Review 7 #1 · hidden share ancestry (medium).** `src/main/reservedDir.ts:267-278` may miss a UNC
+  share rooted inside a child of the tool directory when its final path hides local ancestors.
+  Test a same-volume share of a staging subfolder and prove that its root lies outside the tree or
+  refuse uncertain ancestry. Check Add, start, Cancel and Remove with File on Windows.
+- **Review 7 #2 · failure injection (low).** In `tests/binaries.test.ts:307-391`, simulate zero volume
+  and file IDs at creation and verification. Require no promotion or cleanup without proof. In
+  `tests/ipc.test.ts:1099-1123`, inject `EACCES` at the folder stat and check `folderGone` with zero shell calls.
+- **Review 7 #3 · Arabic installer errors (low).** The new staging verification errors in
+  `src/main/binaries.ts:101,120,131,139` pass through `src/main/ipc.ts:549-560` as English text.
+  Give these errors localized codes for both the setup and settings screens and cover both languages.
 - **Review 6 #4 · interrupted writers (medium).** After a failed `killStrays`, a new engine can have no
   local record of a writer that is still active. Separate cancelling the row from permission to discard files
   and release the name. Exercise a surviving writer in `tests/jobs/queue.test.ts:3290-3303` and check
