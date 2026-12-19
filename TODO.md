@@ -36,6 +36,21 @@
 - **Media report spelling fixed.** `matchesReportedFile` checks the reported folder, exact base name and single extension
   (`src/main/engines/media.ts:79`). `isBaseName` already rejects Windows-forbidden characters in stored media basenames
   (`src/main/jobs/validate.ts:83`).
+- **Review 5 #7 · work-folder identity.** A literal `${` in the app data path can make unrelated downloads fail
+  the folder comparison. Identify the app-owned folder directly from filesystem metadata. Keep the aria2
+  spelling restriction on destinations and test a distinct ordinary download folder.
+- **Review 5 #8 · sweep race.** A junction substituted between inspection and removal of an old empty work
+  directory can itself be removed. Investigate handle-bound removal or leave the entry when identity cannot be
+  preserved. Test the substitution and the survival of both the junction and its target.
+- **Amendment 7 · hard links and marking.** A regular hard link shares the file's mark with its other names.
+  Mark-of-the-Web also reopens the path after the engine checks it. The leaf check cannot prevent replacement
+  in that interval. Investigate handle-based marking separately.
+- **Amendment 7 critique 3 #2 · restored aria2 jobs.** Resume can pass a stored name that has become an
+  unlisted short alias to `aria2.addUri` before completion checks. Actual writes with an old control file
+  remain unverified. Check before starting in a follow-up, preserving regular and proven case-only resumes.
+- **Amendment 7 verification.** Critique 2 #6 and #7 require immediate propagation of allocation errors,
+  one listing per discard and best-effort cleanup after stop. Critique 3 #3 requires the direct queue rebuild
+  fixture in `tests/queueLifecycle.test.ts` to supply the listing and retain its one-shot assertions.
 - **Review 4 #1 · missing reported file.** A matching `after_move` path can still finish a job after the file is moved.
   Check for a regular file before emitting `done` and test removal before close with zero marks (`src/main/engines/media.ts:578`).
 - **Review 4 #2 · empty path report.** `parseLine` drops an empty `FETCHLY_FILE` path (`src/main/ytdlp/parse.ts:98`).
