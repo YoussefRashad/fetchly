@@ -48,11 +48,13 @@
 - **Amendment 7 critique 3 #2 · restored aria2 jobs.** Resume can pass a stored name that has become an
   unlisted short alias to `aria2.addUri` before completion checks. Actual writes with an old control file
   remain unverified. Check before starting in a follow-up, preserving regular and proven case-only resumes.
-- **Amendment 7 verification.** Critique 2 #6 and #7 require immediate propagation of allocation errors,
-  one listing per discard and best-effort cleanup after stop. Critique 3 #3 requires the direct queue rebuild
-  fixture in `tests/queueLifecycle.test.ts` to supply the listing and retain its one-shot assertions.
-- **Review 4 #1 · missing reported file.** A matching `after_move` path can still finish a job after the file is moved.
-  Check for a regular file before emitting `done` and test removal before close with zero marks (`src/main/engines/media.ts:578`).
+- **Amendment 7 verified.** Critique 2 #6 and #7 are covered by tests for immediate lookup failure,
+  one listing per discard and best-effort cleanup after stop. Critique 3 #3 is covered by the one-shot
+  rebuild fixture in `tests/queueLifecycle.test.ts`. Review 4 #1 is resolved by checking the printed leaf
+  before completion. The missing-file case fails without marking or falling back to another file.
+- **Amendment 7 critique 1.** The system-tool launch tests check the executable at the runner boundary (#7).
+  The plugin setting is tested at launch (#8). A real yt-dlp probe with an enabled-plugin control remains
+  outstanding. The hard-link and mark limits (#9) are tracked above.
 - **Review 4 #2 · empty path report.** `parseLine` drops an empty `FETCHLY_FILE` path (`src/main/ytdlp/parse.ts:98`).
   Preserve an invalid-report result through close so a different file cannot be adopted and marked by the fallback scan
   (`src/main/engines/media.ts:576`). Test with an eligible file already present.

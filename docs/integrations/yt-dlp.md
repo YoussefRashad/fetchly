@@ -51,13 +51,16 @@ before accessing the path. See the [job lifecycle](../business-rules/job-lifecyc
 
 Before building `-o` for media or plain files, the main process resolves the fixed folder with `win32.resolve(job.dir)`.
 The media engine spawns yt-dlp with `windowsHide`, no shell, stdin ignored, `PYTHONIOENCODING=utf-8` and `PYTHONUTF8=1`.
-It keeps up to 64 KB of stderr.
+It keeps up to 64 KB of stderr. Fetchly sets `YTDLP_NO_PLUGINS=1` for every yt-dlp child, including
+pasted-link and browser probes and the version check. The ffmpeg and aria2 version checks inherit the parent environment.
 
-Fetchly creates one empty `ytdlp-work-` folder with a random six-character ASCII alphanumeric suffix under its data
+Fetchly creates an empty `ytdlp-work-` folder with a random six-character ASCII alphanumeric suffix under its data
 folder on first use. Pasted-link and browser probes, height checks, downloads and all three tools’ version checks
-share it for that app run. On Windows, yt-dlp looks for a JavaScript runtime in its working folder before searching
+share it while its identity holds. The getter records nonzero volume and file IDs as big integers and checks the
+plain directory with `lstat` before each reuse. A missing, unreadable, linked or replaced entry fails that launch
+and retires the path. The next call creates a fresh directory. On Windows, yt-dlp looks for a JavaScript runtime in its working folder before searching
 `PATH`. A fresh folder keeps existing downloads and shared temp files out of that lookup. yt-dlp writes its
-format-test files there. If creation fails, the launch stops before writing cookies or starting a child. The link
+format-test files there. If creation or verification fails, the launch stops before writing cookies or starting a child. The link
 probe rejects with `ProbeError(STOPPED_EARLY)` and `runVersion` returns `null`. The media engine releases the job
 on the next event-loop turn with `download failed`, retryable only for a signed-in run. A stop before that callback
 releases the job without a failure event.
@@ -70,7 +73,8 @@ dispatch. Both Add and start refuse the destination if the data folder cannot be
 work-folder comparison is unknown. Start throws `ExtrasError(FOLDER_NOT_FIXED)`, which the queue records as a final failure.
 
 After startup cleanup confirms that stray tools are gone, `sweepWorkFolders` uses non-recursive `rmdir` on earlier
-matching plain directories. The current folder, links, files and non-empty directories stay in place. If stray
+matching plain directories. Paths returned during this run, including retired paths, stay reserved. The sweep
+skips links, files and non-empty directories. If stray
 cleanup is unconfirmed, the sweep skips all work folders.
 
 ffmpeg is never called for media directly: yt-dlp uses it through `--ffmpeg-location` to merge, extract audio or
@@ -107,8 +111,14 @@ merging). On exit 0, `matchesReportedFile` checks the media `after_move` path. I
 a file below the root and have no trailing separator. Its resolved parent must exactly equal the resolved job folder.
 The leaf must start with the job’s exact base name, followed by one extension of 1–10 ASCII letters or digits
 or the exact fallback `unknown_video`. For `Clip`, a report of `Clip.MP4`, `Clip.avi` or `Clip.unknown_video`
-qualifies. A parsed path that fails the check ends the job with `finished without a file`, without a retry, scan
+passes the spelling check. A parsed path that fails the check ends the job with `finished without a file`, without a retry, scan
 or Mark-of-the-Web. If `parseLine` supplied no file path, `findFinished` scans for a regular file with a known media extension.
+
+After a valid report, Fetchly lists the job folder once and checks the leaf with `lstat`. Signed-in plain files
+use the same check on the requested name. An exact regular file wins. A case-only rename requires matching
+nonzero volume and file IDs for both regular files. Fetchly records the listed spelling. A short alias alone,
+a link, a directory, an unreadable listing or a missing leaf cannot finish the job. A failed proof never falls
+back to another file. With no report, the scan checks exact candidates with `lstat` too.
 
 The scan and media Cancel use the job’s exact base, a lowercase extension and yt-dlp’s marker spelling, including
 `f` in `.f137.mp4`, `.part`, `.ytdl`, `.part.ytdl`, `.part-Frag1` and `.part-Frag1.part`. A case variant qualifies
@@ -131,8 +141,13 @@ source extension survives Cancel. A lone `Clip.MP4` with no printed path yields 
 
 ## Stop and cancel
 
-Stop runs `taskkill /T /F` on the process tree (yt-dlp and its ffmpeg), falling back to `child.kill()`, and waits
+Fetchly resolves `taskkill.exe` and `WindowsPowerShell\v1.0\powershell.exe` under `%SystemRoot%\System32`.
+Without a drive-rooted system directory, startup skips stray cleanup and both sweeps, and Stop falls back to
+`child.kill()`. Stop normally runs `taskkill /T /F` on the process tree (yt-dlp and its ffmpeg), falling back to `child.kill()`, and waits
 up to 10 s for the exit. After a confirmed stop, cancel deletes only the job's own partial files in a fixed folder.
+Media cleanup and signed-in plain-file cleanup each use one listing. Only regular files qualify. The two
+plain-file sidecars (`.part` and `.ytdl`) are checked separately. A cleanup error after stop leaves affected
+entries behind and still completes Cancel.
 For an unfixed folder, discard skips all folder reads and deletions. If the stop fails, the queue keeps the job.
 
 ## Logging and redaction

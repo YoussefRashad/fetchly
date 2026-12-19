@@ -32,6 +32,13 @@ apply. `probing`, `downloading` and `merging` are active: they hold a queue slot
 - At most `maxConcurrent` active jobs (1 to 8, default 3), counted across all playlists, not per playlist.
 - A playlist is a group whose items are separate jobs: each can be paused, cancelled and retried alone. A group
   verb (`pause`, `resume`, `cancel`, `Queue.group`) runs the same verb on every item of the group.
+- Cancel removes a skipped row without engine cleanup, both directly and in a group. Another download can
+  already own that name. Group Cancel also removes done rows without deleting their files.
+- Main lists each prepared destination once before Add and passes those listings only to the allocator.
+  A failed listing refuses Add. Only an intentionally uncreated playlist child can supply an empty listing on
+  `ENOENT`. Before assigning a plain-file name, the allocator also checks the path with `lstat` to catch
+  unlisted short aliases. An occupied candidate advances to the next suffix. A lookup failure other than
+  `ENOENT` stops allocation before any insertion or sign-in hold and leaves the hand-off available.
 - Add checks disk entries and names claimed by non-skipped jobs or by playlist folders in their parent. Two folder
   spellings share claims if their resolved, lowercased paths match or `folderIdentity` matches (volume and file IDs
   of the nearest existing folder, plus any folded missing components). This covers junctions and short-name aliases.
@@ -53,6 +60,10 @@ apply. `probing`, `downloading` and `merging` are active: they hold a queue slot
 - A finished file gets Mark-of-the-Web before the job shows as `done`. Media completion first checks the reported
   folder, base name and extension. A mismatched parsed path fails with `finished without a file` before marking.
   If the parser supplied no path, the engine tries the [folder scan](../integrations/yt-dlp.md#output-parsing).
+- Before completion or Remove with File, a reported or stored name must identify a listed regular file.
+  Exact entries take priority. A case variant needs the same nonzero volume and file IDs on both spellings.
+  Remove with File clears only the row for a missing name or unlisted alias. A link or directory in place of
+  the exact file, or an operational error, keeps the row and returns `deleteFailed`.
 - For an unfixed stored folder, Open Folder returns `folderNotFixed` in any state. Open File still returns
   `notFinished` unless the job is done and has a file name. At that point both Open File and Remove with File
   return `folderNotFixed` before touching the path. The job stays listed. Plain Remove can still clear a terminal

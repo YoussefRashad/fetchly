@@ -30,6 +30,12 @@ The start check rejects `${` in the folder before aria2 can substitute it. The c
 Only plain HTTP(S): `--follow-torrent=false --follow-metalink=false`, DHT, DHT6, local peer discovery and peer
 exchange off, `--seed-time=0`. A link to a `.torrent` or metalink is saved as a file, never followed.
 
+A `complete` result triggers a check in the resolved folder passed to `addUri`. Fetchly requires a listed
+regular file by `lstat`, preferring the exact name. A case variant requires matching nonzero volume and file IDs
+for both regular files. The listed spelling is marked. Failed proof ends the job with `finished without a file`
+and no retry or mark. RPC result cleanup still runs. This check occurs after the download. See `TODO.md`
+for the separate restored-name risk before Resume.
+
 ## Errors, retries and restart
 
 - A fixed set of aria2 error codes is final; any other failure is retryable and follows the queue's retry rule
@@ -43,7 +49,10 @@ exchange off, `--seed-time=0`. A link to a `.torrent` or metalink is saved as a 
 
 Pause runs `forcePause`, then `remove`; partial files are kept. At quit the daemon gets `aria2.shutdown`, then
 `child.kill()`, inside the 5 s quit budget. On cancel, `discard` waits for the stop and skips all folder reads and
-deletions if the stored folder fails `isFixedDir`.
+deletions if the stored folder fails `isFixedDir`. Otherwise one listing serves both names. Only a verified
+regular `.aria2` control file permits cleanup. Fetchly attempts to remove it first and checks the payload
+independently by the same rules as completion. An unlisted short alias cannot authorize either deletion.
+A listing or removal failure after a confirmed stop does not fail Cancel.
 
 ## Logging
 

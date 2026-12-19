@@ -172,8 +172,9 @@ that is not a wire reply. See `critical-modules.md`, section 1.
   `getSettings`, `pairings`, `binaries`, `pickFolder` and `startupNotice` (`null` for a cancelled pick or no
   notice), and the four hand-off calls (`handoffTake` a `HandoffOffer` or `null`; `handoffShown`, `handoffDeclined`
   and `handoffClose` a boolean; a stale hand-off id is a raw `false`). `ErrorInfo` is `{ error, code?, detail? }`:
-  `error` is the English text, `code` an `ErrorCode`, `detail` the raw OS or tool message a detail code puts into
-  its text. `guarded()` in `src/main/ipc.ts` turns anything thrown into `{ ok: false }` (`describe`: `invalidLink`,
+  `error` is the English text, `code` an `ErrorCode`, and `detail` usually holds the raw OS or tool message.
+  The deletion preflight refusal below supplies its own localized detail.
+  `guarded()` in `src/main/ipc.ts` turns anything thrown into `{ ok: false }` (`describe`: `invalidLink`,
   `linkProblem` with the probe reason, else `unexpected` with the message as detail). Text without a code is still
   possible: install and yt-dlp update errors (`installBinaries`, `updateYtDlp`) stay English by design, an engine
   error status may carry none, and an unknown pairing-store refusal would be passed on as it is (`pairingRefusal`;
@@ -184,6 +185,12 @@ that is not a wire reply. See `critical-modules.md`, section 1.
   `code` (with `detail` or `port`).
 - Add and Settings save (`src/main/ipc.ts`) return `fail('chooseFolder')` for an unfixed destination, with
   English text `Choose a download folder`. Add checks both the selected folder and any derived playlist folder.
+  A failed destination listing or a name allocation lookup error also returns `chooseFolder` before insertion.
+  Only an intentionally uncreated playlist child can use an empty listing on `ENOENT`.
+- Remove with File keeps the row on `deleteFailed`. For a non-regular exact entry the detail is
+  `The selected item is not a regular file`. The window translates the whole refusal in Arabic.
+  Actual listing, lookup and removal errors retain their OS message, isolated in Arabic. An absent file
+  (`ENOENT`), a short alias alone or a different case-only file clears only the row.
 - For an unfixed stored folder, `openFolder` in `ipc.ts` returns `fail('folderNotFixed')` in any job state.
   `openFile` checks for a done job with a file name first (`notFinished` otherwise). Remove with File checks
   the folder only when deleting a done job's named file. `Queue.removeVerb` returns the failure through the
