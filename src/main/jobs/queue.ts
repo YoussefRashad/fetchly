@@ -6,7 +6,8 @@ import { ERROR_TEXT, NOT_REGULAR_FILE, SAVE_FAILED_PREFIX } from '../../shared/e
 import type { AddRequest, Group, GroupVerb, Job, JobVerb, Result, Settings, Snapshot } from '../../shared/types';
 import { ExtrasError, type Engine, type EngineEvent, type RunExtras } from '../engines/engine';
 import { AddRefused, dirKey, folderName, freeName, itemBaseName, nameConflicts } from '../naming';
-import { folderIdentity, isFixedDir } from '../reservedDir';
+import { FOLDER_NOT_FIXED } from '../extras';
+import { folderIdentity, isFixedDir, touchesToolDir } from '../reservedDir';
 import { ACTIVE, canApply, transition, type JobEvent } from './state';
 import type { Store } from './store';
 import { isUsableDoneName } from './validate';
@@ -64,6 +65,8 @@ export interface Finished {
 }
 
 export interface QueueDeps {
+  /** The installed tools and their staging area. Supplied by the app for every queue. */
+  binDir?: string;
   folderIdentity?: (dir: string) => string | null;
   store: Store;
   media: Engine;
@@ -126,6 +129,7 @@ export class Queue {
   private readonly media: Engine;
   private readonly file: QueueDeps['file'];
   private readonly markDownloaded: (path: string, url: string) => void;
+  private readonly inToolDir?: (dir: string) => boolean;
   private readonly extrasFor: (job: Job) => RunExtras | null;
   private readonly now: () => number;
   private readonly setTimer: (fn: () => void, ms: number) => unknown;
@@ -162,6 +166,8 @@ export class Queue {
     this.media = deps.media;
     this.file = deps.file;
     this.markDownloaded = deps.markDownloaded ?? (() => undefined);
+    const { binDir } = deps;
+    if (binDir !== undefined) this.inToolDir = dir => touchesToolDir(dir, binDir);
     this.extrasFor = deps.extrasFor;
     this.jobs = [...deps.initial.jobs];
     if (deps.straysCleared) this.jobs = this.jobs.map((j) => (j.interrupted ? { ...j, interrupted: false } : j));
@@ -462,7 +468,11 @@ export class Queue {
     const wasTerminal = TERMINAL.has(job.state);
     this.cancelling.add(id);
     try {
-      await this.engineOf(job).discard(job);
+      const engine = this.engineOf(job);
+      // The destination can change while a writer stops. Check only after confirmation.
+      // The stop inside discard resolves immediately once the engine has released this job.
+      if (this.inToolDir) await engine.stop(id);
+      if (!this.inToolDir?.(job.dir)) await engine.discard(job);
     } catch {
       this.cancelling.delete(id);
       // The row stays; a queued job held back meanwhile may take a free slot again.
@@ -483,7 +493,7 @@ export class Queue {
     const job = this.find(id);
     if (!job || !TERMINAL.has(job.state)) return ok();
     if (withFile && job.state === 'done' && job.fileName !== null) {
-      if (!isFixedDir(job.dir)) return fail('folderNotFixed');
+      if (!isFixedDir(job.dir) || this.inToolDir?.(job.dir)) return fail('folderNotFixed');
       try {
         const leaf = ownedLeaf(job.dir, job.fileName, readdirSync(job.dir));
         if (leaf !== null) rmSync(join(job.dir, leaf));
@@ -731,6 +741,7 @@ export class Queue {
         if (!job) continue;
         let extras: RunExtras | null;
         try {
+          if (this.inToolDir?.(job.dir)) throw new ExtrasError(FOLDER_NOT_FIXED);
           extras = this.extrasFor(job);
         } catch (e) {
           // No text of another throw is forwarded: it may hold a path or a link.

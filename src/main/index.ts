@@ -162,6 +162,7 @@ async function main(): Promise<void> {
   // Construct, wire and dispose the queue (F2). After a queue whose wiring failed, the next one
   // starts from that queue's final list, not from the list read at start.
   const lifecycle = createQueueLifecycle({
+    binDir,
     store,
     initial: loaded.snapshot,
     settings: () => settings,

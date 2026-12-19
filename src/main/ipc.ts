@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readdirSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { ERROR_TEXT, type CodeOfKind } from '../shared/errors';
 import { isLanguageSetting, isThemeSetting } from '../shared/i18n';
@@ -31,7 +31,7 @@ import type { OneShot } from './logins/oneShot';
 import { copyQuality, everyPosition, isAbsoluteDir, isLangList, isQuality } from './jobs/validate';
 import { AddRefused, folderName, sanitizeFileName } from './naming';
 import { InvalidUrl, ProbeError } from './probe';
-import { isFixedDir, isReservedDir, makeDownloadDir, touchesAppData } from './reservedDir';
+import { isFixedDir, isReservedDir, makeDownloadDir, touchesAppData, touchesToolDir } from './reservedDir';
 import { isWorkFolder, wouldCreateWorkFolder } from './workFolder';
 import { FOUR_PAIRED_TEXT, NOT_LISTENING_TEXT, type PairingStore } from './server/pairing';
 import type { RunningServer } from './server/server';
@@ -295,6 +295,7 @@ export function createHandlers(deps: HandlerDeps) {
         const appData = deps.appDataDir;
         if (appData !== undefined && folders.some((folder) =>
           touchesAppData(folder, appData) ||
+          touchesToolDir(folder, join(appData, 'bin')) ||
           isWorkFolder(folder, appData, undefined, deps.getWorkFolder) ||
           wouldCreateWorkFolder(folder, appData)
         )) return fail('chooseFolder');
@@ -525,7 +526,12 @@ export function createHandlers(deps: HandlerDeps) {
           deps.showItem(file);
           return ok(null);
         }
-        if (!existsSync(job.dir)) return fail('folderGone');
+        // shell.openPath also executes files. A stored directory may have been replaced.
+        try {
+          if (!statSync(job.dir).isDirectory()) return fail('folderGone');
+        } catch {
+          return fail('folderGone');
+        }
         await deps.openPath(job.dir);
         return ok(null);
       }),

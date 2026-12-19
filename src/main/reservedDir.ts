@@ -254,6 +254,40 @@ export function makeDownloadDir(dir: string, reserved: string, fs: MakeFs = node
   return 'made';
 }
 
+/**
+ * Exclude the installer tree even via a junction or another drive spelling. Compare missing names
+ * under their nearest existing folder too. Stored destinations can contain literal $ and %.
+ */
+export function touchesToolDir(dir: string, binDir: string, fs: DirFs = nodeDirFs): boolean {
+  if (!isFixedDir(dir)) return true;
+  const tools = locate(binDir, fs);
+  const target = locate(dir, fs);
+  if (tools.kind === 'unknown' || target.kind === 'unknown') return true;
+  const root = realKey(tools);
+  const path = realKey(target);
+  if (path === root || path.startsWith(root + '\\')) return true;
+  if (target.dev !== tools.dev) return false;
+  if (target.ino === tools.ino) return tools.missing.every((part, i) => target.missing[i] === part);
+  if (tools.missing.length > 0) return false;
+
+  // A share or mapped drive can give a child a different final path. Walk its existing
+  // parents on this volume by ID. Never guess when an ancestor cannot be identified.
+  let at = target.real;
+  for (;;) {
+    const parent = win32.dirname(at);
+    if (at === parent) return false;
+    try {
+      const entry = fs.stat(parent);
+      if (!entry.isDirectory() || !entry.dev || !entry.ino) return true;
+      if (entry.dev !== tools.dev) return false;
+      if (entry.ino === tools.ino) return true;
+    } catch {
+      return true;
+    }
+    at = parent;
+  }
+}
+
 /** The files Fetchly's store writes in its data folder, with the staging copy `writeAtomic` renames over each. */
 export const STORE_NAMES: readonly string[] = [
   'jobs.json',
