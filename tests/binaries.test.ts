@@ -129,6 +129,12 @@ function serveAll(): void {
 
 const leftovers = () => readdirSync(binDir).filter((n) => !/^(yt-dlp|ffmpeg|aria2c)\.exe$/.test(n));
 
+function onlyStage(): string {
+  const dirs = readdirSync(binDir, { withFileTypes: true }).filter(entry => entry.isDirectory());
+  expect(dirs).toHaveLength(1);
+  return join(binDir, dirs[0]!.name);
+}
+
 beforeEach(() => {
   binDir = join(mkdtempSync(join(tmpdir(), 'fetchly-bin-')), 'bin');
   served = new Map();
@@ -298,6 +304,90 @@ function serveYtDlp(content: Buffer): void {
   served.set(ytSums(), Buffer.from(`${sha(content)}  yt-dlp.exe\n`));
 }
 
+describe('Binaries: private staging', () => {
+  it.each(['success', 'offline', 'bad digest'])('leaves pre-existing files alone on update (%s)', async outcome => {
+    mkdirSync(binDir);
+    const bins = make();
+    writeFileSync(bins.path('yt-dlp'), 'working');
+    const names = ['yt-dlp.download', 'yt-dlp.exe.new'];
+    for (const name of names) writeFileSync(join(binDir, name), 'prior ' + name);
+    if (outcome === 'offline') {
+      const offline = new Binaries(binDir, { fetchImpl: async () => { throw Error('offline'); } });
+      await expect(offline.updateYtDlp()).rejects.toThrow(/no connection/u);
+    } else if (outcome === 'bad digest') {
+      served.set(ytAsset(), Buffer.from('damaged'));
+      await expect(bins.updateYtDlp()).rejects.toThrow(ChecksumMismatch);
+    } else {
+      await expect(bins.updateYtDlp()).resolves.toBe('yt-dlp 1.0');
+    }
+    expect(readFileSync(bins.path('yt-dlp'))).toEqual(outcome === 'success' ? YT : Buffer.from('working'));
+    expect(leftovers().sort()).toEqual(names);
+    for (const name of names) expect(readFileSync(join(binDir, name), 'utf8')).toBe('prior ' + name);
+  });
+
+  it('keeps both prior files for each archive when installing from zip', async () => {
+    mkdirSync(binDir);
+    const names = ['aria2c.download', 'aria2c.exe.new', 'ffmpeg.download', 'ffmpeg.exe.new'];
+    for (const name of names) writeFileSync(join(binDir, name), 'prior ' + name);
+    const bins = make();
+    await bins.ensureAll(() => undefined);
+    expect(readFileSync(bins.path('ffmpeg'), 'utf8')).toBe('ffmpeg binary');
+    expect(readFileSync(bins.path('aria2c'), 'utf8')).toBe('aria2 binary');
+    expect(leftovers().sort()).toEqual(names);
+    for (const name of names) expect(readFileSync(join(binDir, name), 'utf8')).toBe('prior ' + name);
+  });
+
+  it.each(['yt-dlp.download', 'ffmpeg.exe.new'])('does not take or remove a collision at %s', async leaf => {
+    const bins = make();
+    const url = leaf === 'yt-dlp.download' ? ytAsset() : SOURCES.ffmpeg.checksumsUrl as string;
+    const release = holdUrl(url);
+    const install = bins.ensureAll(() => undefined).then(() => 'installed', () => 'refused');
+    let stage: string;
+    try {
+      await waitFor(() => fetched.includes(url));
+      stage = onlyStage();
+      writeFileSync(join(stage, leaf), 'collision', { flag: 'wx' });
+      writeFileSync(join(stage, 'other'), 'untouched');
+    } finally {
+      release();
+      await install;
+    }
+    expect(await install).toBe('refused');
+    expect(existsSync(bins.path(leaf === 'yt-dlp.download' ? 'yt-dlp' : 'ffmpeg'))).toBe(false);
+    expect(readFileSync(join(stage, leaf), 'utf8')).toBe('collision');
+    expect(readFileSync(join(stage, 'other'), 'utf8')).toBe('untouched');
+  });
+
+  it.each(['file', 'directory'])('refuses promotion and cleanup after replacing the %s', async kind => {
+    mkdirSync(binDir);
+    const bins = make();
+    writeFileSync(bins.path('yt-dlp'), 'working');
+    const release = holdUrl(ytSums());
+    const update = bins.updateYtDlp().then(() => 'installed', () => 'refused');
+    let asset: string;
+    try {
+      await waitFor(() => fetched.includes(ytSums()));
+      const stage = onlyStage();
+      asset = join(stage, 'yt-dlp.download');
+      if (kind === 'file') {
+        renameSync(asset, asset + '.old');
+        writeFileSync(asset, 'replacement');
+      } else {
+        renameSync(stage, stage + '.old');
+        mkdirSync(stage);
+        // Preserve the file ID so a file-only check cannot catch the replacement.
+        renameSync(join(stage + '.old', 'yt-dlp.download'), asset);
+      }
+    } finally {
+      release();
+      await update;
+    }
+    expect(await update).toBe('refused');
+    expect(readFileSync(bins.path('yt-dlp'), 'utf8')).toBe('working');
+    expect(readFileSync(asset)).toEqual(kind === 'file' ? Buffer.from('replacement') : YT);
+  });
+});
+
 describe('Binaries: one install at a time', () => {
   it('runs two updates one after the other', async () => {
     const bins = make();
@@ -459,8 +549,13 @@ describe('Binaries: failures while writing and downloading', () => {
     await expect(outcome).rejects.toThrow(ChecksumMismatch);
     await expect(outcome).rejects.toThrow('the downloaded yt-dlp does not match its published checksum');
     expect(cleanupFault.attempts).toBeGreaterThan(0); // the cleanup ran and failed
-    expect(readdirSync(binDir)).toContain('yt-dlp.download'); // so the partial file is still there
+    const partial = join(onlyStage(), 'yt-dlp.download');
+    expect(readFileSync(partial, 'utf8')).toBe('tampered');
     expect(readFileSync(join(binDir, 'yt-dlp.exe'))).toEqual(YT);
+    cleanupFault.on = false;
+    serveYtDlp(YT);
+    await bins.updateYtDlp();
+    expect(readFileSync(partial, 'utf8')).toBe('tampered');
   });
 
   it.each(['ENOSPC', 'EACCES', 'EPERM'])('reports %s while taking a file out of an archive', async (code) => {

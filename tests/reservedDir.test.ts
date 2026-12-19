@@ -15,6 +15,7 @@ import {
   MAX_MISSING_PARTS,
   STORE_NAMES,
   touchesAppData,
+  touchesToolDir,
   type DirFs,
   type DirStat,
   type MakeFs,
@@ -200,6 +201,32 @@ describe('isReservedDir', () => {
       const deep = `C:\\data\\${Array.from({ length: MAX_MISSING_PARTS }, (_, i) => `d${i}`).join('\\')}`;
       expect(isReservedDir(deep, RESERVED, fs)).toBe(false);
     });
+  });
+});
+
+describe('touchesToolDir', () => {
+  const bin = 'C:\\data\\bin';
+  const alias = 'D:\\alias';
+  const entries = { ...DATA, [bin]: dir(bin, 22n), [alias]: dir(alias, 22n) };
+
+  it('identifies the tools by volume and id, including existing children with another final spelling', () => {
+    const child = alias + '\\stage';
+    const { fs } = fakeFs({ ...entries, [child]: dir(child, 25n) });
+    for (const path of [alias, child, child + '\\new', 'c:/DATA/BIN/new']) {
+      expect(touchesToolDir(path, bin, fs)).toBe(true);
+    }
+  });
+
+  it('checks the missing suffix below an alias of the data folder and preserves literal stored names', () => {
+    const { fs } = fakeFs({ ...DATA, [alias]: dir(alias, 10n) });
+    expect(touchesToolDir(alias + '\\BIN\\part', bin, fs)).toBe(true);
+    expect(touchesToolDir(alias + '\\bin2', bin, fs)).toBe(false);
+    expect(touchesToolDir('C:\\data\\$old%\\bin', bin, fs)).toBe(false);
+  });
+
+  it('refuses an uncertain identity on either side', () => {
+    expect(touchesToolDir(alias, bin, fakeFs({ ...entries, [alias]: { kind: 'denied' } }).fs)).toBe(true);
+    expect(touchesToolDir('C:\\downloads', bin, fakeFs({ ...DATA, [bin]: { kind: 'denied' } }).fs)).toBe(true);
   });
 });
 

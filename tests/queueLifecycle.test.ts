@@ -1,7 +1,8 @@
-import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { FOLDER_NOT_FIXED } from '../src/main/extras';
 import { EngineHost } from '../src/main/engineHost';
 import { ExtrasError, type Engine, type RunExtras, type StartContext } from '../src/main/engines/engine';
 import type { Aria2Daemon } from '../src/main/engines/file';
@@ -151,6 +152,7 @@ function run(initialJobs: Job[], settings: Partial<Settings> = {}): Run {
     trayAttached: [],
   };
   const life = createQueueLifecycle({
+    binDir: join(dataDir, 'bin'),
     retainOneShot: () => undefined,
     store,
     initial: loaded.snapshot,
@@ -212,6 +214,49 @@ describe('queueLifecycle with a real Queue and Store (F2)', () => {
     const source = readFileSync(join(__dirname, '../src/main/queueLifecycle.ts'), 'utf8');
     expect(source).not.toMatch(/from ['"]electron['"]/u);
     expect(source).not.toMatch(/require\(['"]electron['"]\)/u);
+  });
+
+  it('protects bin at every restored start, retries included, without blocking another bin', async () => {
+    const bin = join(dataDir, 'bin');
+    const alias = join(downloads, 'tools');
+    mkdirSync(bin);
+    symlinkSync(bin, alias, 'junction');
+    const video = { ...queuedJob('video'), dir: alias };
+    const file = makeJob({ kind: 'file', fileName: 'yt-dlp.download', baseName: null, quality: null, dir: bin, state: 'paused' });
+    const normal = { ...queuedJob('other'), dir: join(downloads, 'bin') };
+    const r = run([video, file, normal], { autoResumeOnStart: true });
+    await r.host.start();
+    const queue = r.host.queue()!;
+    await queue.job(video.id, 'retry');
+    expect(starts()).toEqual(['start:other']);
+    for (const job of [video, file]) {
+      expect(queue.snapshot().jobs.find(j => j.id === job.id)).toMatchObject({ state: 'failed', reason: FOLDER_NOT_FIXED });
+    }
+  });
+
+  it('keeps tool bytes on legacy row removal and requires a confirmed stop before dropping a row', async () => {
+    const bin = join(dataDir, 'bin');
+    mkdirSync(bin);
+    const path = join(bin, 'tool.exe');
+    writeFileSync(path, 'keep');
+    const done = makeJob({ kind: 'file', fileName: 'tool.exe', baseName: null, quality: null, dir: bin, state: 'done' });
+    const paused = makeJob({ dir: bin, state: 'paused' });
+    const r = run([done, paused]);
+    await r.host.start();
+    const queue = r.host.queue()!;
+    const media = r.built[0]!.media;
+    const discard = vi.spyOn(media, 'discard');
+    media.stopFails = true;
+    expect(await queue.job(paused.id, 'cancel')).toMatchObject({ ok: false, code: 'cancelNotConfirmed' });
+    expect(queue.snapshot().jobs).toHaveLength(2);
+    media.stopFails = false;
+    expect(await queue.job(paused.id, 'cancel')).toMatchObject({ ok: true });
+    expect(discard).not.toHaveBeenCalled();
+    expect(await queue.job(done.id, 'removeWithFile')).toMatchObject({ ok: false, code: 'folderNotFixed' });
+    expect(queue.snapshot().jobs).toHaveLength(1);
+    expect(await queue.job(done.id, 'remove')).toMatchObject({ ok: true });
+    expect(queue.snapshot().jobs).toHaveLength(0);
+    expect(readFileSync(path, 'utf8')).toBe('keep');
   });
 
   describe('wiring throws', () => {

@@ -1096,6 +1096,27 @@ describe('opening files', () => {
     expect(opened).toEqual([dir]);
   });
 
+  it.each(['paused', 'done'] as const)('never shell-opens a file in place of a %s folder', async state => {
+    const target = join(dir, 'Setup.exe');
+    snapshot = { jobs: [makeJob({ id: 'j2', state, dir: target, fileName: state === 'done' ? 'missing.mp4' : null })], groups: [] };
+    writeFileSync(target, 'inert test file');
+    expect(await createHandlers(deps()).openFolder('j2')).toMatchObject({ ok: false, code: 'folderGone' });
+    expect(opened).toEqual([]);
+    expect(shown).toEqual([]);
+    expect(askedToOpen).toEqual([]);
+  });
+
+  it('opens a directory junction even when the completed leaf has gone', async () => {
+    const folder = join(dir, 'folder');
+    const alias = join(dir, 'alias');
+    mkdirSync(folder);
+    symlinkSync(folder, alias, 'junction');
+    snapshot = { jobs: [{ ...doneJob(), dir: alias }], groups: [] };
+    expect(await createHandlers(deps()).openFolder('j1')).toEqual({ ok: true, value: null });
+    expect(opened).toEqual([alias]);
+    expect(shown).toEqual([]);
+  });
+
   it('says so when the folder is gone (folderGone)', async () => {
     snapshot = { jobs: [makeJob({ id: 'j2', state: 'paused', dir: join(dir, 'gone') })], groups: [] };
     expect(await createHandlers(deps()).openFolder('j2')).toEqual({ ok: false, error: 'The folder is no longer there', code: 'folderGone' });
@@ -2330,6 +2351,29 @@ describe('add with a handoffId (A3, M2)', () => {
       const chooseFolder = failure('Choose a download folder', 'chooseFolder');
       const handlersFor = (appDataDir: string) => createHandlers({
         ...deps(), reservedDir: join(appDataDir, 'tmp'), appDataDir,
+      });
+
+      it('reserves bin before creation and by identity for files, media and playlist children', async () => {
+        const data = join(realpathSync.native(dir), 'data');
+        const bin = join(data, 'bin');
+        const parent = join(dir, 'playlist');
+        const alias = join(parent, 'Course');
+        mkdirSync(data);
+        const handlers = handlersFor(data);
+        expect(await handlers.add(request({ dir: bin }))).toEqual(chooseFolder);
+        expect(existsSync(bin)).toBe(false);
+        mkdirSync(bin);
+        mkdirSync(parent);
+        symlinkSync(bin, alias, 'junction');
+        for (const req of [
+          request({ dir: bin, probe: { kind: 'file', fileName: 'yt-dlp.download', size: 1, resumable: true }, quality: null }),
+          request({ dir: alias }), request({ dir: parent, probe: list }), request({ dir: join(alias, 'sub') }),
+        ]) {
+          expect(await handlers.add(req)).toEqual(chooseFolder);
+        }
+        expect(readdirSync(bin)).toEqual([]);
+        expect(added).toEqual([]);
+        expect(await handlers.add(request({ dir: join(parent, 'bin') }))).toEqual({ ok: true, value: null });
       });
 
       it('checks current and previous work folders, including aliases and playlist children, before mkdir', async () => {
