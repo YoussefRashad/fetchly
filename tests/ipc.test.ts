@@ -1,5 +1,5 @@
 import { cookie } from './logins/fixtures';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -20,7 +20,7 @@ import { makeIpcServerFixture, type IpcFixture } from './server/fakes';
 // A recursive mkdir on an existing junction leaves no directory entry to observe.
 vi.mock('node:fs', async importOriginal => {
   const fs = await importOriginal<typeof import('node:fs')>();
-  return { ...fs, readdirSync: vi.fn(fs.readdirSync), mkdirSync: vi.fn(fs.mkdirSync), existsSync: vi.fn(fs.existsSync) };
+  return { ...fs, lstatSync: vi.fn(fs.lstatSync), readdirSync: vi.fn(fs.readdirSync), mkdirSync: vi.fn(fs.mkdirSync), existsSync: vi.fn(fs.existsSync) };
 });
 
 let dir: string;
@@ -1779,7 +1779,7 @@ describe('C2: quality is rebuilt before it leaves IPC (handlers with fakes)', ()
     expect(added).toHaveLength(1);
     expect(added[0]?.quality).toStrictEqual(declared);
     expect(added[0]?.quality).not.toBe(bad);
-    expect(added[0]).toStrictEqual({ url: 'https://example.com/v', probe: media, quality: declared, subtitleLangs: [], dir, selectedIndexes: null, referer: null, userAgent: null, oneShotLogin: false });
+    expect(added[0]).toStrictEqual({ listings: new Map([[dir, []]]), url: 'https://example.com/v', probe: media, quality: declared, subtitleLangs: [], dir, selectedIndexes: null, referer: null, userAgent: null, oneShotLogin: false });
   });
 
   it.each(QUALITY_ROWS)('a %s quality with %s on a playlist request: queue.add receives the declared fields only', async (_kind, _extra, base, make, declared) => {
@@ -2040,9 +2040,9 @@ describe('a pasted-link add passes referer null, userAgent null and oneShotLogin
     for (const key of NEW_KEYS) expect(Object.hasOwn(added[0] as object, key), key).toBe(true);
   });
 
-  it('hands queue.add exactly the old fields and the three new ones, nothing else', async () => {
+  it('hands queue.add exactly the checked fields and the main process listings', async () => {
     expect(await createHandlers(deps()).add(request())).toEqual(ACCEPTED);
-    expect(added[0]).toStrictEqual({
+    expect(added[0]).toStrictEqual({ listings: new Map([[dir, []]]),
       url: 'https://example.com/v',
       probe: media,
       quality: { kind: 'best' },
@@ -2176,6 +2176,105 @@ describe('add with a handoffId (A3, M2)', () => {
       },
     };
   }
+  describe('destination listings at Add', () => {
+    const denied = failure('Choose a download folder', 'chooseFolder');
+    function setup(probe: ProbeResult, prepareChild: boolean, signed = false) {
+      const engine = new FakeEngine();
+      const store = new Store(dir, dir);
+      const save = vi.spyOn(store, 'saveSnapshot').mockImplementation(() => undefined);
+      const mark = vi.fn();
+      const queue = new Queue({
+        store, media: engine, file: engine, initial: { jobs: [], groups: [] },
+        settings: makeSettings(), straysCleared: true, extrasFor: () => null, markDownloaded: mark,
+      });
+      save.mockClear(); // The constructor saves once, before the Add under test.
+      const add = vi.spyOn(queue, 'add');
+      const slot = stubSlot();
+      const hold = vi.fn();
+      let shown = true;
+      const handoff = {
+        ...slot, peek: (id: string) => id === LIVE && shown ? { ...stored, probe, oneShotCookies: signed ? [cookie] : null } : null,
+        added: () => { shown = false; return true; },
+      };
+      const ipc = createHandlers({
+        ...deps(), queue: () => queue, handoff, oneShot: { hold },
+        ...(prepareChild && { reservedDir: join(dir, 'reserved') }),
+      } as unknown as HandlerDeps);
+      const submit = () => ipc.add({ ...request(), handoffId: LIVE, listings: new Map([[dir, []]]) } as AddRequest);
+      const unchanged = () => {
+        expect(queue.snapshot()).toEqual({ jobs: [], groups: [] });
+        expect(engine.started).toEqual([]);
+        for (const fn of [save, mark, hold]) expect(fn).not.toHaveBeenCalled();
+        expect(handoff.peek(LIVE)).not.toBeNull();
+      };
+      return { add, queue, submit, unchanged };
+    }
+
+    afterEach(() => {
+      vi.mocked(readdirSync).mockReset();
+      vi.mocked(lstatSync).mockReset();
+    });
+
+    it.each([
+      [true, false, 'ENOENT'], [false, false, 'ENOENT'], [true, true, 'ENOENT'],
+      [true, false, 'EACCES'], [false, false, 'EACCES'], [true, true, 'EACCES'], [false, true, 'EACCES'],
+    ] as const)('refuses failed listing with reserved=%s child=%s code=%s', async (prepared, child, code) => {
+      const { add, submit, unchanged } = setup(child ? list : media, prepared, !child);
+      const target = child ? join(dir, 'Course') : dir;
+      const actual = await vi.importActual<typeof import('node:fs')>('node:fs');
+      let existed: boolean | undefined;
+      vi.mocked(readdirSync).mockImplementation(((p: string) => {
+        if (p !== target) return actual.readdirSync(p);
+        existed = existsSync(target);
+        throw Object.assign(Error('lookup'), { code });
+      }) as typeof readdirSync);
+      expect(await submit()).toEqual(denied);
+      expect(existed).toBe(!child || prepared);
+      expect(add).not.toHaveBeenCalled();
+      unchanged();
+      vi.mocked(readdirSync).mockReset();
+      expect(await submit()).toEqual(ACCEPTED);
+    });
+
+    it('only allows a missing child when it was intentionally left uncreated', async () => {
+      const { submit, add } = setup(list, false);
+      expect(await submit()).toEqual(ACCEPTED);
+      expect(add.mock.calls[0]?.[0]).toMatchObject({ listings: new Map([[dir, []], [join(dir, 'Course'), []]]) });
+      expect(existsSync(join(dir, 'Course'))).toBe(false);
+    });
+
+    it.each([false, true])('allocates only from the captured directory entries, playlist=%s', async playlist => {
+      const { submit, queue } = setup(playlist ? list : media, true);
+      const folder = playlist ? join(dir, 'Course') : dir;
+      const title = playlist ? '01 - One' : 'Talk';
+      const paths: string[] = [];
+      vi.mocked(readdirSync).mockImplementation(((p: string) => {
+        if (paths.includes(p)) throw Error('second read');
+        paths.push(p);
+        return p === folder ? [title + '.mp4'] : [];
+      }) as typeof readdirSync);
+      expect(await submit()).toEqual(ACCEPTED);
+      expect(paths).toEqual(playlist ? [dir, folder] : [dir]);
+      expect(queue.snapshot().jobs[0]?.baseName).toBe(title + ' (2)');
+    });
+
+    it.each([1, 2])('fails closed on candidate %i before a one-shot hold', async nth => {
+      const { submit, unchanged } = setup(fileRequest().probe, false, true);
+      const actual = await vi.importActual<typeof import('node:fs')>('node:fs');
+      const seen: string[] = [];
+      vi.mocked(lstatSync).mockImplementation(((p: string, opts: { bigint: true }) => {
+        if (!p.endsWith('.pdf')) return actual.lstatSync(p, opts);
+        seen.push(p);
+        if (seen.length === nth) throw Object.assign(Error('denied'), { code: 'EACCES' });
+        if (seen.length > nth) throw Object.assign(Error('stop'), { code: 'ENOENT' });
+        return actual.lstatSync(dir, opts);
+      }) as typeof lstatSync);
+      expect(await submit()).toEqual(denied);
+      expect(seen).toEqual([join(dir, 'report.pdf'), join(dir, 'report (2).pdf')].slice(0, nth));
+      unchanged();
+    });
+  });
+
   const MISSING_COOKIE_FIELD = Symbol('missing stored field');
   it.each([MISSING_COOKIE_FIELD, undefined, null, [], { length: 1 }, [cookie]])('C19 derives one-shot only from a nonempty stored array %#', async value => {
     const d = deps();
@@ -2638,7 +2737,7 @@ describe('add with a handoffId (A3, M2)', () => {
     if (remove) delete (req as unknown as Record<string, unknown>)['handoffId'];
     expect(await handlersWith(slot).add(req)).toEqual(ACCEPTED);
     expect(slot.calls).toEqual([]);
-    expect(added[0]).toStrictEqual({ url: 'https://example.com/v', probe: media, quality: { kind: 'best' }, subtitleLangs: [], dir, selectedIndexes: null, ...NEUTRAL });
+    expect(added[0]).toStrictEqual({ listings: new Map([[dir, []]]), url: 'https://example.com/v', probe: media, quality: { kind: 'best' }, subtitleLangs: [], dir, selectedIndexes: null, ...NEUTRAL });
   });
 
   it.each<[string, unknown]>([
@@ -2669,7 +2768,7 @@ describe('add with a handoffId (A3, M2)', () => {
     expect(res).toEqual(ACCEPTED);
     expect(slot.calls.filter((c) => c.name === 'peek')).toEqual([{ name: 'peek', arg: LIVE, queued: 0 }]);
     expect(added).toHaveLength(1);
-    expect(added[0]).toStrictEqual({
+    expect(added[0]).toStrictEqual({ listings: new Map([[dir, []]]),
       url: stored.url,
       probe: STORED_PROBE,
       quality: { kind: 'best' },
@@ -3015,6 +3114,7 @@ describe('fixed download folder at IPC', () => {
     const reserved = vi.spyOn(folders, 'isReservedDir').mockReturnValue(false);
     const appData = vi.spyOn(folders, 'touchesAppData').mockReturnValue(false);
     const make = vi.spyOn(folders, 'makeDownloadDir').mockReturnValue('made');
+    const read = vi.mocked(readdirSync).mockClear().mockReturnValue([]);
     const mkdir = vi.mocked(mkdirSync).mockClear().mockImplementation(() => undefined);
     const handlers = createHandlers({ ...deps(), reservedDir: join(dir, 'reserved'), appDataDir: dir });
     return {
@@ -3023,6 +3123,7 @@ describe('fixed download folder at IPC', () => {
         expect(reserved).not.toHaveBeenCalled();
         expect(appData).not.toHaveBeenCalled();
         expect(make).not.toHaveBeenCalled();
+        expect(read).not.toHaveBeenCalled();
         expect(mkdir).not.toHaveBeenCalled();
         expect(added).toHaveLength(0);
       },
@@ -3033,6 +3134,7 @@ describe('fixed download folder at IPC', () => {
     vi.restoreAllMocks();
     vi.mocked(mkdirSync).mockReset();
     vi.mocked(existsSync).mockReset();
+    vi.mocked(readdirSync).mockReset();
   });
 
   describe.each([media, file])('$kind Add', probe => {

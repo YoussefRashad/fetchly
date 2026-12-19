@@ -23,7 +23,7 @@ import { cookie } from './logins/fixtures';
 //     { ok: false, error: HANDOFF_GONE, code: 'linkProblem' }
 //   with no detail: the text is a reason of src/shared/errors.ts kind 'reason' (the window looks it up in S.reasons, plan 10), so
 //   it follows the error-code scheme and needs no new code.
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -281,6 +281,7 @@ describe('add with a live, shown handoffId uses the stored values (X9, 6)', () =
     expect(res).toEqual(ACCEPTED);
     expect(added).toHaveLength(1);
     expect(added[0]).toStrictEqual({
+      listings: new Map([[dir, []]]),
       url: STORED.url,
       probe: MEDIA,
       quality: { kind: 'best' },
@@ -521,6 +522,7 @@ describe('a handoffId that is absent or null is the path of M1 (X9)', () => {
     if (value === MISSING) delete (req as unknown as Record<string, unknown>)['handoffId'];
     expect(await handlers().add(req)).toEqual(ACCEPTED);
     expect(added[0]).toStrictEqual({
+      listings: new Map([[dir, []]]),
       url: 'https://window.example/other',
       probe: WINDOW_MEDIA,
       quality: { kind: 'best' },
@@ -854,17 +856,22 @@ describe('a stored probe is validated before it is queued (M2-B1)', () => {
       const offer = await ipc.handoffTake();
       if (!offer) throw new Error('expected candidate offer');
       expect(await ipc.handoffShown(offer.handoffId)).toBe(true);
+      writeFileSync(join(dir, 'unrelated-marker.log'), 'x');
       expect(await ipc.add(request(offer.handoffId))).toEqual(ACCEPTED);
       const expected = { kind: 'media', url: href, title: pageTitle, referer, userAgent: h.userAgent, oneShotLogin: false };
       expect(add.mock.calls).toStrictEqual([[{
         url: href, probe: { ...MEDIA, title: pageTitle }, quality: { kind: 'best' }, subtitleLangs: [],
         dir, selectedIndexes: null, referer, userAgent: h.userAgent, oneShotLogin: false,
+        listings: new Map([[dir, ['unrelated-marker.log']]]),
       }]]);
       expect(queue.snapshot().jobs).toHaveLength(1);
       expect(queue.snapshot().jobs[0]).toMatchObject(expected);
       const parsed = parseSnapshotFile(JSON.parse(readFileSync(join(dataDir, 'jobs.json'), 'utf8')) as unknown);
       expect(parsed?.jobs).toHaveLength(1);
       expect(parsed?.jobs[0]).toMatchObject(expected);
+      for (const saved of [readFileSync(join(dataDir, 'jobs.json'), 'utf8'), JSON.stringify(queue.snapshot()), JSON.stringify(reloaded().snapshot)]) {
+        expect(saved).not.toMatch(/"listings"|unrelated-marker/u);
+      }
       expect(reloaded().recoveredCorrupt).toBeNull();
     });
 
@@ -1100,6 +1107,8 @@ it.each(['absent','stale file','mkdir failure','work folder launches'])('C29 sta
       writeFileSync(join(dir, 'deno.exe'), 'inert pre-A5 download');
       vi.stubEnv('FAKE_YTDLP', 'probe-video');
       vi.stubEnv('FAKE_YTDLP_CWD', log);
+      vi.stubEnv('FAKE_REQUIRE_NO_PLUGINS', '1');
+      vi.stubEnv('YTDLP_NO_PLUGINS', '');
       const exe = { command: process.execPath, prefixArgs: [resolve('tests/fakes/fake-ytdlp.mjs')] };
       direct.mockImplementation((url, _exe, fetchImpl, timeout, options) => probeUrl(url, exe, fetchImpl, timeout, options));
       expect(await ipc.probe('https://pasted.example/')).toMatchObject({ ok: true });
@@ -1126,12 +1135,15 @@ it.each(['absent','stale file','mkdir failure','work folder launches'])('C29 sta
       expect(await killAndSweep()).toBe(true);
       expect(existsSync(old)).toBe(false);
       expect(existsSync(pasted!)).toBe(true);
-      failWorkFolder = true;
+      renameSync(pasted!, join(dir, 'moved'));
+      mkdirSync(pasted!);
       const spawn = vi.fn(() => { throw Error('unexpected launch'); });
       const write = vi.fn(() => { throw Error('unexpected jar'); });
       direct.mockImplementation((url, _exe, fetchImpl, timeout, options) => probeUrl(url, exe, fetchImpl, timeout, {
         ...options, spawn, ...(options?.cookieFiles && { cookieFiles: { ...options.cookieFiles, write } }),
       }));
+      await expect(boundProbe('https://cdn.example/video', headers, signal, undefined, { tools: 'chain', cookies: [cookie] })).rejects.toMatchObject({ reason: STOPPED_EARLY });
+      failWorkFolder = true;
       expect(await ipc.probe('https://pasted.example/')).toMatchObject({ ok: false, error: STOPPED_EARLY });
       for (const auth of [undefined, { tools: 'chain' as const, cookies: [cookie] }]) {
         await expect(boundProbe('https://cdn.example/video', headers, signal, undefined, auth)).rejects.toMatchObject({ reason: STOPPED_EARLY });

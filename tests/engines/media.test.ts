@@ -6,7 +6,8 @@ import { testCookieFiles } from '../logins/fileFixture';
 import { FOLDER_NOT_FIXED } from '../../src/main/extras';
 import { GENERIC_FAILURE, SIGN_IN_HIDDEN, WEB_PAGE } from '../../src/main/appReason';
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { createWorkFolder } from '../../src/main/workFolder';
+import { existsSync, renameSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve, win32 } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -215,6 +216,7 @@ afterEach(async () => {
   delete process.env['FAKE_YTDLP'];
   delete process.env['FAKE_YTDLP_COOKIE_LOG'];
   delete process.env['FAKE_YTDLP_ARGS'];
+  vi.unstubAllEnvs();
   delete process.env['FAKE_YTDLP_CWD'];
   delete process.env['FAKE_YTDLP_HEIGHTS'];
 });
@@ -270,6 +272,8 @@ describe('MediaEngine', () => {
     makeEngine({ getWorkFolder });
     const log = join(dir, 'cwd.log');
     process.env['FAKE_YTDLP_CWD'] = log;
+    vi.stubEnv('FAKE_REQUIRE_NO_PLUGINS', '1');
+    vi.stubEnv('YTDLP_NO_PLUGINS', '');
     start('ok');
     expect(await waitFor(ended)).toMatchObject({ type: 'done' });
     expect(readFileSync(log, 'utf8').trimEnd().split('\n')).toEqual([work, work]);
@@ -1303,6 +1307,8 @@ describe('C24-C28 one-shot media and plain-file runs', () => {
     makeEngine({ getWorkFolder, cookieFiles: testCookieFiles(dir) });
     const log = join(dir, 'cwd.log');
     process.env['FAKE_YTDLP_CWD'] = log;
+    vi.stubEnv('FAKE_REQUIRE_NO_PLUGINS', '1');
+    vi.stubEnv('YTDLP_NO_PLUGINS', 'parent');
     start(kind === 'media' ? 'ok' : 'plain-ok', kind === 'media' ? {} : plain, signed);
     expect(await waitFor(ended)).toMatchObject({ type: 'done' });
     const count = kind === 'media' ? 2 : 1;
@@ -1316,7 +1322,11 @@ describe('C24-C28 one-shot media and plain-file runs', () => {
     const releases: (() => void)[] = [];
     const files = testCookieFiles(dir);
     const write = vi.fn(files.write);
-    const getWorkFolder = vi.fn(() => { throw Error('unavailable'); });
+    const get = createWorkFolder(dir);
+    const cwd = get();
+    renameSync(cwd, cwd + '-old');
+    mkdirSync(cwd);
+    const getWorkFolder = vi.fn(get);
     makeEngine({ cookieFiles: { ...files, write }, getWorkFolder, deferRelease: fn => releases.push(fn) });
     const launch = vi.mocked(spawn).mockClear().mockImplementationOnce(() => { throw Error('unexpected spawn'); });
     try {
@@ -1750,15 +1760,17 @@ describe('media finished path', () => {
     ['one-digit extension', 'D:\\Media', 'Clip', 'D:\\Media\\Clip.1'],
     ['ten ASCII letters and digits', '\\\\server\\share', 'Clip', '//server/share/Clip.aBcDe56789'],
   ])('marks the reported file for %s', (_label, folder, base, printed) => {
-    const read = vi.mocked(readdirSync).mockClear().mockReturnValue([]);
+    const leaf = win32.basename(printed);
+    const fixture = listing([leaf], new Map([[leaf, entry()]]));
+    vi.mocked(readdirSync).mockClear();
     try {
       const { event, job, mark } = complete(folder, base, printed);
       expect(event).toEqual({ jobId: job?.id, type: 'done', fileName: win32.basename(printed), actualHeight: 720 });
       expect(job?.state).toBe('done');
       expect(mark.mock.calls).toEqual([[win32.resolve(printed), job?.url]]);
-      expect(read).not.toHaveBeenCalled();
+      expect(readdirSync).toHaveBeenCalledTimes(1);
     } finally {
-      read.mockReset();
+      fixture.reset();
     }
   });
 

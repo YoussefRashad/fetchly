@@ -1,3 +1,4 @@
+import { folderName } from '../../src/main/naming';
 import * as folders from '../../src/main/reservedDir';
 import { MediaEngine } from '../../src/main/engines/media';
 import { GENERIC_FAILURE } from '../../src/main/appReason';
@@ -6,7 +7,7 @@ import { cookie } from '../logins/fixtures';
 import { usesYtdlp } from '../../src/main/jobs/queue';
 import { createOneShot, oneShotSignIn } from '../../src/main/logins/oneShot';
 import { FOLDER_NOT_FIXED, SIGN_IN_NOT_KEPT } from '../../src/main/extras';
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -21,7 +22,7 @@ import { makeJob, makeSettings, unfixedFolders } from '../helpers';
 
 vi.mock('node:fs', async importOriginal => {
   const fs = await importOriginal<typeof import('node:fs')>();
-  return { ...fs, readdirSync: vi.fn(fs.readdirSync), existsSync: vi.fn(fs.existsSync), rmSync: vi.fn(fs.rmSync) };
+  return { ...fs, lstatSync: vi.fn(fs.lstatSync), readdirSync: vi.fn(fs.readdirSync), existsSync: vi.fn(fs.existsSync), rmSync: vi.fn(fs.rmSync) };
 });
 
 /** What the fake engines and the fake store did, in order: 'start', 'stop' and 'save' (one entry per attempt). */
@@ -130,8 +131,13 @@ function fire(ms: number): void {
   for (const t of due) t.fn();
 }
 
+function listed(where: string, title?: string): Map<string, string[]> {
+  const paths = title === undefined ? [where] : [where, join(where, folderName(title))];
+  return new Map(paths.map(path => [path, existsSync(path) ? readdirSync(path) : []]));
+}
+
 const video = (title = 'Talk', url = 'https://example.com/v'): QueueAdd => ({
-  url,
+  url, listings: listed(dir),
   probe: { kind: 'media', title, thumbnail: null, heights: [1080] },
   quality: { kind: 'max', height: 720 },
   subtitleLangs: [],
@@ -150,6 +156,7 @@ const entries = (n: number, unavailable: number[] = []): PlaylistEntry[] =>
   }));
 
 const playlist = (n: number, opts: { unavailable?: number[]; selected?: number[] | null; title?: string } = {}): QueueAdd => ({
+  listings: listed(dir, opts.title ?? 'React: Course?'),
   url: 'https://example.com/list',
   probe: { kind: 'playlist', title: opts.title ?? 'React: Course?', entries: entries(n, opts.unavailable) },
   quality: { kind: 'best' },
@@ -160,6 +167,7 @@ const playlist = (n: number, opts: { unavailable?: number[]; selected?: number[]
 });
 
 const fileReq = (fileName = 'a.zip', resumable = true): QueueAdd => ({
+  listings: listed(dir),
   url: 'https://example.com/a.zip',
   probe: { kind: 'file', fileName, size: 5000, resumable },
   quality: null,
@@ -304,6 +312,7 @@ describe('adding', () => {
     const q2 = build();
     q2.add({
       ...playlist(4),
+      listings: listed(dir, 'Reasons'),
       probe: {
         kind: 'playlist',
         title: 'Reasons',
@@ -322,6 +331,7 @@ describe('adding', () => {
     const q = build();
     q.add({
       ...playlist(3),
+      listings: listed(dir, 'Odd'),
       probe: {
         kind: 'playlist',
         title: 'Odd',
@@ -379,7 +389,9 @@ describe('adding: referer, userAgent and oneShotLogin (A3, M1)', () => {
   const SET: Fields = { referer: R, userAgent: UA, oneShotLogin: false };
   const NEUTRAL: Fields = { referer: null, userAgent: null, oneShotLogin: false };
   const NEW_KEYS = ['referer', 'userAgent', 'oneShotLogin'] as const;
-  const withFields = (req: AddRequest, fields: Fields): QueueAddArg => ({ ...req, ...fields });
+  const withFields = (req: AddRequest, fields: Fields): QueueAddArg => ({
+    ...req, ...fields, listings: listed(req.dir, req.probe.kind === 'playlist' ? req.probe.title : undefined),
+  });
   const members = (q: Queue): Job[] => q.snapshot().jobs.filter((j) => j.groupId !== null);
 
   describe('a media job', () => {
@@ -3292,8 +3304,8 @@ describe('jobs cut off by a crash (7.7)', () => {
 
 describe('adding: one namespace, placeholders, real height (7.8)', () => {
   const names = (q: Queue): (string | null)[] => q.snapshot().jobs.map((j) => j.baseName ?? j.fileName);
-  const videoIn = (title: string, where: string): QueueAdd => ({ ...video(title), dir: where });
-  const fileIn = (fileName: string, where: string): QueueAdd => ({ ...fileReq(fileName), dir: where });
+  const videoIn = (title: string, where: string): QueueAdd => ({ ...video(title), dir: where, listings: listed(where) });
+  const fileIn = (fileName: string, where: string): QueueAdd => ({ ...fileReq(fileName), dir: where, listings: listed(where) });
   const videoWith = (heights: number[]): QueueAdd => ({ ...video(), probe: { kind: 'media', title: 'Talk', thumbnail: null, heights } });
   const onDisk = (...files: string[]): void => {
     for (const name of files) writeFileSync(join(dir, name), 'existing');
@@ -3518,6 +3530,7 @@ describe('adding: one namespace, placeholders, real height (7.8)', () => {
       const q = build();
       q.add({
         ...playlist(2),
+        listings: listed(dir, 'Same'),
         probe: {
           kind: 'playlist',
           title: 'Same',
@@ -3536,6 +3549,7 @@ describe('adding: one namespace, placeholders, real height (7.8)', () => {
       const q = build();
       q.add({
         ...playlist(2),
+        listings: listed(dir, 'Dots'),
         probe: {
           kind: 'playlist',
           title: 'Dots',
@@ -3689,30 +3703,43 @@ describe('deleting the file (7.9)', () => {
     return { q, id, name };
   }
 
-  /** What the platform says when this path is removed without `recursive`: a directory with content is refused (P2). */
-  function refusal(path: string): string {
-    try {
-      rmSync(path);
-    } catch (e) {
-      return (e as Error).message;
-    }
-    return '';
-  }
-
-  it('keeps the row and reports the error when the file cannot be deleted', async () => {
+  it.each(['directory', 'link'])('keeps the row and refuses a %s without attempting removal', async kind => {
     const { q, id, name } = finishedJob('media');
     const target = join(dir, name);
-    mkdirSync(target);
+    const outside = join(dir, 'other');
+    mkdirSync(outside);
+    if (kind === 'directory') mkdirSync(target);
+    else symlinkSync(outside, target, 'junction');
     writeFileSync(join(target, 'inner.txt'), 'keep me');
-    const reason = refusal(target);
-    expect(reason).not.toBe('');
-    const result = await q.job(id, 'removeWithFile');
-    // deleteFailed: the English text of today, the code, and the OS message as the detail.
-    expect(result).toEqual({ ok: false, error: `Could not delete the file: ${reason}`, code: 'deleteFailed', detail: reason });
-    expect(result.ok === false && result.error.startsWith('Could not delete the file: ')).toBe(true);
-    expect(q.snapshot().jobs.map((j) => [j.id, j.state])).toEqual([[id, 'done']]);
-    expect(existsSync(join(target, 'inner.txt'))).toBe(true);
+    const rm = vi.mocked(rmSync).mockClear();
+    const detail = 'The selected item is not a regular file';
+    expect(await q.job(id, 'removeWithFile')).toEqual({
+      ok: false, error: 'Could not delete the file: ' + detail, code: 'deleteFailed', detail,
+    });
+    expect(rm).not.toHaveBeenCalled();
+    expect(q.snapshot().jobs.map(j => [j.id, j.state])).toEqual([[id, 'done']]);
+    expect(readFileSync(join(target, 'inner.txt'), 'utf8')).toBe('keep me');
   });
+
+  for (const [stage, operation] of [['listing', readdirSync], ['lookup', lstatSync], ['removal', rmSync]] as const) {
+    it.each(['ENOENT', 'EACCES'])('handles %s during ' + stage, async code => {
+      const { q, id, name } = finishedJob('file');
+      const path = join(dir, name);
+      writeFileSync(path, 'keep');
+      const fault = vi.mocked(operation).mockImplementationOnce(() => { throw Object.assign(Error('OS detail'), { code }); });
+      try {
+        const result = await q.job(id, 'removeWithFile');
+        expect(readFileSync(path, 'utf8')).toBe('keep');
+        if (code === 'EACCES') {
+          expect(result).toEqual({ ok: false, error: 'Could not delete the file: OS detail', code: 'deleteFailed', detail: 'OS detail' });
+          expect(jobAt(q, 0).id).toBe(id);
+          expect(await q.job(id, 'removeWithFile')).toEqual(OK);
+          expect(existsSync(path)).toBe(false);
+        } else expect(result).toEqual(OK);
+        expect(q.snapshot().jobs).toEqual([]);
+      } finally { fault.mockReset(); }
+    });
+  }
 
   it.each(['failed', 'skipped'] as const)('a %s job loses its row but never a file, even one of the name it was to get', async (state) => {
     const fileJob = makeJob({ id: 'f', kind: 'file', quality: null, baseName: null, fileName: 'a.zip', title: 'a.zip', state, reason: 'x', dir });
@@ -4954,18 +4981,25 @@ it.each([
 });
 
 describe('folder identity claims', () => {
+  const synthetic = (folder: string) => new Map([[folder, []], [join(folder, 'Course'), []]]);
   const long = 'D:\\Long Folder';
   const alias = 'D:\\LONGFO~1';
   const id = (path: string) => path.replace(alias, long);
-  beforeEach(() => { vi.mocked(readdirSync).mockClear().mockReturnValue([]); });
-  afterEach(() => { vi.mocked(readdirSync).mockReset(); });
+  beforeEach(() => {
+    vi.mocked(readdirSync).mockClear().mockReturnValue([]);
+    vi.mocked(lstatSync).mockImplementation(() => { throw Object.assign(Error('missing'), { code: 'ENOENT' }); });
+  });
+  afterEach(() => {
+    vi.mocked(readdirSync).mockReset();
+    vi.mocked(lstatSync).mockReset();
+  });
 
   it('reserves media, file, playlist and item names across aliases while the slot is occupied', () => {
     const q = build({ maxConcurrent: 1 }, { jobs: [makeJob({ dir })], groups: [] }, true, { folderIdentity: id });
     for (const folder of [long, alias]) {
-      for (const req of [video('Clip'), fileReq('a.zip'), playlist(1, { title: 'Course' })]) q.add({ ...req, dir: folder });
+      for (const req of [video('Clip'), fileReq('a.zip'), playlist(1, { title: 'Course' })]) q.add({ ...req, dir: folder, listings: synthetic(folder) });
     }
-    q.add({ ...video('Course'), dir: alias });
+    q.add({ ...video('Course'), dir: alias, listings: synthetic(alias) });
     expect(q.snapshot().jobs.slice(1).map(j => [j.state, j.baseName ?? j.fileName])).toEqual(
       ['Clip', 'a.zip', '01 - Part 1', 'Clip (2)', 'a (2).zip', '01 - Part 1 (2)', 'Course (2)'].map(name => ['queued', name]));
     expect(media.started).toHaveLength(1);
@@ -4977,8 +5011,8 @@ describe('folder identity claims', () => {
   ])('reserves claims for existing id %s and incoming id %s', (old, incoming, expected) => {
     const folderIdentity = (path: string) => path === long ? old ?? null : incoming ?? null;
     const q = build({ maxConcurrent: 1 }, { jobs: [makeJob({ dir })], groups: [] }, true, { folderIdentity });
-    q.add({ ...video('Clip'), dir: long });
-    q.add({ ...video('Clip'), dir: alias });
+    q.add({ ...video('Clip'), dir: long, listings: synthetic(long) });
+    q.add({ ...video('Clip'), dir: alias, listings: synthetic(alias) });
     expect(q.snapshot().jobs.at(-1)?.baseName).toBe(expected);
   });
 
@@ -4988,16 +5022,16 @@ describe('folder identity claims', () => {
   ] as const)('checks a playlist folder claim from one parent spelling, ids %s and %s', (parent, incoming, expected) => {
     const folderIdentity = (path: string) => path === long ? parent : path === alias ? incoming : path;
     const q = build({ maxConcurrent: 1 }, { jobs: [makeJob({ dir })], groups: [] }, true, { folderIdentity });
-    q.add({ ...playlist(1, { title: 'Course' }), dir: long });
-    q.add({ ...video('Course'), dir: alias });
+    q.add({ ...playlist(1, { title: 'Course' }), dir: long, listings: synthetic(long) });
+    q.add({ ...video('Course'), dir: alias, listings: synthetic(alias) });
     expect(q.snapshot().jobs.at(-1)?.baseName).toBe(expected);
     expect(q.snapshot().jobs.at(-1)?.state).toBe('queued');
   });
 
   it('keeps a same-dirKey claim even when the two folder identities differ', () => {
     const q = build({ maxConcurrent: 1 }, { jobs: [makeJob({ dir })], groups: [] }, true, { folderIdentity: path => path });
-    q.add({ ...video('Clip'), dir: 'D:\\A\\x' });
-    q.add({ ...video('Clip'), dir: 'D:\\A\\X' });
+    q.add({ ...video('Clip'), dir: 'D:\\A\\x', listings: synthetic('D:\\A\\x') });
+    q.add({ ...video('Clip'), dir: 'D:\\A\\X', listings: synthetic('D:\\A\\X') });
     expect(q.snapshot().jobs.at(-1)?.baseName).toBe('Clip (2)');
   });
 
@@ -5011,7 +5045,7 @@ describe('folder identity claims', () => {
     const q = build({ maxConcurrent: 1 }, { jobs, groups: [] }, true, { folderIdentity });
     for (let i = 2; i <= 3; i++) {
       folderIdentity.mockClear();
-      q.add({ ...video('Clip'), dir: link });
+      q.add({ ...video('Clip'), dir: link, listings: synthetic(link) });
       expect(q.snapshot().jobs.at(-1)?.baseName).toBe('Clip (' + i + ')');
       const checked = folderIdentity.mock.calls.map(([path]) => path);
       expect(new Set(checked).size).toBe(checked.length);
@@ -5033,10 +5067,12 @@ describe('folder identity claims', () => {
     const fs = { lstat, stat: lstat, realpath: (p: string) => p };
     const folderIdentity = (path: string) => folders.folderIdentity(path, fs);
     const q = build({ maxConcurrent: 1 }, initial!, true, { folderIdentity });
-    for (const title of ['Clip', 'Downloads']) q.add({ ...video(title), dir: long });
+    const requests = ['Clip', 'Downloads'].map(title => ({ ...video(title), dir: long, listings: synthetic(long) }));
+    vi.mocked(readdirSync).mockClear();
+    for (const req of requests) q.add(req);
     expect(q.snapshot().jobs.slice(-2).map(j => j.baseName)).toEqual(['Clip (2)', 'Downloads (2)']);
     expect(lstat.mock.calls.every(([path]) => path === dir || path === long)).toBe(true);
-    expect(vi.mocked(readdirSync).mock.calls.every(([path]) => path === long)).toBe(true);
+    expect(readdirSync).not.toHaveBeenCalled();
   });
 });
 
@@ -5128,5 +5164,70 @@ describe.each(['media', 'file'] as const)('stored %s work folder at dispatch', k
     expect(started).toEqual(refused ? [] : [row.id]);
     expect(signIn).toHaveBeenCalledTimes(refused ? 0 : 1);
     expect(jobAt(q, 1)).toMatchObject(refused ? { dir: path, reason: FOLDER_NOT_FIXED, state: 'failed' } : { dir: path, reason: null });
+  });
+});
+
+describe('ownership at allocation and cancellation', () => {
+  it('refuses a missing child listing before inserting the group or its rows', () => {
+    const q = build();
+    const req = { ...playlist(2), listings: new Map([[dir, []]]) };
+    const read = vi.mocked(readdirSync).mockClear();
+    expect(() => q.add(req)).toThrow();
+    expect(read).not.toHaveBeenCalled();
+    expect(q.snapshot()).toEqual({ jobs: [], groups: [] });
+  });
+
+  it.each([false, true])('skips aliases and occupied suffixes for one-shot=%s', async oneShotLogin => {
+    const long = join(dir, 'Long Name.zip');
+    writeFileSync(long, 'original data');
+    const req = { ...fileReq('LONGNA~1.ZIP'), oneShotLogin };
+    const actual = await vi.importActual<typeof import('node:fs')>('node:fs');
+    const occupied = ['LONGNA~1.ZIP', 'LONGNA~1 (2).ZIP'].map(n => join(dir, n));
+    const stat = vi.mocked(lstatSync).mockImplementation(((p: string, opts: { bigint: true }) =>
+      actual.lstatSync(occupied.includes(p) ? long : p, opts)) as typeof lstatSync);
+    try {
+      const q = build();
+      const read = vi.mocked(readdirSync).mockClear();
+      q.add(req);
+      expect(read).not.toHaveBeenCalled();
+      const job = jobAt(q, 0);
+      expect(job.fileName).toBe('LONGNA~1 (3).ZIP');
+      writeFileSync(join(dir, job.fileName!), 'new');
+      (oneShotLogin ? media : file).emit(done(job.id, job.fileName!));
+      expect(await q.job(job.id, 'removeWithFile')).toEqual(OK);
+      expect(existsSync(join(dir, job.fileName!))).toBe(false);
+      expect(readFileSync(long, 'utf8')).toBe('original data');
+    } finally { stat.mockReset(); }
+  });
+
+  it.each(['direct', 'group'])('keeps another playlist partial on %s cancellation of a skipped row', async mode => {
+    const folder = join(dir, 'Course');
+    mkdirSync(folder);
+    const partial = join(folder, '01 - Part 1.mp4.part');
+    writeFileSync(partial, 'paused bytes');
+    const groups = ['old', 'new'].map(id => ({ id, title: 'Course', dir: folder, url: 'https://example.com/list', createdAt: 1 }));
+    const skipped = makeJob({ dir: folder, groupId: 'old', index: 1, baseName: '01 - Part 1', state: 'skipped', reason: 'unavailable' });
+    const paused = makeJob({ dir: folder, groupId: 'new', index: 1, baseName: '01 - Part 1', state: 'paused' });
+    const engine = new MediaEngine({ command: 'unused', prefixArgs: [] }, 'unused');
+    const discard = vi.spyOn(engine, 'discard');
+    const q = new Queue({
+      initial: { groups, jobs: [skipped, paused] }, media: engine, file, straysCleared: true,
+      store: new Store(dir, dir), settings: makeSettings({ autoResumeOnStart: false }), extrasFor: () => null,
+    });
+    expect(await (mode === 'group' ? q.group('old', 'cancel') : q.job(skipped.id, 'cancel'))).toEqual(OK);
+    expect(discard).not.toHaveBeenCalled();
+    expect(q.snapshot()).toEqual({ jobs: [paused], groups: [groups[1]] });
+    expect(readFileSync(partial, 'utf8')).toBe('paused bytes');
+  });
+
+  it('does not discard a job skipped by the engine', async () => {
+    const q = build();
+    q.add(video());
+    const { id } = jobAt(q, 0);
+    media.emit(error(id, 'private', false, 'skipped'));
+    expect(jobAt(q, 0).state).toBe('skipped');
+    expect(await q.job(id, 'cancel')).toEqual(OK);
+    expect(media.discarded).toEqual([]);
+    expect(q.snapshot().jobs).toEqual([]);
   });
 });

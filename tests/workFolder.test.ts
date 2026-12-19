@@ -1,4 +1,4 @@
-import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, rmdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, rmdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -161,5 +161,66 @@ describe('work folder sweep', () => {
     expect(readdirSync(data).sort()).toEqual([basename(get()), basename(locked)].sort());
     vi.mocked(readdirSync).mockImplementationOnce(() => { throw Error('denied'); });
     expect(() => sweepWorkFolders(data, get)).not.toThrow();
+  });
+});
+
+describe('work folder identity across launches', () => {
+  it.each(['directory', 'junction', 'file', 'missing', 'unreadable', 'zero volume', 'zero inode', 'volume', 'inode'])(
+    'rejects a changed %s before rotating and protects both paths', kind => {
+      const get = createWorkFolder(data, {
+        mkdtempSync: vi.fn((prefix: string) => mkdtempSync(prefix)).mockImplementationOnce(prefix => {
+          const path = prefix + 'aB0123';
+          mkdirSync(path);
+          return path;
+        }),
+      });
+      const high = 2n ** 54n;
+      const original = mkdtempSync(join(data, 'ytdlp-work-'));
+      const stats = lstatSync(original, { bigint: true });
+      const stat = vi.mocked(lstatSync);
+      const info = (dev: bigint, ino: bigint) => ({ ...stats, dev, ino, isDirectory: () => true, isSymbolicLink: () => false }) as typeof stats;
+      if (kind === 'volume' || kind === 'inode') stat.mockReturnValueOnce(info(high, high));
+      const old = get();
+      if (kind === 'unreadable') stat.mockImplementationOnce(() => { throw Error('access'); });
+      else if (kind === 'volume' || kind === 'inode') stat.mockReturnValueOnce(info(high + BigInt(kind === 'volume'), high + BigInt(kind === 'inode')));
+      else if (kind.startsWith('zero')) stat.mockReturnValueOnce(info(kind === 'zero volume' ? 0n : 1n, kind === 'zero inode' ? 0n : 1n));
+      else {
+        renameSync(old, join(root, 'moved'));
+        if (kind === 'directory') mkdirSync(old);
+        if (kind === 'junction') symlinkSync(original, old, 'junction');
+        if (kind === 'file') writeFileSync(old, 'keep');
+      }
+      expect(get).toThrow();
+      const fresh = get();
+      expect(fresh).not.toBe(old);
+      expect(get()).toBe(fresh);
+      for (const path of [old, fresh]) {
+        vi.mocked(readdirSync).mockReturnValueOnce([]);
+        expect(isWorkFolder(path, data)).toBe(true);
+      }
+      if (kind === 'missing') expect(isWorkFolder(root, data)).toBe(false);
+      if (kind === 'directory') {
+        sweepWorkFolders(data, get);
+        expect(lstatSync(old).isDirectory()).toBe(true);
+        // Keep the fixed prefix valid so this exercises the case-only identity guard.
+        renameSync(old, old.slice(0, -6) + 'AB0123');
+        sweepWorkFolders(data, get);
+        expect(lstatSync(old).isDirectory()).toBe(true);
+      }
+    },
+  );
+
+  it('rejects a bad first allocation and never hands a retired spelling back out', () => {
+    const make = vi.fn((prefix: string) => mkdtempSync(prefix));
+    const get = createWorkFolder(data, { mkdtempSync: make });
+    vi.mocked(lstatSync).mockImplementationOnce(() => { throw Error('denied'); });
+    expect(get).toThrow();
+    const path = get();
+    expect(make).toHaveBeenCalledTimes(2);
+    rmdirSync(path);
+    expect(get).toThrow();
+    make.mockImplementationOnce(() => { mkdirSync(path); return path; });
+    expect(get).toThrow();
+    expect(get()).not.toBe(path);
   });
 });

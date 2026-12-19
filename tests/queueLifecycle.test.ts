@@ -545,6 +545,7 @@ it('C21 resumes with the held cookies after disposal and writes a fresh jar on a
   const first = life.createQueue(fakeDaemon(), true);
   life.wireQueue(first);
   first.add({
+    listings: new Map([[downloads, []]]),
     url: 'https://a.example/item.zip', dir: downloads, oneShotLogin: true, referer: null, userAgent: null,
     probe: { kind: 'file', fileName: 'item.zip', size: null, resumable: true },
     quality: null, subtitleLangs: [], selectedIndexes: null,

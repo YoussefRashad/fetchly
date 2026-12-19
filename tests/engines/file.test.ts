@@ -111,6 +111,7 @@ beforeEach(() => {
 
 describe('FileEngine', () => {
   it('adds the download into the job folder under the job file name', async () => {
+    writeFileSync(join(dir, 'x.zip'), 'finished');
     rpc.script(complete(100));
     engine.start(fileJob(), ctx);
     await waitFor(ended);
@@ -125,6 +126,7 @@ describe('FileEngine', () => {
     [0, '0'],
     [307200, '307200'],
   ])('passes the per-download limit to aria2 (rateLimitBytes %s gives "%s")', async (rateLimitBytes, expected) => {
+    writeFileSync(join(dir, 'x.zip'), 'finished');
     rpc.script(complete(100));
     engine.start(fileJob(), { ...ctx, rateLimitBytes });
     await waitFor(ended);
@@ -135,6 +137,7 @@ describe('FileEngine', () => {
   });
 
   it('reports progress and then the finished file', async () => {
+    writeFileSync(join(dir, 'x.zip'), 'finished');
     rpc.script(active(250, 1000, 250), active(500, 1000, 0), complete(1000));
     const job = fileJob();
     engine.start(job, ctx);
@@ -147,6 +150,7 @@ describe('FileEngine', () => {
   });
 
   it('reports an unknown size as null', async () => {
+    writeFileSync(join(dir, 'x.zip'), 'finished');
     rpc.script(active(250, 0, 100), complete(300));
     engine.start(fileJob(), ctx);
     await waitFor(ended);
@@ -154,6 +158,7 @@ describe('FileEngine', () => {
   });
 
   it('says nothing while aria2 reports the download as waiting', async () => {
+    writeFileSync(join(dir, 'x.zip'), 'finished');
     rpc.script(waiting(), waiting(), complete(10));
     engine.start(fileJob(), ctx);
     await waitFor(ended);
@@ -161,6 +166,7 @@ describe('FileEngine', () => {
   });
 
   it('stops polling once the download is over', async () => {
+    writeFileSync(join(dir, 'x.zip'), 'finished');
     rpc.script(complete(10));
     engine.start(fileJob(), ctx);
     await waitFor(ended);
@@ -503,6 +509,7 @@ describe('FileEngine on a controlled clock', () => {
     });
 
     it('stop after the job ended makes no call, and the job can start again', async () => {
+      writeFileSync(join(dir, 'x.zip'), 'finished');
       rpc.script(complete(100));
       const job = fileJob();
       engine.start(job, ctx);
@@ -1622,6 +1629,7 @@ describe('FileEngine headers (A3)', () => {
   async function addWith(extras: RunExtras | null, over: Partial<Job> = {}): Promise<Record<string, unknown>> {
     rpc.script(complete(100));
     const before = events.length;
+    writeFileSync(join(dir, over.fileName ?? 'x.zip'), 'finished');
     engine.start(fileJob(over), withExtras(extras));
     await waitFor(() => events.slice(before).some((e) => e.type === 'done' || e.type === 'error'));
     return addUriOptions(rpc.calls.filter((c) => c.method === 'aria2.addUri').length - 1);
@@ -1771,6 +1779,7 @@ describe('FileEngine headers (A3)', () => {
     rpc.script(active(10, 100, 5));
     engine.start(job, withExtras(extrasOf(REFERER, null)));
     await waitFor(() => rpc.calls.filter((c) => c.method === 'aria2.addUri').length === 3);
+    writeFileSync(join(dir, 'z.zip'), 'finished');
     await engine.stop(job.id);
     rpc.script(complete(100));
     engine.start(job, withExtras(extrasOf(null, UA)));
@@ -1780,6 +1789,7 @@ describe('FileEngine headers (A3)', () => {
   });
 
   it('keeps the other options of the call (dir, out, the limit) when headers are given', async () => {
+    writeFileSync(join(dir, 'x.zip'), 'finished');
     rpc.script(complete(100));
     engine.start(fileJob(), { ...withExtras(extrasOf(REFERER, UA)), rateLimitBytes: 307200 });
     await waitFor(ended);
@@ -1824,8 +1834,13 @@ describe('aria2 stored folder', () => {
   ])('sends only the resolved dir for %s in addUri', async (folder, resolved) => {
     rpc.script(complete(100));
     const job = Object.freeze(fileJob({ dir: folder }));
-    engine.start(job, ctx);
-    await waitFor(ended);
+    const read = vi.mocked(readdirSync).mockClear().mockReturnValue([]);
+    try {
+      engine.start(job, ctx);
+      await waitFor(ended);
+      expect(read.mock.calls).toEqual([[resolved]]);
+      expect(ended()).toMatchObject({ type: 'error', reason: 'finished without a file' });
+    } finally { read.mockReset(); }
     expect(rpc.calls[0]).toEqual({
       method: 'aria2.addUri', params: [[job.url], { dir: resolved, out: 'x.zip', 'max-download-limit': '0' }],
     });

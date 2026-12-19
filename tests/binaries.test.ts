@@ -1,7 +1,8 @@
+import { createWorkFolder } from '../src/main/workFolder';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import type { createWriteStream as CreateWriteStream, rmSync as RmSync } from 'node:fs';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { Writable } from 'node:stream';
@@ -472,6 +473,36 @@ describe('Binaries: failures while writing and downloading', () => {
 });
 
 describe('installed version working directory', () => {
+  it('rejects a replaced work folder before the version process can run', async () => {
+    mkdirSync(binDir);
+    const get = createWorkFolder(dirname(binDir));
+    const path = get();
+    renameSync(path, path + '-old');
+    mkdirSync(path);
+    const bins = new Binaries(binDir, { getWorkFolder: get });
+    writeFileSync(bins.path('yt-dlp'), 'inert');
+    const exec = vi.mocked(execFile).mockReset().mockImplementation(() => { throw Error('unexpected exec'); });
+    expect((await bins.status()).find(item => item.name === 'yt-dlp')?.version).toBeNull();
+    expect(exec).not.toHaveBeenCalled();
+  });
+
+  it.each([undefined, '', 'parent'])('disables plugins only for yt-dlp with inherited value %s', async value => {
+    vi.stubEnv('YTDLP_NO_PLUGINS', value);
+    try {
+      mkdirSync(binDir);
+      const bins = new Binaries(binDir, { getWorkFolder: () => binDir });
+      const names = ['yt-dlp', 'ffmpeg', 'aria2c'] as const;
+      for (const name of names) writeFileSync(bins.path(name), 'inert');
+      const seen = new Map<string, string | undefined>();
+      vi.mocked(execFile).mockReset().mockImplementation(((path: string, _args: string[], opts: { env?: NodeJS.ProcessEnv }, cb: (err: null, stdout: string) => void) => {
+        seen.set(path, (opts.env ?? process.env).YTDLP_NO_PLUGINS);
+        cb(null, 'ok');
+      }) as typeof execFile);
+      await bins.status();
+      expect(seen).toEqual(new Map(names.map(name => [bins.path(name), name === 'yt-dlp' ? '1' : value])));
+      expect(process.env.YTDLP_NO_PLUGINS).toBe(value);
+    } finally { vi.unstubAllEnvs(); }
+  });
   it.each([false, true])('checks each installed binary through execFile with getter failure=%s', async failed => {
     const cwd = mkdtempSync(join(dirname(binDir), 'ytdlp-work-'));
     mkdirSync(binDir);
