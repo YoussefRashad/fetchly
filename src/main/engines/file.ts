@@ -1,8 +1,9 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, rmSync } from 'node:fs';
+import { discardLeaf, finishedLeaf } from '../ownedLeaf';
+import { mkdirSync, readdirSync } from 'node:fs';
 import { createServer } from 'node:net';
-import { join, win32 } from 'node:path';
+import { win32 } from 'node:path';
 import type { Job } from '../../shared/types';
 import { isFixedDir } from '../reservedDir';
 import { sendableHeaders } from '../ytdlp/args';
@@ -73,6 +74,7 @@ interface Tracked {
   /** The service this download was added to; every call for it goes there. */
   rpc: Aria2Rpc;
   fileName: string;
+  dir: string;
   gid: string | null;
   timer: ReturnType<typeof setInterval> | null;
   /** The pending stop, shared by every caller; null when no stop is pending. */
@@ -121,6 +123,7 @@ export class FileEngine implements Engine {
     const entry: Tracked = {
       rpc: this.rpc,
       fileName: job.fileName,
+      dir: win32.resolve(job.dir),
       gid: null,
       timer: null,
       stop: null,
@@ -136,7 +139,7 @@ export class FileEngine implements Engine {
     this.tracked.set(jobId, entry);
 
     const options: Record<string, string> = {
-      dir: win32.resolve(job.dir),
+      dir: entry.dir,
       out: entry.fileName,
       'max-download-limit': String(ctx.rateLimitBytes ?? 0),
     };
@@ -188,17 +191,14 @@ export class FileEngine implements Engine {
     // Leave partials behind if cleanup could delete another folder's files.
     if (!isFixedDir(job.dir)) return;
     if (job.fileName === null) return;
-    const file = join(job.dir, job.fileName);
-    const control = `${file}.aria2`;
-    // Without a control file the download is complete (or was never ours): leave it alone.
-    if (!existsSync(control)) return;
-    for (const path of [control, file]) {
-      try {
-        rmSync(path, { force: true });
-      } catch {
-        // Still locked by aria2 for a moment; leaving a leftover beats failing the cancel.
-      }
+    let listed: string[];
+    try {
+      listed = readdirSync(job.dir);
+    } catch {
+      return;
     }
+    // Only a verified control file identifies a partial. The payload needs its own proof.
+    if (discardLeaf(job.dir, job.fileName + '.aria2', listed)) discardLeaf(job.dir, job.fileName, listed);
   }
 
   /**
@@ -338,9 +338,13 @@ export class FileEngine implements Engine {
         });
         return;
       }
-      case 'complete':
+      case 'complete': {
         void entry.rpc.call('aria2.removeDownloadResult', [entry.gid]).catch(() => undefined);
-        return this.finish(jobId, entry, { jobId, type: 'done', fileName: entry.fileName, actualHeight: null });
+        const fileName = finishedLeaf(entry.dir, entry.fileName);
+        return this.finish(jobId, entry, fileName === null
+          ? { jobId, type: 'error', outcome: 'failed', reason: 'finished without a file', retryable: false }
+          : { jobId, type: 'done', fileName, actualHeight: null });
+      }
       case 'error': {
         const final = FINAL_ERRORS[st['errorCode'] ?? ''];
         void entry.rpc.call('aria2.removeDownloadResult', [entry.gid]).catch(() => undefined);

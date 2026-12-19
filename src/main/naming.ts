@@ -1,5 +1,8 @@
 import { win32 } from 'node:path';
 
+/** The destination could not be inspected safely during name allocation. */
+export class AddRefused extends Error {}
+
 const MAX_NAME_LENGTH = 150;
 const RESERVED = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
 

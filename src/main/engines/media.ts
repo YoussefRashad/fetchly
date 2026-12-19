@@ -1,5 +1,7 @@
+import { ytdlpEnvironment } from '../ytdlp/environment';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { lstatSync, readdirSync, rmSync, statSync } from 'node:fs';
+import { discardLeaf, finishedLeaf, sameRegularFile } from '../ownedLeaf';
+import { lstatSync, readdirSync, rmSync } from 'node:fs';
 import { join, win32 } from 'node:path';
 import type { WireCookie } from '../../shared/protocol';
 import type { Job } from '../../shared/types';
@@ -94,17 +96,6 @@ export function isPartialOf(fileName: string, baseName: string): boolean {
   return partialRest(fileName.slice(baseName.length)) !== null;
 }
 
-function sameRegularFile(dir: string, a: string, b: string): boolean {
-  try {
-    const first = lstatSync(join(dir, a), { bigint: true });
-    const second = lstatSync(join(dir, b), { bigint: true });
-    return first.isFile() && second.isFile() && first.dev !== 0n && first.ino !== 0n &&
-      first.dev === second.dev && first.ino === second.ino;
-  } catch {
-    return false;
-  }
-}
-
 /** Selects expected names, rejecting ambiguous extension spellings before cleanup or adoption. */
 function ownedNames(dir: string, base: string, names: string[], partial: boolean): string[] {
   const groups = new Map<string, { expected: string; listed: string[] }>();
@@ -137,11 +128,19 @@ function ownedNames(dir: string, base: string, names: string[], partial: boolean
   const ambiguous = new Set<string>();
   for (const { expected, listed } of groups.values()) {
     const first = listed[0]!;
-    if (!listed.every(name => name === first || sameRegularFile(dir, first, name))) {
+    try {
+      if (!listed.every(name => name === first || sameRegularFile(dir, first, name))) {
+        for (const name of listed) ambiguous.add(name);
+        continue;
+      }
+      const regular = listed.includes(expected)
+        ? lstatSync(join(dir, expected), { bigint: true }).isFile()
+        : sameRegularFile(dir, expected, first);
+      if (regular) owned.add(expected);
+    } catch {
+      // A group whose identity cannot be proved is unsafe even if another spelling matches.
       for (const name of listed) ambiguous.add(name);
-      continue;
     }
-    if (listed.includes(expected) || sameRegularFile(dir, expected, first)) owned.add(expected);
   }
   return [...owned].filter(name => !ambiguous.has(name));
 }
@@ -300,24 +299,19 @@ export class MediaEngine implements Engine {
     await this.stop(job.id);
     // Leave partials behind if cleanup could delete another folder's files.
     if (!isFixedDir(job.dir)) return;
-    if (job.kind === 'file') {
-      if (job.fileName === null) return;
-      for (const name of [`${job.fileName}.part`, `${job.fileName}.ytdl`]) {
-        try {
-          rmSync(join(job.dir, name), { force: true });
-        } catch {
-          // A file still locked by a dying process is left behind rather than failing the cancel.
-        }
-      }
-      return;
-    }
-    if (job.baseName === null) return;
     let names: string[];
     try {
       names = readdirSync(job.dir);
     } catch {
-      return; // the folder is gone, so there is nothing to clean
+      return; // Cleanup is best effort after a confirmed stop.
     }
+    if (job.kind === 'file') {
+      if (job.fileName !== null) {
+        for (const suffix of ['.part', '.ytdl']) discardLeaf(job.dir, job.fileName + suffix, names);
+      }
+      return;
+    }
+    if (job.baseName === null) return;
     for (const name of ownedNames(job.dir, job.baseName, names, true)) {
       try {
         rmSync(join(job.dir, name), { force: true });
@@ -335,7 +329,7 @@ export class MediaEngine implements Engine {
       cwd,
       stdio: ['ignore', 'pipe', 'pipe'],
       // Paths and titles must come back as UTF-8, whatever the console code page is.
-      env: { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1' },
+      env: { ...ytdlpEnvironment(), PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1' },
     });
   }
 
@@ -575,6 +569,10 @@ export class MediaEngine implements Engine {
       if (code !== 0) return release({ jobId: job.id, type: 'error', ...classify(stderr, cookies) });
       if (file === null) file = this.findFinished(job);
       else if (!matchesReportedFile(job, file.path)) file = null;
+      else {
+        const leaf = finishedLeaf(job.dir, win32.basename(file.path));
+        file = leaf === null ? null : { path: join(job.dir, leaf), height: file.height };
+      }
       if (file) return release({ jobId: job.id, type: 'done', fileName: win32.basename(file.path), actualHeight: file.height });
       release({ jobId: job.id, type: 'error', outcome: 'failed', reason: 'finished without a file', retryable: false });
     });
@@ -644,13 +642,8 @@ export class MediaEngine implements Engine {
         if (c.reason === UNSUPPORTED_SITE) return release({ jobId: job.id, type: 'error', outcome: 'failed', reason: WEB_PAGE, retryable: false });
         return release({ jobId: job.id, type: 'error', ...c });
       }
-      let saved: boolean;
-      try {
-        saved = statSync(join(job.dir, fileName)).isFile();
-      } catch {
-        saved = false; // gone, or never written
-      }
-      if (saved) return release({ jobId: job.id, type: 'done', fileName, actualHeight: null });
+      const saved = finishedLeaf(job.dir, fileName);
+      if (saved) return release({ jobId: job.id, type: 'done', fileName: saved, actualHeight: null });
       release({ jobId: job.id, type: 'error', outcome: 'failed', reason: 'finished without a file', retryable: false });
     });
   }
@@ -667,15 +660,8 @@ export class MediaEngine implements Engine {
       return null; // the folder is gone
     }
     const candidates = ownedNames(job.dir, job.baseName, names, false).sort(byLowerCase);
-    for (const name of candidates) {
-      const path = join(job.dir, name);
-      try {
-        if (statSync(path).isFile()) return { height: null, path };
-      } catch {
-        // gone since the listing
-      }
-    }
-    return null;
+    const first = candidates[0];
+    return first === undefined ? null : { height: null, path: join(job.dir, first) };
   }
 
   private emit(ev: EngineEvent): void {

@@ -1,3 +1,4 @@
+import { ytdlpEnvironment } from './ytdlp/environment';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createWriteStream, existsSync, mkdirSync, renameSync, rmSync } from 'node:fs';
@@ -72,7 +73,8 @@ function runVersion(name: BinName, path: string, getWorkFolder?: () => string): 
     } catch {
       return resolve(null);
     }
-    execFile(path, [VERSION_FLAG[name]], { cwd, timeout: 10000, windowsHide: true }, (err, stdout) => {
+    const env = name === 'yt-dlp' ? ytdlpEnvironment() : process.env;
+    execFile(path, [VERSION_FLAG[name]], { cwd, env, timeout: 10000, windowsHide: true }, (err, stdout) => {
       const first = err ? '' : (stdout.split(/\r?\n/u)[0]?.trim() ?? '');
       resolve(first === '' ? null : first);
     });

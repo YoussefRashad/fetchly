@@ -1,3 +1,4 @@
+import { ytdlpEnvironment } from './ytdlp/environment';
 import { spawn as nodeSpawn, type ChildProcess, type SpawnOptions } from 'node:child_process';
 import { StringDecoder } from 'node:string_decoder';
 import type { WireCookie } from '../shared/protocol';
@@ -311,7 +312,7 @@ function run(
         windowsHide: true,
         cwd,
         stdio: ['ignore', 'pipe', 'pipe'],
-        env: { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1' },
+        env: { ...ytdlpEnvironment(), PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1' },
       });
     } catch (e) {
       removeCookieFile();

@@ -1,3 +1,4 @@
+import { NOT_REGULAR_FILE } from '../../shared/errors';
 import { fsi } from '../../shared/i18n';
 import type { Strings } from './strings';
 
@@ -119,7 +120,9 @@ export const AR: Strings = {
     cancelNotConfirmed: 'تعذّر التأكد من توقف التنزيل، فلم يُحذف شيء. ما زال في القائمة؛ حاول مرة أخرى.',
     cutOff:
       'انقطع هذا التنزيل، ولم يتمكن Fetchly من التحقق من انتهاء عمليته القديمة. أنهِ yt-dlp و ffmpeg و aria2c من إدارة المهام، ثم اختر «أُنهيت العمليات» في الشريط، أو أعد تشغيل Fetchly.',
-    deleteFailed: (detail) => `تعذّر حذف الملف: ${fsi(detail)}`,
+    deleteFailed: (detail) => detail === NOT_REGULAR_FILE
+      ? 'تعذّر حذف الملف: العنصر المحدد ليس ملفًا عاديًا'
+      : `تعذّر حذف الملف: ${fsi(detail)}`,
     savedNotApplied: (detail) => `حُفظت الإعدادات، لكن التنزيلات الجارية لم تأخذ بها: ${fsi(detail)}. احفظ مرة أخرى، أو أعد تشغيل Fetchly.`,
     toolsStartFailed: (detail) => `تعذّر تشغيل أدوات التنزيل: ${fsi(detail)}`,
     fileServiceStopped: 'توقفت خدمة تنزيل الملفات',

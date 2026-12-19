@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { ERROR_TEXT, type CodeOfKind } from '../shared/errors';
 import { isLanguageSetting, isThemeSetting } from '../shared/i18n';
@@ -29,7 +29,7 @@ import type { QueueAdd } from './jobs/queue';
 import { normalizeSettings } from './jobs/store';
 import type { OneShot } from './logins/oneShot';
 import { copyQuality, everyPosition, isAbsoluteDir, isLangList, isQuality } from './jobs/validate';
-import { folderName, sanitizeFileName } from './naming';
+import { AddRefused, folderName, sanitizeFileName } from './naming';
 import { InvalidUrl, ProbeError } from './probe';
 import { isFixedDir, isReservedDir, makeDownloadDir, touchesAppData } from './reservedDir';
 import { isWorkFolder, wouldCreateWorkFolder } from './workFolder';
@@ -330,7 +330,18 @@ export function createHandlers(deps: HandlerDeps) {
             if (made === 'refused') return fail('chooseFolder');
           }
         }
+        const listings = new Map<string, string[]>();
+        for (const folder of folders) {
+          try {
+            listings.set(folder, readdirSync(folder));
+          } catch (error) {
+            const uncreatedChild = deps.reservedDir === undefined && probe.kind === 'playlist' && folder !== req.dir;
+            if (!uncreatedChild || (error as NodeJS.ErrnoException | null)?.code !== 'ENOENT') return fail('chooseFolder');
+            listings.set(folder, []);
+          }
+        }
         const queued: QueueAdd = {
+          listings,
           url,
           probe,
           quality,
@@ -343,8 +354,13 @@ export function createHandlers(deps: HandlerDeps) {
           oneShotLogin: oneShot !== null,
         };
         // A5 C20: the cookies are held under the new job's id before the queue can start it.
-        if (oneShot === null) queue.add(queued);
-        else queue.add(queued, (id) => deps.oneShot.hold(id, oneShot));
+        try {
+          if (oneShot === null) queue.add(queued);
+          else queue.add(queued, (id) => deps.oneShot.hold(id, oneShot));
+        } catch (error) {
+          if (error instanceof AddRefused) return fail('chooseFolder');
+          throw error;
+        }
         if (handoffId !== null) deps.handoff.added(handoffId);
         return ok(null);
       }),

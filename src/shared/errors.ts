@@ -2,11 +2,14 @@
  * The error codes the main process puts next to its English text, so the window can show the text in the language in
  * use. Every code has a kind:
  * - fixed: the text is a string;
- * - detail: the text is a function of a raw detail (an OS or tool message), which travels as `detail`;
+ * - detail: the text is a function of a detail (an OS or tool message, or the regular-file refusal), which travels as `detail`;
  * - port: the text is a function of a port, which travels as `port` on a server status;
  * - reason: there is no text here; `error` is a reason token the window looks up in its reasons table.
  */
 export type ErrorKind = 'fixed' | 'detail' | 'port' | 'reason';
+
+/** A deletion refused before any OS removal call. */
+export const NOT_REGULAR_FILE = 'The selected item is not a regular file';
 
 /** Every code and its kind. */
 export const ERROR_CODES = {
