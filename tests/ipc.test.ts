@@ -3157,6 +3157,7 @@ describe('fixed download folder at IPC', () => {
   function guardedAdd() {
     const reserved = vi.spyOn(folders, 'isReservedDir').mockReturnValue(false);
     const appData = vi.spyOn(folders, 'touchesAppData').mockReturnValue(false);
+    const tools = vi.spyOn(folders, 'touchesToolDir').mockReturnValue(false);
     const make = vi.spyOn(folders, 'makeDownloadDir').mockReturnValue('made');
     const read = vi.mocked(readdirSync).mockClear().mockReturnValue([]);
     const mkdir = vi.mocked(mkdirSync).mockClear().mockImplementation(() => undefined);
@@ -3166,6 +3167,7 @@ describe('fixed download folder at IPC', () => {
       assertNoWork() {
         expect(reserved).not.toHaveBeenCalled();
         expect(appData).not.toHaveBeenCalled();
+        expect(tools).not.toHaveBeenCalled();
         expect(make).not.toHaveBeenCalled();
         expect(read).not.toHaveBeenCalled();
         expect(mkdir).not.toHaveBeenCalled();

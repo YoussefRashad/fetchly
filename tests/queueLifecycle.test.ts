@@ -234,6 +234,30 @@ describe('queueLifecycle with a real Queue and Store (F2)', () => {
     }
   });
 
+  it('rechecks a destination that became an alias of bin while the stop was pending', async () => {
+    const bin = join(dataDir, 'bin');
+    const alias = join(downloads, 'later');
+    mkdirSync(bin);
+    const job = makeJob({ dir: alias, state: 'paused' });
+    const r = run([job]);
+    await r.host.start();
+    const media = r.built[0]!.media;
+    const discard = vi.spyOn(media, 'discard');
+    const stop = vi.spyOn(media, 'stop');
+    let release!: () => void;
+    media.stopGate = new Promise<void>(resolve => { release = resolve; });
+    const pending = r.host.queue()!.job(job.id, 'cancel');
+    await flush();
+    try {
+      expect(stop).toHaveBeenCalledWith(job.id);
+      symlinkSync(bin, alias, 'junction');
+    } finally {
+      release();
+    }
+    expect(await pending).toMatchObject({ ok: true });
+    expect(discard).not.toHaveBeenCalled();
+  });
+
   it('keeps tool bytes on legacy row removal and requires a confirmed stop before dropping a row', async () => {
     const bin = join(dataDir, 'bin');
     mkdirSync(bin);
