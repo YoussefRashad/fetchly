@@ -27,6 +27,7 @@ export const ICON_NAMES = [
   'globe',
   'wrench',
   'errorCircle',
+  'pulse', 'atlas', 'motion', 'sound', 'muted', 'plus',
 ] as const;
 
 export type IconName = (typeof ICON_NAMES)[number];
@@ -66,6 +67,12 @@ export const ICONS: Readonly<Record<IconName, readonly IconShape[]>> = {
   palette: [circle(12, 12, 9), circle(8.25, 10.5, 1.05), circle(12, 7.5, 1.05), circle(15.75, 10.5, 1.05)],
   globe: [path('M3 12h18'), circle(12, 12, 9)],
   wrench: [path('M15 3.75a4.5 4.5 0 0 0-4.2 6L3.75 16.8l3.45 3.45 7.05-7.05a4.5 4.5 0 0 0 6-4.2l-2.7 1.8-2.55-2.55z')],
+  pulse: [path('M2 10v4M7 6v12M12 3v18M17 7v10M22 10v4')],
+  atlas: [rect(3, 3, 7, 7, 1), rect(14, 3, 7, 7, 1), rect(3, 14, 7, 7, 1), rect(14, 14, 7, 7, 1)],
+  motion: [path('M2 12h4l4-9 4 18 4-9h4')],
+  sound: [path('M3 9h4l5-5v16l-5-5H3zM16 8a6 6 0 0 1 0 8M19 5a10 10 0 0 1 0 14')],
+  muted: [path('M3 9h4l5-5v16l-5-5H3zM16 9l6 6M16 15l6-6')],
+  plus: [path('M4 12h16M12 4v16')],
   errorCircle: [circle(12, 12, 9), path('M9 9l6 6M15 9l-6 6')],
 };
 

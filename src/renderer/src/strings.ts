@@ -14,6 +14,10 @@ type ToolLine = readonly [BinName, string];
  */
 export const EN = {
   appName: 'Fetchly',
+  view: 'Queue view', pulse: 'Pulse', atlas: 'Atlas', downloads: 'Downloads',
+  motion: 'Motion effects', osMotion: 'Motion disabled by your system',
+  sound: 'Sound effects', retrySound: 'Sound unavailable. Try again.',
+  globalSpeed: 'Total speed',
   urlPlaceholder: 'Paste a video, playlist or file link',
   add: 'Add',
   checking: 'Checking…',
@@ -42,7 +46,7 @@ export const EN = {
     `${v.displayed} shown · ${v.matched} ${v.matched === 1 ? 'matches' : 'match'} the filter · ${v.hiddenUnfinished} unfinished ${v.hiddenUnfinished === 1 ? 'item' : 'items'} hidden.\n` +
     `Finished files are kept. Skipped items only leave the list.` +
     (v.cleanupCandidates ? `\nPartial files may be deleted for ${v.cleanupCandidates} ${v.cleanupCandidates === 1 ? 'item' : 'items'}, including failed downloads (${v.hiddenCleanupCandidates} hidden).` : ''),
-  confirmDeleteFile: (title: string) => `Delete the file of "${title}" from disk?`,
+  confirmDeleteFile: (name: string, dir: string) => `Delete “${fsi(name)}” from disk?\n${fsi(dir)}`,
   items: (done: number, total: number) => `${done} / ${total}`,
   /** Formats the date-added column (Western digits in both languages). */
   dateLocale: 'en-GB',
@@ -242,7 +246,7 @@ export const EN = {
     speed: 'Speed',
     active: 'Running',
     remaining: 'Remaining',
-    eta: 'Running downloads finish in',
+    eta: 'Time to finish',
   },
   summaryHints: {
     speed: 'Total speed of the downloads running now.',

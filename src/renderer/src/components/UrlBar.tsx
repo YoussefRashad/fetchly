@@ -5,6 +5,7 @@ import { isFocusLinkKey } from '../frame';
 import type { PasteToken } from '../handoffModel';
 import { editDraft, settleDraft, type UrlDraft } from '../model/urlDraft';
 import { S } from '../strings';
+import { Icon } from './Icon';
 
 interface Props {
   draft: UrlDraft;
@@ -69,6 +70,7 @@ export function UrlBar({ draft, setDraft, onProbed, onProbeStart, onProbeEnd, sh
   return (
     <header className="urlbar">
       <form onSubmit={(e) => void submit(e)}>
+        <Icon name="link" size={19} />
         <input
           ref={input}
           type="text"
@@ -87,7 +89,7 @@ export function UrlBar({ draft, setDraft, onProbed, onProbeStart, onProbeEnd, sh
         {/* A key name, the same in both languages, so not a dictionary entry. */}
         <kbd aria-hidden="true">Ctrl+L</kbd>
         <button type="submit" className="primary" disabled={busy || url.trim() === ''}>
-          {busy ? S.checking : S.add}
+          <Icon name="plus" size={18} />{busy ? S.checking : S.add}
         </button>
       </form>
       {error && (

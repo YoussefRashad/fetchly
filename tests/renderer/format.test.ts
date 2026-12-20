@@ -144,7 +144,7 @@ describe('allowedVerbs', () => {
   ];
 
   it.each(cases)('%s -> %j', (state, verbs) => {
-    expect(allowedVerbs(makeJob({ state }))).toEqual(verbs);
+    expect(allowedVerbs(makeJob({ state, fileName: state === 'done' ? 'example.mp4' : null }))).toEqual(verbs);
   });
 
   it('a cut-off job offers only Cancel', () => {
@@ -156,7 +156,7 @@ describe('allowedVerbs', () => {
   });
 
   it.each(cases.filter(([state]) => state !== 'paused'))('interrupted on %s changes nothing -> %j', (state, verbs) => {
-    expect(allowedVerbs(makeJob({ state, interrupted: true }))).toEqual(verbs);
+    expect(allowedVerbs(makeJob({ state, interrupted: true, fileName: state === 'done' ? 'example.mp4' : null }))).toEqual(verbs);
   });
 });
 

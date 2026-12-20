@@ -15,13 +15,15 @@ interface Props {
   members: Job[];
   /** the members that pass the current filter */
   visible: Job[];
+  /** Playlist members use only local type tiles. */
+  gallery: boolean;
   /** The snapshot's live map, passed on unchanged; a member's entry is live?.[job.id]. */
   live: Record<string, JobLive> | undefined;
   today: number;
   onError(info: ErrorInfo): void;
 }
 
-export function GroupRow({ group, members, visible, live, today, onError }: Props) {
+export function GroupRow({ group, members, visible, gallery, live, today, onError }: Props) {
   const [open, setOpen] = useState(true);
   const id = useId();
   const nameId = `${id}-name`;
@@ -137,7 +139,14 @@ export function GroupRow({ group, members, visible, live, today, onError }: Prop
       {open && (
         <ul className="group-members" id={id}>
           {visible.map((job) => (
-            <JobRow key={job.id} job={job} live={live?.[job.id]} today={today} onError={onError} />
+            <JobRow
+              key={`job:${job.id}`}
+              job={job}
+              thumbSrc={gallery ? null : undefined}
+              live={live?.[job.id]}
+              today={today}
+              onError={onError}
+            />
           ))}
         </ul>
       )}

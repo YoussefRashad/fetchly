@@ -1,4 +1,5 @@
 import type { Job, JobVerb } from '../../shared/types';
+import type { LaneView } from './model/laneView';
 import type { Summary } from './model/summary';
 import { S, type Strings } from './strings';
 
@@ -116,6 +117,17 @@ export function statusParts(job: Job): string[] {
     case 'skipped':
       return [job.reason ? t.skippedWith(reasonText(job.reason)) : t.skipped];
   }
+}
+
+/** Segment maps have no numeric percentage. Keep it in the status for those rows. */
+export function rowStatus(job: Job, view: LaneView): string[] {
+  const parts = statusParts(job);
+  const pct = percent(job);
+  if (pct !== null && view.rows.some(row => row.kind === 'bar' && row.percent === pct)) {
+    if (job.state === 'downloading') parts[0] = S.status.downloading;
+    if (job.state === 'paused') parts[0] = S.status.paused;
+  }
+  return parts;
 }
 
 export function statusText(job: Job): string {
@@ -237,7 +249,7 @@ export function allowedVerbs(job: Job): JobVerb[] {
     case 'skipped':
       return ['remove'];
     case 'done':
-      return ['remove', 'removeWithFile'];
+      return job.fileName === null ? ['remove'] : ['remove', 'removeWithFile'];
   }
 }
 
@@ -246,7 +258,7 @@ export function groupSummary(jobs: Job[]): { done: number; total: number; percen
   const countable = jobs.filter((j) => j.state !== 'skipped');
   const done = countable.filter((j) => j.state === 'done').length;
   const total = countable.length;
-  return { done, total, percent: total === 0 ? 0 : Math.round((done / total) * 100) };
+  return { done, total, percent: total === 0 ? 0 : done === total ? 100 : Math.min(99, Math.round((done / total) * 100)) };
 }
 
 export interface GroupView {

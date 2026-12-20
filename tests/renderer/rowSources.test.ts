@@ -490,7 +490,7 @@ describe('components (derived, 4.2 to 4.4 and section 3): the DOM the style shee
     });
 
     it('keeps the buttons: Open (S.openFile), Open folder and the verbs, by their names', () => {
-      for (const needle of ['S.openFile', 'S.openFolder', 'S.verbs[verb]', 'allowedVerbs(job)', 'statusParts(job)', 'statusText(job)', 'addedText(job.createdAt)', 'addedTitle(job.createdAt)']) expect(jobRow(), needle).toContain(needle);
+      for (const needle of ['S.openFile', 'S.openFolder', 'S.verbs[verb]', 'allowedVerbs(job)', 'rowStatus(job, view)', 'statusText(job)', 'addedText(job.createdAt)', 'addedTitle(job.createdAt)']) expect(jobRow(), needle).toContain(needle);
     });
 
     // C4 A4. The flash controller moved to model/flash.ts (checked below), so these cases read JobRow as its wiring. They
@@ -1116,12 +1116,12 @@ describe('styles.css, motion (6.9, D4)', () => {
 
   it('the drawer, sheet, job, lane and toast @keyframes names occur exactly once each', () => {
     const names = keyframeBlocks(css()).map((block) => block.head);
-    expect([...names].sort()).toEqual(['drawer-in', 'drawer-in-rtl', 'job-flash', 'lane-sheen', 'lane-sheen-rtl', 'lane-zip', 'lane-zip-rtl', 'sheet-in', 'sheet-in-rtl', 'toast-in']);
+    expect([...names].sort()).toEqual(['drawer-in', 'drawer-in-rtl', 'gallery-in', 'job-flash', 'lane-sheen', 'lane-sheen-rtl', 'lane-zip', 'lane-zip-rtl', 'sheet-in', 'sheet-in-rtl', 'toast-in']);
   });
 
   it('every declaration inside a @keyframes block is transform or opacity', () => {
     const found = keyframeBlocks(css());
-    expect(found.length).toBe(10);
+    expect(found.length).toBe(11);
     for (const block of found) {
       const stops = [...block.body.matchAll(/([^{}]+)\{([^{}]*)\}/g)];
       expect(stops.length, `${block.head} has stops`).toBeGreaterThanOrEqual(1);
@@ -1350,9 +1350,11 @@ describe('the width budget (6.9, section 5)', () => {
     expect(heads[1]).toBeLessThan(heads[2] as number);
   });
 
-  it('(derived, 4.6) one grid for the headings, the rows and the heads: no other rule of those three gives them a grid-template-columns of its own', () => {
+  it('(derived, 4.6) Pulse keeps one grid for headings and rows. Only the Atlas tile has its own columns', () => {
     const offenders = rules(css()).filter((rule) => /\.(jobs-head|job-main|group-head)\b/.test(rule.selector) && rule.selector !== ROW && rule.body.includes('grid-template-columns'));
-    expect(offenders.map((rule) => rule.selector)).toEqual([]);
+    expect(offenders.map((rule) => rule.selector)).toEqual(["[data-view='atlas'] .group-head", "[data-view='atlas'] .job-main"]);
+    expect(offenders[0]?.body).toContain('grid-template-columns: 24px minmax(0, 1fr) auto');
+    expect(offenders[1]?.body).toContain('grid-template-columns: minmax(0, 1fr) auto');
   });
 
   it('(derived, 5.1) the queries do not touch the frame: none of the three row queries sets padding-inline, so the 28px and 16px padding of main in the budget hold', () => {

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { dirOf, resolveLang } from '../../shared/i18n';
 import type { AppStatus, HandoffOffer, ProbeResult, Settings, Snapshot } from '../../shared/types';
 import { banners, type BannerAction } from './banners';
@@ -7,7 +7,12 @@ import { Banners } from './components/Banners';
 import { GroupCancelContext } from './components/groupCancelContext';
 import { InstallScreen } from './components/InstallScreen';
 import { JobList } from './components/JobList';
-import { Rail } from './components/Rail';
+import { GalleryContext } from './components/galleryContext';
+import { MotionContext } from './components/motionContext';
+import { ViewControls } from './components/ViewControls';
+import { defaults, effectiveReduced, type Presentation, type View } from './model/presentation';
+import { useSound } from './useSound';
+import { QueueFilters, Rail } from './components/Rail';
 import { SettingsDialog } from './components/SettingsDialog';
 import { ShowAllContext } from './components/showAllContext';
 import { SummaryStrip } from './components/SummaryStrip';
@@ -50,6 +55,50 @@ import {
 import { S, setLanguage } from './strings';
 
 export function App() {
+  const [view, setView] = useState<View>(defaults.view);
+  const [motion, setMotion] = useState(defaults.motion);
+  const [osReduced, setOsReduced] = useState(() => window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+  const { enabled, failed, toggle, receiveSound } = useSound();
+  const presentation: Presentation = { view, motion, sound: enabled };
+  const motionState = useMemo(() => ({ motion, reduced: effectiveReduced(motion, osReduced) }), [motion, osReduced]);
+  const [galleryThumbs, setGalleryThumbs] = useState(() => new Map<string, string>());
+  const anchor = useRef<{ row: HTMLElement; offset: number } | null>(null);
+
+  useEffect(() => {
+    const query = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const sync = () => setOsReduced(query.matches);
+    query.addEventListener('change', sync);
+    sync();
+    return () => query.removeEventListener('change', sync);
+  }, []);
+
+  function switchView(next: View) {
+    if (next === view) return;
+    const main = document.querySelector('main');
+    if (main && main.scrollTop > 0) {
+      const top = main.getBoundingClientRect().top;
+      const row = [...main.querySelectorAll<HTMLElement>('.job')].find(item => item.getBoundingClientRect().bottom > top);
+      if (row) anchor.current = { row, offset: row.getBoundingClientRect().top - top };
+    }
+    setView(next);
+  }
+
+  useLayoutEffect(() => {
+    const saved = anchor.current;
+    anchor.current = null;
+    const main = saved?.row.closest('main');
+    if (!saved || !main || !saved.row.isConnected) return;
+    const restore = () => {
+      const box = saved.row.getBoundingClientRect();
+      // A partially visible tile may be taller than its replacement. Keep at least one action visible.
+      const offset = Math.max(saved.offset, Math.min(0, 48 - box.height));
+      main.scrollTop += box.top - main.getBoundingClientRect().top - offset;
+    };
+    restore();
+    const frame = requestAnimationFrame(restore);
+    return () => cancelAnimationFrame(frame);
+  }, [view]);
+
   const [snapshot, setSnapshot] = useState<Snapshot>({ jobs: [], groups: [] });
   const [settings, setSettings] = useState<Settings | null>(null);
   const [status, setStatus] = useState<AppStatus | null>(null);
@@ -87,6 +136,33 @@ export function App() {
   const toastsRef = useRef<ToastState>(TOASTS_EMPTY);
   const [toasts, setToasts] = useState<ToastState>(TOASTS_EMPTY);
 
+  // If the focused control would be covered, dock the toast stack on the opposite edge.
+  useLayoutEffect(() => {
+    const stack = document.querySelector<HTMLElement>('.toasts');
+    if (!stack || !toasts.shown.length) return;
+    let frame = 0;
+    function place() {
+      const node = document.activeElement;
+      if (!stack || !node || stack.contains(node)) return;
+      const box = node.getBoundingClientRect();
+      stack.toggleAttribute('data-above', node !== document.body &&
+        box.bottom > window.innerHeight - stack.offsetHeight - 20 && box.top > stack.offsetHeight + 20);
+    }
+    function schedule() {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(place);
+    }
+    place();
+    document.addEventListener('focusin', schedule);
+    window.addEventListener('resize', schedule);
+    return () => {
+      document.removeEventListener('focusin', schedule);
+      window.removeEventListener('resize', schedule);
+      cancelAnimationFrame(frame);
+      stack.removeAttribute('data-above');
+    };
+  }, [toasts.shown, lang]);
+
   /** The one way the toast state changes: the ref is the truth (read by handlers), the state re-renders. */
   const updateToasts = useCallback((next: ToastState) => {
     toastsRef.current = next;
@@ -106,6 +182,7 @@ export function App() {
   const receive = useCallback(
     (next: Snapshot) => {
       const seenAt = performance.now();
+      const previous = prevSnapshot.current;
       const step = receiveStep(prevSnapshot.current, next, cancelMarks.current);
       prevSnapshot.current = next;
       cancelMarks.current = step.marks;
@@ -123,8 +200,9 @@ export function App() {
         }
       }
       setSnapshot(next);
+      receiveSound(previous, next, step.events);
     },
-    [hideToasts, updateToasts],
+    [hideToasts, updateToasts, receiveSound],
   );
 
   const refresh = useCallback(async () => {
@@ -292,7 +370,7 @@ export function App() {
   // No dependency, so the context value is the same on every render.
   const showAll = useCallback(() => {
     setFilter('all');
-    document.querySelector<HTMLElement>('nav.rail .rail-item')?.focus();
+    document.querySelector<HTMLElement>('.rail-filters .rail-item')?.focus();
   }, []);
 
   async function runBannerAction(action: BannerAction) {
@@ -323,10 +401,14 @@ export function App() {
   const totals = summary(snapshot.jobs);
 
   return (
-    <div className="app" key={lang}>
-      <Rail filter={filter} counts={counts} onFilter={setFilter} onOpenSettings={() => setSettingsAt({ section: null })} inert={dialogOpen} />
+    <div className="app" key={lang} data-view={view} data-filter={filter} data-reduced={motionState.reduced || undefined}>
+      <Rail onOpenSettings={() => setSettingsAt({ section: null })} inert={dialogOpen}>
+        <ViewControls presentation={presentation} setView={switchView} toggleMotion={() => setMotion(value => !value)}
+          toggleSound={toggle} soundFailed={failed} osReduced={osReduced} />
+      </Rail>
 
       <div className="frame" inert={dialogOpen}>
+        <SummaryStrip summary={totals} view={view} reduced={motionState.reduced} modal={dialogOpen} />
         <UrlBar
           draft={draft}
           setDraft={setDraft}
@@ -335,7 +417,7 @@ export function App() {
           onProbed={onProbed}
           shortcutEnabled={adding === null && settingsAt === null}
         />
-        <SummaryStrip summary={totals} />
+        <QueueFilters filter={filter} counts={counts} onFilter={setFilter} />
         <Banners
           banners={banners(status, snapshot)}
           pending={pending}
@@ -347,7 +429,11 @@ export function App() {
         <main>
           <ShowAllContext value={showAll}>
             <GroupCancelContext value={cancelGroup}>
-              <JobList snapshot={snapshot} filter={filter} onError={setMessage} />
+              <MotionContext value={motionState}>
+                <GalleryContext value={view === 'atlas' ? galleryThumbs : null}>
+                  <JobList snapshot={snapshot} filter={filter} onError={setMessage} />
+                </GalleryContext>
+              </MotionContext>
             </GroupCancelContext>
           </ShowAllContext>
         </main>
@@ -383,7 +469,10 @@ export function App() {
           // Bound to this render's handoffId, the same value as the handoffId prop beside it, so every onClose a dialog
           // holds (its mount-time acknowledgement included) closes only that dialog (NB1).
           onClose={() => closeAdding(adding.handoffId)}
-          onAdded={() => rememberThumb(thumbs.current, adding.url, adding.probe.kind === 'media' ? adding.probe.thumbnail : null)}
+          onAdded={() => {
+            rememberThumb(thumbs.current, adding.url, adding.probe.kind === 'media' ? adding.probe.thumbnail : null);
+            setGalleryThumbs(new Map(thumbs.current));
+          }}
         />
       )}
     </div>

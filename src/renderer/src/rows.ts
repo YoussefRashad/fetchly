@@ -113,12 +113,14 @@ export function dayStamp(ms: number): number {
 
 export interface RowProps {
   job: Job;
+  /** Undefined in Pulse, null for a local Atlas tile, or an accepted image URL. */
+  thumbSrc?: string | null;
   live: JobLive | undefined;
   today: number;
   onError(info: ErrorInfo): void;
 }
 
-/** True exactly when today and onError are the same, and the jobs and the live entries are equal by value (sameRow). */
+/** Compare the resolved image, so changing one session entry only invalidates rows using that image. */
 export function sameRowProps(a: RowProps, b: RowProps): boolean {
-  return a.today === b.today && a.onError === b.onError && sameRow(a.job, b.job, a.live, b.live);
+  return a.thumbSrc === b.thumbSrc && a.today === b.today && a.onError === b.onError && sameRow(a.job, b.job, a.live, b.live);
 }

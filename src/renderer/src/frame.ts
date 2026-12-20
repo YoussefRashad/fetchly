@@ -13,7 +13,7 @@ export interface RailEntry {
   icon: IconName;
 }
 
-/** The rail's filters, in today's order, each with its icon. */
+/** Filter order is shared by both views. The counts include every matching playlist member. */
 export const RAIL_ENTRIES: readonly RailEntry[] = [
   { filter: 'all', icon: 'list' },
   { filter: 'downloading', icon: 'download' },

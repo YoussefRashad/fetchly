@@ -1,8 +1,10 @@
 import { useContext } from 'react';
 import type { ErrorInfo, Snapshot } from '../../../shared/types';
 import type { Filter } from '../format';
+import { gallerySource } from '../model/thumbTile';
 import { dayStamp, listItems } from '../rows';
 import { S } from '../strings';
+import { GalleryContext } from './galleryContext';
 import { GroupRow } from './GroupRow';
 import { JobRow } from './JobRow';
 import { QueueFocusBoundary } from './QueueFocusBoundary';
@@ -20,6 +22,7 @@ export function JobList(props: Props) {
 
 function QueueContent({ snapshot, filter, onError }: Props) {
   const showAll = useContext(ShowAllContext);
+  const thumbs = useContext(GalleryContext);
   const { jobs } = snapshot;
   if (jobs.length === 0) {
     return (
@@ -68,9 +71,25 @@ function QueueContent({ snapshot, filter, onError }: Props) {
       <ul className="jobs">
         {items.map((item) =>
           item.kind === 'job' ? (
-            <JobRow key={`job:${item.job.id}`} job={item.job} live={snapshot.live?.[item.job.id]} today={today} onError={onError} />
+            <JobRow
+              key={`job:${item.job.id}`}
+              job={item.job}
+              thumbSrc={gallerySource(thumbs, item.job)}
+              live={snapshot.live?.[item.job.id]}
+              today={today}
+              onError={onError}
+            />
           ) : (
-            <GroupRow key={`group:${item.group.id}`} group={item.group} members={item.members} visible={item.visible} live={snapshot.live} today={today} onError={onError} />
+            <GroupRow
+              key={`group:${item.group.id}`}
+              group={item.group}
+              members={item.members}
+              visible={item.visible}
+              gallery={thumbs !== null}
+              live={snapshot.live}
+              today={today}
+              onError={onError}
+            />
           ),
         )}
       </ul>

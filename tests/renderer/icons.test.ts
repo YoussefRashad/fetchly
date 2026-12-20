@@ -5,7 +5,7 @@ import { ICON_NAMES, ICONS, MIRRORED_ICONS, type IconName, type IconShape } from
 
 // ---------------------------------------------------------------------------------------------------------------
 // Plan 5.4: the 22 names and their geometry, written out literally. A changed icon is a visible change in this file.
-// C3 plan 4.5 (DV-5) appends a 23rd name, errorCircle, so the list below holds 23.
+// C3 plan 4.5 (DV-5) appends a 23rd name, errorCircle, followed by six Pulse controls.
 
 type Shape = { tag: 'path'; d: string } | { tag: 'circle'; cx: number; cy: number; r: number } | { tag: 'rect'; x: number; y: number; width: number; height: number; rx: number };
 
@@ -40,6 +40,12 @@ const GEOMETRY: Record<IconName, readonly Shape[]> = {
   globe: [path('M3 12h18'), circle(12, 12, 9)],
   wrench: [path('M15 3.75a4.5 4.5 0 0 0-4.2 6L3.75 16.8l3.45 3.45 7.05-7.05a4.5 4.5 0 0 0 6-4.2l-2.7 1.8-2.55-2.55z')],
   // C3 plan 4.5: circle 12,12 r 9 plus path M9 9l6 6M15 9l-6 6. Appended last.
+  pulse: [path('M2 10v4M7 6v12M12 3v18M17 7v10M22 10v4')],
+  atlas: [rect(3, 3, 7, 7, 1), rect(14, 3, 7, 7, 1), rect(3, 14, 7, 7, 1), rect(14, 14, 7, 7, 1)],
+  motion: [path('M2 12h4l4-9 4 18 4-9h4')],
+  sound: [path('M3 9h4l5-5v16l-5-5H3zM16 8a6 6 0 0 1 0 8M19 5a10 10 0 0 1 0 14')],
+  muted: [path('M3 9h4l5-5v16l-5-5H3zM16 9l6 6M16 15l6-6')],
+  plus: [path('M4 12h16M12 4v16')],
   errorCircle: [circle(12, 12, 9), path('M9 9l6 6M15 9l-6 6')],
 };
 
@@ -56,10 +62,10 @@ function tokens(d: string): Array<string | number> {
 const normal = (shape: Shape | IconShape): unknown => (shape.tag === 'path' ? { tag: 'path', tokens: tokens(shape.d) } : { ...shape });
 
 describe('ICON_NAMES and ICONS: the data', () => {
-  it('lists the 23 names of the plan (C1\'s 22 and errorCircle of C3), each once', () => {
-    expect(NAMES).toHaveLength(23);
-    expect(ICON_NAMES).toHaveLength(23);
-    expect(new Set(ICON_NAMES).size).toBe(23);
+  it('lists the 23 Lanes and six Pulse icons once each', () => {
+    expect(NAMES).toHaveLength(29);
+    expect(ICON_NAMES).toHaveLength(29);
+    expect(new Set(ICON_NAMES).size).toBe(29);
     expect([...ICON_NAMES].sort()).toEqual(NAMES);
   });
 

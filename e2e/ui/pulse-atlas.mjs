@@ -6,11 +6,15 @@ import { fileURLToPath, URL } from 'node:url';
 import { join } from 'node:path';
 import process from 'node:process';
 import { chromium } from 'playwright-core';
+import { motion } from './motion.mjs';
+import { audio } from './audio.mjs';
+import { pulse } from './pulse.mjs';
+import { gallery } from './gallery.mjs';
 import { interactions } from './interactions.mjs';
 import { bridge } from './synthetic.mjs';
 
 const required = ['interactions', 'pulse', 'gallery', 'motion', 'audio'];
-const cases = new Map([['interactions', interactions]]);
+const cases = new Map([['interactions', interactions], ['pulse', pulse], ['gallery', gallery], ['audio', audio], ['motion', motion]]);
 const [option, selected, ...extra] = process.argv.slice(2);
 if (option !== '--case' || extra.length || !(selected === 'all' || required.includes(selected))) {
   throw new Error('Usage: node e2e/ui/pulse-atlas.mjs --case <' + [...required, 'all'].join('|') + '>');
@@ -41,7 +45,7 @@ const browser = await chromium.launch({
   args: ['--disable-background-networking', '--host-resolver-rules=MAP * ~NOTFOUND', '--disable-quic'],
 });
 
-async function check({ name, language, snapshot, width = 1150, height = 750 }, run) {
+async function check({ name, language, snapshot, stacked, width = 1150, height = 750 }, run) {
   const context = await browser.newContext({
     serviceWorkers: 'block', offline: true, acceptDownloads: false, viewport: { width, height },
   });
@@ -53,7 +57,7 @@ async function check({ name, language, snapshot, width = 1150, height = 750 }, r
       blocked++;
       return route.abort('blockedbyclient');
     });
-    await context.addInitScript(bridge, { language, snapshot });
+    await context.addInitScript(bridge, { language, snapshot, stacked });
     const page = await context.newPage();
     page.setDefaultTimeout(3000);
     let errors = 0;

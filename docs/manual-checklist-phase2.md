@@ -5,6 +5,24 @@ Windows ports, sleep, and real browsers. Run them on the built app (`npm run
 build`, then `npm start`). Tick each one; note anything that differs from
 "Expected".
 
+## Pulse and Atlas
+
+Use a scratch profile with synthetic downloads for these checks. The offline renderer fixture
+uses simulated events. Verify the following separately on Windows before release.
+
+- [ ] Check English and Arabic in both themes at 125% and 150% scaling. Try the minimum
+      window size and forced colors. Check the last row, controls and focus with stacked banners
+      and a completion toast. Tab both directions with Narrator. Confirm the item name and action.
+- [ ] Toggle between Pulse and Atlas with an edited link, a filter and a collapsed playlist.
+      Keep the visible job, focus and counts. Verify the extension, full name on focus, and
+      correct folder in deletion prompts. Cancel the prompt and check that nothing changed.
+- [ ] Turn motion off during a flash, then on again. Check OS motion reduction, backgrounding,
+      minimization, modal dialogs and recovery. Confirm no late flash after motion was disabled.
+- [ ] Test muted startup and opt-in volume, with Windows notification sounds separately on and
+      off. Blur the window while it is still visible. Check there are no delayed success sounds.
+- [ ] Reopen the window and verify Pulse and muted startup. Check that the existing Settings
+      language, theme and queue survive the session change.
+
 ## A1: local server and pairing
 
 The Settings pairing panel has no automated test; rows 1 to 9 and 17 to 19 cover it.

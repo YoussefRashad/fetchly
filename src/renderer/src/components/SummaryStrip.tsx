@@ -1,9 +1,14 @@
 import { stripFigures, type StripFigures } from '../format';
 import type { Summary } from '../model/summary';
+import type { View } from '../model/presentation';
+import { TransferScene } from './TransferScene';
 import { S } from '../strings';
 
 interface Props {
   summary: Summary;
+  view: View;
+  reduced: boolean;
+  modal: boolean;
 }
 
 const KEYS = ['speed', 'active', 'remaining', 'eta'] as const satisfies ReadonlyArray<keyof StripFigures>;
@@ -12,23 +17,26 @@ const KEYS = ['speed', 'active', 'remaining', 'eta'] as const satisfies Readonly
  * The four figures over the list. What is seen is the figure's text ("~" before an estimate, "—" when not known);
  * a screen reader hears "about" and "not known" in their place. Not a live region: it changes up to four times a second.
  */
-export function SummaryStrip({ summary }: Props) {
+export function SummaryStrip({ summary, view, reduced, modal }: Props) {
   const figs = stripFigures(summary);
   return (
     <section className="strip" aria-label={S.summaryTitle}>
+      <div className="scene">
+        <TransferScene view={view} speed={summary.speed} reduced={reduced} modal={modal} />
+      </div>
       <dl>
         {KEYS.map((key) => {
           const fig = figs[key];
           return (
             <div key={key} className="strip-fig" title={S.summaryHints[key]}>
-              <dt>{S.summary[key]}</dt>
+              <dt>{key === 'speed' ? S.globalSpeed : S.summary[key]}</dt>
               <dd className="metric">
                 {fig.value !== null ? (
                   <>
                     {fig.approx && <span className="sr-only">{S.about} </span>}
                     <bdi dir="ltr">
                       {fig.approx && <span aria-hidden="true">~</span>}
-                      {fig.value}
+                      {key === 'speed' ? <>{fig.value.split(' ')[0]} <span className="speed-unit">{fig.value.split(' ')[1]}</span></> : fig.value}
                     </bdi>
                   </>
                 ) : (

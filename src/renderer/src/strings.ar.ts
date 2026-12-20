@@ -7,6 +7,10 @@ import type { Strings } from './strings';
  */
 export const AR: Strings = {
   appName: 'Fetchly',
+  view: 'طريقة عرض التنزيلات', pulse: 'نبض', atlas: 'أطلس', downloads: 'التنزيلات',
+  motion: 'تأثيرات الحركة', osMotion: 'الحركة متوقفة من إعدادات النظام',
+  sound: 'المؤثرات الصوتية', retrySound: 'الصوت غير متاح. حاول مرة أخرى.',
+  globalSpeed: 'السرعة الإجمالية',
   urlPlaceholder: 'الصق رابط فيديو أو قائمة تشغيل أو ملف',
   add: 'إضافة',
   checking: 'جارٍ الفحص…',
@@ -35,7 +39,7 @@ export const AR: Strings = {
     `المعروض ${v.displayed} · المطابق للتصفية ${v.matched} · غير المكتمل المخفي ${v.hiddenUnfinished}.\n` +
     `ستبقى الملفات المكتملة. ستُزال العناصر المتخطّاة من القائمة فقط.` +
     (v.cleanupCandidates ? `\nقد تُحذف الملفات الجزئية لعناصر عددها ${v.cleanupCandidates}، بما فيها التنزيلات الفاشلة (المخفي منها ${v.hiddenCleanupCandidates}).` : ''),
-  confirmDeleteFile: (title) => `حذف ملف «${fsi(title)}» من القرص؟`,
+  confirmDeleteFile: (name, dir) => `حذف «${fsi(name)}» من القرص؟\n${fsi(dir)}`,
   items: (done, total) => `${done} / ${total}`,
   dateLocale: 'ar-EG-u-nu-latn',
   columns: {
@@ -254,7 +258,7 @@ export const AR: Strings = {
     speed: 'السرعة',
     active: 'قيد التشغيل',
     remaining: 'المتبقي',
-    eta: 'تنتهي التنزيلات الجارية خلال',
+    eta: 'الوقت المتبقي',
   },
   summaryHints: {
     speed: 'إجمالي سرعة التنزيلات الجارية الآن.',

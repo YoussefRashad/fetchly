@@ -48,10 +48,14 @@ describe('eventThumb', () => {
   it('uses film for a height-limited job after the session map is lost', () => {
     expect(eventThumb(job({ quality: { kind: 'max', height: 720 } }), new Map())).toEqual({ src: null, icon: 'film' });
   });
-  it('uses the file icon for a done file job', () => {
+  it('keeps a done file local even when the removed media job used the same URL', () => {
     const file = job({ kind: 'file', quality: null, baseName: null });
     expect(eventThumb(file, new Map())).toEqual({ src: null, icon: 'file' });
-    expect(eventThumb(file, thumbs)).toEqual({ src: image, icon: 'file' });
+    expect(eventThumb(file, thumbs)).toEqual({ src: null, icon: 'file' });
+    expect(thumbs.get(url)).toBe(image);
+  });
+  it('never borrows a remembered image for an individual playlist entry', () => {
+    expect(eventThumb(job({ groupId: 'g1', index: 1 }), thumbs)).toEqual({ src: null, icon: 'film' });
   });
   it('ignores even a remembered playlist URL', () => {
     const group = { id: 'g1', title: 'Course', url: 'https://example.com/list', dir: 'D:\\Dl\\Course', createdAt: 1 };

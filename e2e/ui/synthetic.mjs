@@ -19,7 +19,7 @@ export function snapshot(jobs = []) {
 }
 
 // Runs in a new page before the production bundle. Only synthetic values cross this boundary.
-export function bridge({ language, snapshot }) {
+export function bridge({ language, snapshot, stacked }) {
   let settings = {
     language, theme: 'light', downloadDir: 'C:\\Example', askEveryTime: true, maxConcurrent: 2,
     speedLimitKbps: 0, autoResumeOnStart: false, preferMp4Max1080: true,
@@ -54,7 +54,10 @@ export function bridge({ language, snapshot }) {
   window.fetchly = {
     snapshot: async () => snapshot,
     onChanged: cb => { changed = cb; return () => { changed = undefined; }; },
-    status: async () => ({ engine: { state: 'ready' }, saveError: null, server: { state: 'listening', port: 38917 } }),
+    status: async () => stacked ? {
+      engine: { state: 'error', message: 'Example tool unavailable' },
+      server: { state: 'portBusy', port: 38917 }, saveError: 'Example save failure',
+    } : ({ engine: { state: 'ready' }, saveError: null, server: { state: 'listening', port: 38917 } }),
     onStatus: () => () => {},
     startupNotice: async () => null,
     getSettings: async () => settings,

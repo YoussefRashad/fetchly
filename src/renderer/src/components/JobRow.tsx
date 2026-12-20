@@ -1,6 +1,6 @@
-import { Fragment, memo, useEffect, useId, useReducer, useRef, type RefObject } from 'react';
+import { Fragment, memo, useContext, useEffect, useId, useReducer, useRef, type RefObject } from 'react';
 import type { ErrorInfo, Job, JobLive, JobVerb } from '../../../shared/types';
-import { addedText, addedTitle, allowedVerbs, etaText, qualityLabel, sizeParts, speedText, statusParts, statusText } from '../format';
+import { addedText, addedTitle, allowedVerbs, etaText, qualityLabel, sizeParts, speedText, rowStatus, statusText } from '../format';
 import { isDocumentHidden } from '../frame';
 import { FLASH_IDLE, flashListening, flashOverlay, flashStep, type FlashEvent, type FlashState } from '../model/flash';
 import type { IconName } from '../model/icons';
@@ -9,6 +9,9 @@ import { laneModel } from '../model/lanes';
 import { runQueueCommand } from '../queueCommand';
 import { sameRowProps } from '../rows';
 import { S } from '../strings';
+import { splitName } from '../model/presentation';
+import { MotionContext } from './motionContext';
+import { GalleryTile } from './GalleryTile';
 import { Icon } from './Icon';
 import { Lanes } from './Lanes';
 
@@ -46,6 +49,7 @@ function isSkipped(mainRef: RefObject<HTMLDivElement | null>): boolean {
 
 interface Props {
   job: Job;
+  thumbSrc?: string | null;
   /** The job's live entry, passed on unchanged. Read only through laneModel. */
   live: JobLive | undefined;
   /** dayStamp of the render; a new day re-renders the row so the date-added text is current. */
@@ -70,8 +74,12 @@ function SizeCell({ job }: { job: Job }) {
   );
 }
 
-function JobRowView({ job, live, onError }: Props) {
+function JobRowView({ job, live, onError, thumbSrc }: Props) {
   const name = job.fileName ?? (job.index !== null && job.baseName ? job.baseName : job.title);
+  const [stem, suffix] = splitName(name);
+  const canOpen = job.state === 'done' && job.fileName !== null;
+  const view = laneView(laneModel(job, live), job);
+  const { motion, reduced } = useContext(MotionContext);
   const quality = qualityLabel(job);
   const nameId = useId();
   const hasDetails = job.state === 'failed' || job.state === 'skipped';
@@ -91,12 +99,16 @@ function JobRowView({ job, live, onError }: Props) {
   useEffect(() => {
     const prev = prevState.current;
     prevState.current = job.state;
+    if (!motion) {
+      if (listening) dispatchFlash({ event: { type: 'motionOff' }, now: performance.now() });
+      return;
+    }
     if (prev === job.state) return;
     dispatchFlash({
-      event: { type: 'state', prev, next: job.state, hidden: isDocumentHidden(document.visibilityState), reduced: prefersReducedMotion(), skipped: isSkipped(mainRef) },
+      event: { type: 'state', prev, next: job.state, hidden: isDocumentHidden(document.visibilityState), reduced: reduced || prefersReducedMotion(), skipped: isSkipped(mainRef) },
       now: performance.now(),
     });
-  }, [job.state]);
+  }, [job.state, motion, reduced, listening]);
 
   // FN-1 (amendment 1): from the finish until the flash settles, every return to visible is judged against the finish.
   // One listener for the whole flash: the key does not change between held and playing. It checks once when it starts
@@ -105,13 +117,13 @@ function JobRowView({ job, live, onError }: Props) {
     if (!listening) return;
     const onVisibility = () =>
       dispatchFlash({
-        event: { type: 'visibility', hidden: isDocumentHidden(document.visibilityState), reduced: prefersReducedMotion(), skipped: isSkipped(mainRef) },
+        event: { type: 'visibility', hidden: isDocumentHidden(document.visibilityState), reduced: reduced || prefersReducedMotion(), skipped: isSkipped(mainRef) },
         now: performance.now(),
       });
     document.addEventListener('visibilitychange', onVisibility);
     onVisibility();
     return () => document.removeEventListener('visibilitychange', onVisibility);
-  }, [listening]);
+  }, [listening, reduced]);
 
   // While the overlay is mounted: its animation ending or being cancelled, reduced motion turned on (A3 rule 3), and the
   // row becoming skipped by content-visibility (B1 point 3) each remove it. The query and the skip are read once when the
@@ -146,7 +158,7 @@ function JobRowView({ job, live, onError }: Props) {
 
   async function act(verb: JobVerb) {
     if (verb === 'cancel' && !window.confirm(S.confirmCancel(job.title))) return;
-    if (verb === 'removeWithFile' && !window.confirm(S.confirmDeleteFile(job.title))) return;
+    if (verb === 'removeWithFile' && (job.fileName === null || !window.confirm(S.confirmDeleteFile(job.fileName, job.dir)))) return;
     await runQueueCommand({ kind: 'job', id: job.id, jobIds: [job.id], verb }, () => window.fetchly.job(job.id, verb), onError);
   }
 
@@ -156,18 +168,21 @@ function JobRowView({ job, live, onError }: Props) {
   }
 
   return (
-    <li className={`job state-${job.state}${job.groupId ? ' in-group' : ''}`} ref={rowRef} data-queue-id={job.id} onDoubleClick={() => job.state === 'done' && void open('file')}>
+    <li className={`job state-${job.state}${job.groupId ? ' in-group' : ''}`} ref={rowRef} data-queue-id={job.id} onDoubleClick={event => {
+      if (canOpen && !(event.target as Element).closest('button')) void open('file');
+    }}>
+      {thumbSrc !== undefined && <GalleryTile job={job} src={thumbSrc} />}
       <div className="job-main" ref={mainRef}>
         <Icon name={kindIcon(job)} className="job-kind" />
-        <span className="job-name" title={job.title}>
+        <span className="job-name" title={name} tabIndex={0}>
           <bdi dir="auto" className="job-name-text" id={nameId}>
-            {name}
+            <span className="name-stem">{stem}</span>{suffix && <bdi dir="ltr" className="name-suffix">{suffix}</bdi>}
           </bdi>
         </span>
         <span className="job-quality">{quality !== '' && <bdi dir="ltr">{quality}</bdi>}</span>
         <SizeCell job={job} />
         <span className="job-status" title={statusText(job)} tabIndex={hasDetails ? 0 : undefined} aria-describedby={hasDetails ? nameId : undefined}>
-          {statusParts(job).map((part, i) => (
+          {rowStatus(job, view).map((part, i) => (
             <Fragment key={i}>
               {i > 0 && ' · '}
               <bdi>{part}</bdi>
@@ -180,7 +195,7 @@ function JobRowView({ job, live, onError }: Props) {
           <bdi>{addedText(job.createdAt)}</bdi>
         </span>
         <span className="job-actions">
-          {job.state === 'done' && (
+          {canOpen && (
             <button type="button" data-action="openFile" aria-describedby={nameId} onClick={() => void open('file')}>
               {S.openFile}
             </button>
@@ -195,7 +210,7 @@ function JobRowView({ job, live, onError }: Props) {
           ))}
         </span>
       </div>
-      <Lanes view={laneView(laneModel(job, live), job)} />
+      <Lanes view={view} />
       {overlay && <i className="job-flash" aria-hidden="true" ref={overlayRef} />}
     </li>
   );

@@ -250,8 +250,8 @@ describe('styles.css (6.8)', () => {
   // C4's own checks of the new grid are in rowSources.test.ts.
   it.each([
     '(width < 900px)',
-    'grid-template-columns: 148px minmax(0, 1fr)',
-    'grid-template-columns: 56px minmax(0, 1fr)',
+    'grid-template-columns: 1fr auto 1fr auto',
+    'grid-template-columns: 224px minmax(0, 1fr)',
     '--name-min: 98px',
     '(max-width: 800px)',
     'html[data-hidden]',
@@ -295,22 +295,20 @@ describe('styles.css (beyond 6.8: 4.8 and section 5): the pause rule, the rail a
     expect(found[0]?.body).toContain('animation-play-state: paused !important');
   });
 
-  it('puts the 148px rail outside every media query and the 56px rail inside (width < 900px)', () => {
-    const styles = css();
-    expect(outsideMedia(styles)).toContain('grid-template-columns: 148px minmax(0, 1fr)');
-    expect(outsideMedia(styles)).not.toContain('grid-template-columns: 56px minmax(0, 1fr)');
-    const narrow = mediaBlocks(styles).filter((block) => block.query === '(width < 900px)');
-    expect(narrow).toHaveLength(1);
-    expect(narrow[0]?.body).toContain('grid-template-columns: 56px minmax(0, 1fr)');
-    expect(narrow[0]?.body).not.toContain('148px');
+  // Pulse replaces C3's 148/56px side rail. Filters now keep visible labels at narrow widths.
+  it('puts the controls in a top rail and the queue in a flexible frame', () => {
+    const styles = outsideMedia(css());
+    expect(styles).toContain('grid-template-columns: 1fr auto 1fr auto');
+    expect(styles).not.toContain('grid-template-columns: 148px minmax(0, 1fr)');
+    expect(styles).not.toContain('grid-template-columns: 56px minmax(0, 1fr)');
+    expect(styles).toContain('.rail-filters { flex-wrap: wrap;');
   });
 
-  it('hides the rail labels and the Ctrl+L hint in the icon rail only', () => {
+  it('hides only the Ctrl+L hint at narrow widths and retains filter text', () => {
     const styles = css();
     const narrow = mediaBlocks(styles).find((block) => block.query === '(width < 900px)');
-    expect(narrow?.body).toContain('.rail-name, .rail-label { display: none; }');
     expect(narrow?.body).toContain('.urlbar kbd { display: none; }');
-    expect(outsideMedia(styles)).not.toMatch(/\.rail-label[^{}]*\{[^{}]*display:\s*none/);
+    expect(styles).not.toMatch(/\.rail-label[^{}]*\{[^{}]*display:\s*none/);
     expect(outsideMedia(styles)).not.toMatch(/\.urlbar kbd[^{}]*\{[^{}]*display:\s*none/);
   });
 
@@ -348,7 +346,7 @@ describe('styles.css (beyond 6.8: 4.8 and section 5): the pause rule, the rail a
   });
 });
 
-describe('styles.css (C3 A1): the icon rail stacks the badge under the icon', () => {
+describe('styles.css (Pulse): the filter bar keeps labels and counts together', () => {
   /** [property, value] of every declaration of a rule, in source order. A trailing !important is dropped from the value. */
   const declarations = (rule: Rule): Array<[string, string]> =>
     rule.body
@@ -379,14 +377,12 @@ describe('styles.css (C3 A1): the icon rail stacks the badge under the icon', ()
   /** Every rule of the style sheet with .rail-count in its selector, inside or outside a media query. */
   const countRules = (): Rule[] => rules(css()).filter((rule) => /\.rail-count\b/.test(rule.selector));
 
-  it('(C3 A1) the .rail-item rule in the (width < 900px) block ends with flex-direction: column', () => {
-    const item = railItem(narrowRules());
-    expect(item.length, 'a .rail-item rule in the (width < 900px) block').toBeGreaterThanOrEqual(1);
-    expect(lastValue(item, 'flex-direction')).toBe('column');
-  });
-
-  it('(C3 A1) the .rail-item rule in the (width < 900px) block ends with min-height: 48px', () => {
-    expect(lastValue(railItem(narrowRules()), 'min-height')).toBe('48px');
+  it('Pulse keeps counts beside the text in compact horizontal filters', () => {
+    const narrow = narrowRules().filter(rule => rule.selector === '.rail-filters .rail-item');
+    expect(lastValue(narrow, 'gap')).toBe('5px');
+    expect(lastValue(narrow, 'padding-inline')).toBe('7px');
+    expect(lastValue(railItem(rules(outsideMedia(css()))), 'height')).toBe('36px');
+    expect(lastValue(narrow, 'flex-direction')).not.toBe('column');
   });
 
   it('(C3 A1) the wide rail stays a row: no .rail-item rule outside the (width < 900px) block sets flex-direction: column', () => {
@@ -502,8 +498,9 @@ describe('components/Rail.tsx (beyond 6.8: 4.2)', () => {
     expect(code(SRC + 'components/Rail.tsx')).toContain(needle);
   });
 
-  it('takes exactly filter, counts, inert, onFilter and onOpenSettings', () => {
-    expect(propNames(SRC + 'components/Rail.tsx').sort()).toEqual(['counts', 'filter', 'inert', 'onFilter', 'onOpenSettings']);
+  it('keeps filter selection separate from the top controls and Settings', () => {
+    expect(propNames(SRC + 'components/Rail.tsx').sort()).toEqual(['children', 'inert', 'onOpenSettings']);
+    expect(code(SRC + 'components/Rail.tsx')).toContain('QueueFilters({ filter, counts, onFilter }: FilterProps)');
   });
 
   it('hides the visible count badge from assistive technology (section 7) and gives the exact count as a sr-only description', () => {
@@ -623,8 +620,8 @@ describe('components/SummaryStrip.tsx (beyond 6.8: 4.3)', () => {
     expect(code(SRC + 'components/SummaryStrip.tsx')).toContain(needle);
   });
 
-  it('takes exactly summary', () => {
-    expect(propNames(SRC + 'components/SummaryStrip.tsx')).toEqual(['summary']);
+  it('receives global summary and the scene lifecycle inputs', () => {
+    expect(propNames(SRC + 'components/SummaryStrip.tsx')).toEqual(['summary', 'view', 'reduced', 'modal']);
   });
 });
 
@@ -653,7 +650,7 @@ describe('App.tsx (beyond 6.8: 4.1, 4.4 and section 5)', () => {
     expect(source()).toMatch(/<ShowAllContext(?:\.Provider)?\s+value=\{\s*showAll\s*\}/);
     expect(source()).toMatch(/const\s+showAll\s*=\s*useCallback\(/);
     expect(source()).toContain("setFilter('all')");
-    expect(source()).toContain("'nav.rail .rail-item'");
+    expect(source()).toContain("'.rail-filters .rail-item'");
   });
 
   it('listens for visibilitychange on the document and removes the listener in the cleanup', () => {
@@ -679,9 +676,10 @@ describe('App.tsx (beyond 6.8: 4.1, 4.4 and section 5)', () => {
     const banners = text.indexOf('<Banners');
     const main = text.indexOf('<main');
     expect([rail, bar, strip, banners, main].every((i) => i > -1)).toBe(true);
-    expect(rail).toBeLessThan(bar);
-    expect(bar).toBeLessThan(strip);
-    expect(strip).toBeLessThan(banners);
+    expect(rail).toBeLessThan(strip);
+    expect(strip).toBeLessThan(bar);
+    expect(bar).toBeLessThan(text.indexOf('<QueueFilters'));
+    expect(text.indexOf('<QueueFilters')).toBeLessThan(banners);
     expect(banners).toBeLessThan(main);
   });
 });

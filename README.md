@@ -23,6 +23,15 @@ and lists such items as `skipped: protected`.
 
 ## Features
 
+- **Pulse and Atlas.** Pulse opens with live speed, running downloads, remaining size
+  and time to finish. The totals cover the whole queue even when filtered. The
+  decorative wave responds to speed. Atlas switches to a gallery of the same
+  downloads, with remembered media thumbnails or local file-type tiles.
+- **Motion and sound.** The motion control respects system reduction. Optional
+  sounds for pause, resume and completion start muted and only play in the foreground.
+  Windows notification sounds are independent. View, motion and sound choices last
+  for the current window session.
+
 - **Videos and playlists.** Probe a link, pick a quality (by height, or audio
   only), choose which playlist items to keep, and download them into one
   folder, numbered in playlist order.
