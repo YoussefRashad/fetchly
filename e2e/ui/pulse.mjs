@@ -74,6 +74,54 @@ export async function pulse(test) {
         }), 'A toast must not cover the focused action');
       }
     });
+    for (const view of ['pulse', 'atlas']) {
+      const queue = state => snapshot([member, ...[1, 2, 3].map(i => job('finish-' + i, state))]);
+      await test({ language, name: view + ' Settings after scrolling past three completions', width: 706,
+        height: 444, stacked: true, snapshot: queue('downloading') }, async page => {
+        await page.locator('[data-control="' + view + '"]').click();
+        assert.equal(await page.locator('.banner').count(), 4);
+        await page.evaluate(next => window.fixture.publish(next), queue('done'));
+        await page.locator('.toast').nth(2).waitFor();
+        const last = page.locator('[data-queue-id="finish-3"]');
+        const open = last.locator('[data-action="openFile"]');
+        await open.focus();
+        const settle = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+        for (const key of ['Tab', 'Shift+Tab']) {
+          await page.keyboard.press(key);
+          await settle();
+          assert.ok(await last.evaluate(row => {
+            const el = document.activeElement;
+            const b = el.getBoundingClientRect();
+            return row.contains(el) && b.top >= 0 && b.bottom <= window.innerHeight &&
+              el.contains(document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2));
+          }), 'Last-row actions must stay reachable with the keyboard');
+        }
+        const settings = page.locator('.rail-settings');
+        const canClickSettings = () => settings.evaluate(el => {
+          const b = el.getBoundingClientRect();
+          return el.contains(document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2));
+        });
+        await settings.evaluate(el => el.scrollIntoView({ block: 'start', behavior: 'instant' }));
+        await settle();
+        assert.ok(await open.evaluate(el => el === document.activeElement));
+        assert.equal(await page.locator('.toast').count(), 3);
+        assert.ok(await canClickSettings(), 'Settings must receive the pointer while the last row retains focus');
+        await settings.click();
+        await page.getByRole('dialog').waitFor();
+        await page.keyboard.press('Escape');
+        await page.setViewportSize({ width: 1150, height: 940 });
+        await open.focus();
+        await last.evaluate(el => el.scrollIntoView({ block: 'end', behavior: 'instant' }));
+        await settle();
+        assert.ok(await open.evaluate(el => {
+          const b = el.getBoundingClientRect();
+          return el === document.activeElement && b.top >= 0 && b.bottom <= window.innerHeight &&
+            el.contains(document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2));
+        }), 'The focused Open action must stay visible after resizing');
+        assert.equal(await page.locator('.toast').count(), 3);
+        assert.ok(await canClickSettings(), 'Settings must stay clickable when both the rail and the last row fit');
+      });
+    }
     const jobs = [job('no-file', 'done'), job('copy', 'done'), job('other', 'done')];
     jobs[0].fileName = null;
     jobs[1].fileName = jobs[2].fileName = 'An extremely long title '.repeat(8) + ' (2).mp4';

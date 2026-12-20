@@ -279,8 +279,13 @@ input[type='checkbox'] {
 .rail[inert] .sound-failure { display: none; }
 
 .toasts[data-above] {
-  inset-block-start: 16px;
+  inset-block-start: var(--toast-top, 16px);
   inset-block-end: auto;
+}
+
+.toasts[data-opposite] {
+  inset-inline-start: 16px;
+  inset-inline-end: auto;
 }
 
 .sound-failure {

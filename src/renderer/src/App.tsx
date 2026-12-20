@@ -140,26 +140,40 @@ export function App() {
   useLayoutEffect(() => {
     const stack = document.querySelector<HTMLElement>('.toasts');
     if (!stack || !toasts.shown.length) return;
+    const container = stack.closest('.app');
+    const rail = container?.querySelector('.rail');
     let frame = 0;
     function place() {
       const node = document.activeElement;
       if (!stack || !node || stack.contains(node)) return;
       const box = node.getBoundingClientRect();
-      stack.toggleAttribute('data-above', node !== document.body &&
-        box.bottom > window.innerHeight - stack.offsetHeight - 20 && box.top > stack.offsetHeight + 20);
+      // Scrolling back to Settings leaves keyboard focus on the offscreen row.
+      const height = stack.offsetHeight;
+      const above = node !== document.body && box.top < window.innerHeight &&
+        box.bottom > window.innerHeight - height - 20 && box.top > height + 20;
+      // Keep the rail free. In a tight gap, use the corner opposite Settings.
+      const top = above ? Math.max(16, rail?.getBoundingClientRect().bottom ?? 0) : 16;
+      const tight = above && top + height + 4 > box.top;
+      stack.toggleAttribute('data-above', above);
+      stack.toggleAttribute('data-opposite', tight);
+      stack.style.setProperty('--toast-top', (tight ? 16 : top) + 'px');
     }
     function schedule() {
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(place);
     }
     place();
+    container?.addEventListener('scroll', schedule, true);
     document.addEventListener('focusin', schedule);
     window.addEventListener('resize', schedule);
     return () => {
+      container?.removeEventListener('scroll', schedule, true);
       document.removeEventListener('focusin', schedule);
       window.removeEventListener('resize', schedule);
       cancelAnimationFrame(frame);
       stack.removeAttribute('data-above');
+      stack.removeAttribute('data-opposite');
+      stack.style.removeProperty('--toast-top');
     };
   }, [toasts.shown, lang]);
 
