@@ -22,6 +22,7 @@ export interface BatchDialog {
 
 interface Props {
   waiting: string | null;
+  toolsStarting: boolean;
   batch?: BatchDialog;
   requestedQuality?: Quality;
   retry?: AddRequest;
@@ -42,7 +43,7 @@ interface Props {
  */
 const ADD_RETURN_FOCUS: readonly string[] = ['.dialog.drawer h2', 'header.urlbar input'];
 
-export function AddDialog({ waiting, requestedQuality, url, probe, handoffId, settings, onAdded, onClose, batch, retry, onUncertain }: Props) {
+export function AddDialog({ waiting, toolsStarting, requestedQuality, url, probe, handoffId, settings, onAdded, onClose, batch, retry, onUncertain }: Props) {
   const root = useRef<HTMLDivElement>(null);
   const submitting = useRef(false);
   // Esc calls close(), so on a hand-off sheet it tells main exactly as the Close button does.
@@ -113,7 +114,7 @@ export function AddDialog({ waiting, requestedQuality, url, probe, handoffId, se
   const blockedPath = unsupportedFolder(dir);
   const changed = mode === 'suggested' && preview && preview.dir !== dir;
   const ask = preview?.askEveryTime ?? settings.askEveryTime;
-  const ready = !uncertain && !checking && !previewFailed && !picking && choiceReady(folder, ask);
+  const ready = !toolsStarting && !uncertain && !checking && !previewFailed && !picking && choiceReady(folder, ask);
   const destination = S.destination;
   const [langs, setLangs] = useState((retry?.subtitleLangs ?? settings.subtitleLangs).join(', '));
   const available = probe.kind === 'playlist' ? probe.entries.filter((e) => !e.unavailable) : [];
@@ -327,6 +328,7 @@ export function AddDialog({ waiting, requestedQuality, url, probe, handoffId, se
           </div>}
         </div>
 
+        {toolsStarting && !uncertain && !error && <p className="note" role="status">{S.errors.toolsStarting}</p>}
         {(uncertain || error) && (
           <p className="error" role="alert">
             {uncertain ? S.browserCloseFailed : error}

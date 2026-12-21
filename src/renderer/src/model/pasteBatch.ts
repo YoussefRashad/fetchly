@@ -51,7 +51,11 @@ export function startAdd(batch: Batch, id: string): Batch {
   return batch.phase === 'adding' && batch.active?.id === id ? { ...batch, phase: 'pending' } : batch;
 }
 
-const validation = new Set(['badRequest', 'invalidLink', 'chooseFolder', 'subtitleLangs', 'selectOne', 'cannotWriteFolder']);
+// These refusals precede queue mutation. A lost or unexpected reply must still be parked.
+const validation = new Set([
+  'badRequest', 'invalidLink', 'chooseFolder', 'subtitleLangs', 'selectOne', 'cannotWriteFolder',
+  'toolsStarting', 'toolsNotInstalled', 'toolsStartFailed',
+]);
 
 export function classifyAdd(response: unknown) {
   if (response && typeof response === 'object' && 'ok' in response) {

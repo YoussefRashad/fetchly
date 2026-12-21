@@ -710,7 +710,12 @@ describe('add', () => {
       expect(added).toHaveLength(0);
     }
     queueReady = false;
-    expect(classifyAdd(await h.add(request()))).toBe('uncertain');
+    for (const state of [{ state: 'starting' }, { state: 'notInstalled' }, START_FAILED] as const) {
+      engine = state;
+      expect(classifyAdd(await h.add(request()))).toBe('validation');
+      expect(added).toHaveLength(0);
+    }
+    engine = { state: 'ready' };
     queueReady = true;
     const queue = deps().queue()!;
     const lost = createHandlers({ ...deps(), queue: () => ({

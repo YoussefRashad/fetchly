@@ -269,8 +269,21 @@ export async function qaAdd(check) {
       assert.equal((await adds(page)).length, 1);
     });
 
+    await run('Tools starting keeps the file review open until ready without submitting', async page => {
+      await page.evaluate(() => window.fixture.publishStatus(null, { state: 'starting' }));
+      const dialog = await open(page, file);
+      await dialog.getByRole('status').filter({ hasText: ar ? /تشغيل أدوات التنزيل/ : /still starting/ }).waitFor();
+      assert.ok(await download(page).isDisabled());
+      assert.equal((await adds(page)).length, 0);
+      await page.evaluate(() => window.fixture.publishStatus(null, { state: 'ready' }));
+      await dialog.locator('.dialog-actions .primary:enabled').waitFor();
+      assert.equal((await adds(page)).length, 0);
+      await submit(page);
+    });
+
     await run('Add validation · translated errors, keep playlist edits and retry', async page => {
       const errors = [
+        ['toolsStarting', ar ? /تشغيل أدوات التنزيل/ : /still starting/],
         ['badRequest', ar ? /هذا الطلب غير صالح/ : /That request is not valid/],
         ['invalidLink', ar ? /أدخل رابطًا/ : /Enter a link/],
         ['chooseFolder', ar ? /اختر مجلدًا/ : /Choose a download folder/],

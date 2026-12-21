@@ -39,9 +39,9 @@ export function bridge({ language, snapshot, stacked, startup, preferences, sche
       dock = { mode, revision: dock.revision + 1 };
       dockChanged(dock);
     },
-    publishStatus(nextSchedule) {
+    publishStatus(nextSchedule, engine) {
       if (nextSchedule) schedule = nextSchedule;
-      for (const cb of statusListeners) cb(status());
+      for (const cb of statusListeners) cb(engine ? { ...status(), engine } : status());
     },
     publish(next) {
       snapshot = next;

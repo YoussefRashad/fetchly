@@ -616,6 +616,7 @@ export function App() {
           key={adding.handoffId ?? adding.batchId ?? 'own'}
           {...batch.addProps(adding.batchId, adding.probe)}
           waiting={waiting}
+          toolsStarting={status.engine.state === 'starting'}
           requestedQuality={adding.quality}
           retry={adding.retry}
           onUncertain={batch.parkSingle}
