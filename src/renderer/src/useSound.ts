@@ -16,7 +16,7 @@ export function useSound() {
     const sound = new SoundSession(soundPlayer(), foreground, (delay, run) => {
       const id = window.setTimeout(run, delay);
       return () => window.clearTimeout(id);
-    }, (enabled, failed) => setStatus({ enabled, failed }));
+    }, (enabled, failed) => setStatus({ enabled, failed }), () => performance.now());
     session.current = sound;
     const unsubscribe = observeQueueCommands(event => sound.command(event));
     const blur = () => sound.background();

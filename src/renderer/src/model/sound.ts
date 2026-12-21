@@ -20,6 +20,7 @@ interface Intent {
   observed: Set<string>;
   accepted: boolean;
   playing: boolean;
+  deadline: number;
   cancelExpiry: Cancel;
 }
 
@@ -55,6 +56,11 @@ function active(job: Job): boolean {
   return job.state === 'queued' || job.state === 'probing' || job.state === 'downloading';
 }
 
+function forgetMember(intent: Intent, id: string): void {
+  intent.candidates.delete(id);
+  intent.observed.delete(id);
+}
+
 /** Keep looking only while the original subjects could still confirm the requested transition. */
 function observe(intent: Intent, prev: Map<string, Job>, next: Map<string, Job>): void {
   for (const id of intent.candidates) {
@@ -70,8 +76,7 @@ function observe(intent: Intent, prev: Map<string, Job>, next: Map<string, Job>)
       }
       if (eligible && (pause ? active(after) : after.state === 'paused')) continue;
     }
-    intent.candidates.delete(id);
-    intent.observed.delete(id);
+    forgetMember(intent, id);
   }
 }
 
@@ -87,6 +92,7 @@ export class SoundSession {
     private readonly foreground: () => boolean,
     private readonly after: (delay: number, run: () => void) => Cancel,
     private readonly status: (enabled: boolean, failed: boolean) => void,
+    private readonly now: () => number,
   ) {}
 
   private clear(): void {
@@ -148,7 +154,7 @@ export class SoundSession {
       if (generation !== this.generation || !this.ready()) return;
       if (command) {
         const intent = this.intents.get(command);
-        if (!intent) return;
+        if (!intent || this.expired(command, intent)) return;
         // The only confirmed group member may have failed while Web Audio was resuming.
         if (!intent.observed.size) {
           intent.playing = false;
@@ -167,7 +173,15 @@ export class SoundSession {
     this.intents.delete(command);
   }
 
+  // IPC and AudioContext.resume() can settle ahead of an overdue timer.
+  private expired(command: Command, intent: Intent): boolean {
+    if (this.now() < intent.deadline) return false;
+    this.drop(command);
+    return true;
+  }
+
   private confirm(command: Command, intent: Intent): void {
+    if (this.expired(command, intent)) return;
     if (!intent.accepted || !intent.observed.size || intent.playing) return;
     intent.playing = true;
     void this.play(intent.verb, command);
@@ -183,14 +197,22 @@ export class SoundSession {
       intent.accepted = true;
       this.confirm(command, intent);
     } else {
-      for (const [older, intent] of this.intents) {
-        if (command.jobIds.some(id => intent.candidates.has(id))) this.drop(older);
-      }
       const { verb } = command;
+      if (verb === 'openFile' || verb === 'openFolder') return;
+      const deadline = this.now() + INTENT_MS;
+      for (const [older, intent] of this.intents) {
+        // A command on one playlist member cannot supersede a sibling's pending transition.
+        for (const id of command.jobIds) forgetMember(intent, id);
+        if (!intent.candidates.size) this.drop(older);
+      }
       if (verb !== 'pause' && verb !== 'resume') return;
+      const candidates = new Set(command.jobIds);
+      const remaining = deadline - this.now();
+      if (remaining <= 0) return;
       this.intents.set(command, {
-        verb, candidates: new Set(command.jobIds), observed: new Set(), accepted: false, playing: false,
-        cancelExpiry: this.after(INTENT_MS, () => this.drop(command)),
+        verb, candidates, observed: new Set(), accepted: false, playing: false,
+        deadline,
+        cancelExpiry: this.after(remaining, () => this.drop(command)),
       });
     }
   }

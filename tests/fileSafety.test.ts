@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -56,14 +56,25 @@ describe('markFromInternet', () => {
     dir = null;
   });
 
+  it('never creates a missing base file while applying an internet mark', () => {
+    dir = mkdtempSync(join(tmpdir(), 'fetchly-motw-'));
+    const path = join(dir, '   (2).mp4');
+    expect(markFromInternet(path, 'https://example.com/demo', { platform: 'win32' })).toBe(false);
+    expect(existsSync(path)).toBe(false);
+    expect(existsSync(path + ':Zone.Identifier')).toBe(false);
+  });
+
   it('writes the Zone.Identifier stream next to the file on Windows', () => {
+    dir = mkdtempSync(join(tmpdir(), 'fetchly-motw-'));
+    const file = join(dir, 'عرض عربي.mp4');
+    writeFileSync(file, 'payload');
     const writes: [string, string][] = [];
-    const marked = markFromInternet('D:\\Dl\\setup.exe', 'https://example.com/setup.exe', {
+    const marked = markFromInternet(file, 'https://example.com/setup.exe', {
       platform: 'win32',
       write: (p, d) => void writes.push([p, d]),
     });
     expect(marked).toBe(true);
-    expect(writes).toEqual([['D:\\Dl\\setup.exe:Zone.Identifier', zoneIdentifier('https://example.com/setup.exe')]]);
+    expect(writes).toEqual([[file + ':Zone.Identifier', zoneIdentifier('https://example.com/setup.exe')]]);
   });
 
   it('does nothing off Windows', () => {
@@ -73,10 +84,13 @@ describe('markFromInternet', () => {
   });
 
   it('returns false, without throwing, when the drive cannot hold the mark', () => {
+    dir = mkdtempSync(join(tmpdir(), 'fetchly-motw-'));
+    const file = join(dir, 'a.zip');
+    writeFileSync(file, 'archive');
     const write = (): void => {
       throw new Error('EINVAL: invalid argument');
     };
-    expect(markFromInternet('E:\\a.zip', 'https://example.com/a.zip', { platform: 'win32', write })).toBe(false);
+    expect(markFromInternet(file, 'https://example.com/a.zip', { platform: 'win32', write })).toBe(false);
   });
 
   it.runIf(process.platform === 'win32')('really writes the stream on an NTFS drive', () => {

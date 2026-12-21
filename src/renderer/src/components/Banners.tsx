@@ -6,6 +6,7 @@ import { Icon } from './Icon';
 interface Props {
   banners: Banner[];
   pending: BannerAction | null;
+  settingsDisabled: boolean;
   message: string | null;
   onAction(action: BannerAction): void;
   /** The banner's "Open settings" button; App maps `opens` to the Settings section. */
@@ -17,7 +18,7 @@ interface Props {
  * The persistent banners, in the order given, then the transient message. Each banner's text is the first span of its
  * paragraph (the icon is an svg), and a banner has at most one button. Nothing is drawn when there is neither.
  */
-export function Banners({ banners, pending, message, onAction, onOpenSettings, onCloseMessage }: Props) {
+export function Banners({ banners, pending, settingsDisabled, message, onAction, onOpenSettings, onCloseMessage }: Props) {
   if (banners.length === 0 && !message) return null;
   const actionLabels: Record<BannerAction, string> = { retryEngines: S.retry, confirmStraysGone: S.theyAreGone };
   return (
@@ -32,7 +33,7 @@ export function Banners({ banners, pending, message, onAction, onOpenSettings, o
             </button>
           )}
           {opens !== null && (
-            <button type="button" onClick={() => onOpenSettings(opens)}>
+            <button type="button" disabled={settingsDisabled} onClick={() => onOpenSettings(opens)}>
               {S.openSettings}
             </button>
           )}

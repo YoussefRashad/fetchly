@@ -37,7 +37,11 @@ export interface HandoffDeps {
     create(props: { id: string; title: string; contexts: [MenuContext, ...MenuContext[]]; documentUrlPatterns: string[] }): unknown;
     onClicked: { addListener(l: (info: unknown, tab?: unknown) => void): void };
   };
-  tabs: { sendMessage(tabId: number, message: unknown, options: { frameId: number }): Promise<unknown> };
+  tabs: {
+    sendMessage(tabId: number, message: unknown, options: { frameId: number; documentId?: string }): Promise<unknown>;
+    onUpdated?: { addListener(callback: (tabId: number, change: { status?: string; url?: string }) => void): void };
+    onRemoved?: { addListener(callback: (tabId: number) => void): void };
+  };
   i18n: { getUILanguage(): string };
   /** Structural: the client's `call`, whose result is read by its shape. */
   client: { call(path: string, body: object): Promise<unknown> };
@@ -187,13 +191,27 @@ export function registerHandoff(deps: HandoffDeps): HandoffProbe {
   /** X20: per tab, the start of the last accepted poll and whether its call is still running. */
   const polls = new Map<number, { last: number; inFlight: boolean }>();
 
+  // Menu clicks and iframe senders have no top-frame document ID. Invalidate only
+  // pending deliveries, leaving the user's hand-off and throttle intact.
+  const pending = new Set<{ tabId: number }>();
+  function leave(tabId: number): void {
+    for (const item of pending) if (item.tabId === tabId) pending.delete(item);
+  }
+  tabs.onUpdated?.addListener((tabId, change) => {
+    if (change.status === 'loading' || typeof change.url === 'string') leave(tabId);
+  });
+  tabs.onRemoved?.addListener(leave);
+
   /**
    * To frame 0 of the tab; resolves with frame 0's answer. A rejection (no content script there, or a dead one) is
    * swallowed (G12) and resolves with undefined.
    */
-  function tell(tabId: number, message: TabMessage): Promise<unknown> {
+  function tell(tabId: number, message: TabMessage, click: Click | null): Promise<unknown> {
     try {
-      return Promise.resolve(tabs.sendMessage(tabId, message, { frameId: 0 })).catch(() => undefined);
+      const target = click?.frameId === 0 && typeof click.documentId === 'string' && click.documentId.length > 0 && click.documentId.length <= 64
+        ? { frameId: 0, documentId: click.documentId }
+        : { frameId: 0 };
+      return Promise.resolve(tabs.sendMessage(tabId, message, target)).catch(() => undefined);
     } catch {
       // Nothing to show the result in; the hand-off itself went on.
       return Promise.resolve(undefined);
@@ -237,9 +255,12 @@ export function registerHandoff(deps: HandoffDeps): HandoffProbe {
     const last = lastHandoff.get(tabId);
     if (last !== undefined && now - last < HANDOFF_GAP_MS) return Promise.resolve(undefined);
     const built = buildHandoff(source, nav.userAgent);
-    if (!built.ok) return tell(tabId, toast('badLink'));
+    if (!built.ok) return tell(tabId, toast('badLink'), click);
     for (const [id, at] of lastHandoff) if (now - at >= HANDOFF_GAP_MS) lastHandoff.delete(id);
     lastHandoff.set(tabId, now);
+    const delivery = { tabId };
+    pending.add(delivery);
+    const deliver = (message: TabMessage) => pending.delete(delivery) ? tell(tabId, message, click) : undefined;
     const picked = click === null ? Promise.resolve<Candidate[]>([]) : selection(tabId, click);
     /** One call; a local too_large_local is sent once more without the candidates (Y12) or without the cookies (C7). */
     const send = (handoff: Handoff): Promise<unknown> =>
@@ -258,9 +279,9 @@ export function registerHandoff(deps: HandoffDeps): HandoffProbe {
         return menuCookies(handoff.url).then((cookies) => send({ ...handoff, cookies }));
       })
       .then(
-        (result) => tell(tabId, handoffMessage(result)),
+        (result) => deliver(handoffMessage(result)),
         // The real client never rejects; if it did, the catch-all.
-        () => tell(tabId, toast('mismatch')),
+        () => deliver(toast('mismatch')),
       );
   }
 

@@ -1,0 +1,31 @@
+.action-hint {
+  position: fixed;
+  z-index: 3;
+  width: max-content;
+  max-width: min(22rem, calc(100vw - 16px));
+  overflow-wrap: anywhere;
+  font-size: .94rem;
+  line-height: 1.5;
+  font-weight: 500;
+  text-align: start;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  color: var(--surface);
+  background: var(--ink);
+  box-shadow: 0 3px 12px #0002;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .app:not([data-reduced]) .action-hint:not([hidden]) {
+    animation: reveal-hint 110ms ease-out;
+  }
+}
+
+@keyframes reveal-hint {
+  from { opacity: 0; }
+}
+
+@media (forced-colors: active) {
+  .action-hint { border-color: CanvasText; }
+}

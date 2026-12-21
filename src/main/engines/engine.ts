@@ -4,7 +4,7 @@ import type { Job, Settings } from '../../shared/types';
 export type EngineEvent = { jobId: string } & (
   | { type: 'progress'; bytesDone: number; bytesTotal: number | null; speed: number; eta: number | null }
   | { type: 'merging' }
-  | { type: 'done'; fileName: string; actualHeight: number | null }
+  | { type: 'done'; fileName: string; actualHeight: number | null; finalBytes?: number }
   | { type: 'error'; outcome: 'failed' | 'skipped'; reason: string; retryable: boolean }
   /** Highest video height the site offers, read before the download. Always finite and > 0;
    *  an engine never emits another value (no height known: no event). */

@@ -1,5 +1,17 @@
 import type { Job } from '../../../shared/types';
 
+/** The summary supplies whole seconds. Keep the active duration distinct from a clock time. */
+export function summaryTime(seconds: number, units: { hours: string; minutes: string; seconds: string }) {
+  const hours = Math.floor(seconds / 3600);
+  const minutes = Math.floor(seconds / 60) % 60;
+  const rest = seconds % 60;
+  const parts = [];
+  if (hours) parts.push(hours + units.hours);
+  if (minutes) parts.push(minutes + units.minutes);
+  if (rest || parts.length === 0) parts.push(rest + units.seconds);
+  return parts.join(' ');
+}
+
 export interface Summary {
   speed: number;
   active: number;

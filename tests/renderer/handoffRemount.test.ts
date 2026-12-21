@@ -1,5 +1,5 @@
 // A3b-1, remount variant (A3b review run 4, BLOCKING; plan 4.5 row 6). The round-2 fix keeps ONE PasteTrack in App for "the pasted probe
-// started last". Each UrlBar instance has its own `busy` flag, and a language change remounts UrlBar (`key={lang}` on App's root div)
+// started last". Each UrlBar instance has its own `busy` flag. Historically, language changes remounted the bar
 // while the old instance's pending submit() still calls App when its probe settles. Sequence:
 //   1. paste A starts; a browser offer opens (A is superseded); its dialog is closed;
 //   2. the language changes: UrlBar remounts, busy is false again;
@@ -29,7 +29,7 @@
 //          With a token given and !isLatestPaste(track, token): 'drop', in every state and whatever the track's superseded mark says (the
 //          probe is not the one the track describes). Otherwise exactly the round-2 answer. A missing token means no identity check.
 //
-// 2. Pulse keeps A3's per-instance busy flag, with the draft in App above the language key.
+// 2. Pulse keeps A3's per-instance busy flag. Language changes now keep that instance mounted.
 //    onProbeEnd(token) runs in finally before any outcome, returning whether an error is still relevant.
 //    onProbed(value, res.value, token) still decides on the dialog. Only an unchanged, accepted draft clears.
 //
@@ -258,7 +258,7 @@ describe('a pasted probe\'s end and result count only while its start is the lat
     expect(app.offer(OFFER_A)).toStrictEqual(OPEN_A); // A is superseded
     app.closeDialog(OFFER_A.handoffId);
     expect(app.dialog).toBeNull();
-    app.remount(); // key={lang}: a new bar, busy === false
+    app.remount(); // Simulate a replacement instance to verify the token guard.
     const b = paste(app, LINK_2);
     expect(b.token).not.toBe(a.token);
     expect(app.pastedProbe).toBe(true);
@@ -733,7 +733,7 @@ describe('UrlBar.tsx carries the probe token from its start to both completion c
   const probeAt = src.indexOf('window.fetchly.probe(');
   const failAt = src.search(/!\s*res\.ok\b/u);
   const endCall = new RegExp(String.raw`\bonProbeEnd\(\s*${token === '' ? '(?!)' : token}\s*\)\s*;`, 'u');
-  const resultCall = new RegExp(String.raw`\bonProbed\(\s*[^()]*,\s*${token === '' ? '(?!)' : token}\s*\)`, 'u');
+  const resultCall = new RegExp(String.raw`\bonProbed\(\s*[^()]*,\s*${token === '' ? '(?!)' : token}\s*,\s*[^()]+\)`, 'u');
 
   it('takes the token from onProbeStart() into a local of submit(), once, and before it awaits the probe', () => {
     expect(start, 'const token = onProbeStart();').not.toBeNull();
@@ -752,19 +752,21 @@ describe('UrlBar.tsx carries the probe token from its start to both completion c
 
   it('runs one probe per submit and releases busy and its token once, including rejected IPC', () => {
     expect(src.match(/window\.fetchly\.probe\(/gu)).toHaveLength(1);
-    expect(src.match(/\bonProbeEnd\([^)]*\)(?!\s*:)/gu)).toHaveLength(1);
-    expect(src.match(/\bsetBusy\(false\)/gu)).toHaveLength(1);
-    const submit = src.replace(/\s+/gu, ' ');
-    expect(submit).toContain('try { res = await window.fetchly.probe(value); } catch { res = null; } finally {');
-    expect(submit).toContain('finally { setBusy(false); relevant = onProbeEnd(token); }');
-    expect(submit).toContain('if (relevant) setDraft(');
+    const [submit, cancel] = src.replace(/\s+/gu, ' ').split('function cancel()');
+    expect(submit!.match(/\bonProbeEnd\([^)]*\)(?!\s*:)/gu)).toHaveLength(1);
+    expect(submit!.match(/\bsetStarted\(null\)/gu)).toHaveLength(1);
+    expect(submit).toContain('try { res = await window.fetchly.probe(value, token); } catch { res = null; } finally {');
+    expect(submit).toContain('finally { const current = running.current === owner; if (current) { running.current = null; setStarted(null); } relevant = current && onProbeEnd(token); }');
+    expect(submit).toContain('if (!relevant) return;');
+    expect(cancel).toContain('if (!started || running.current !== started) return; running.current = null; setStarted(null); onProbeEnd(started.token);');
+    expect(cancel).toContain('window.fetchly.cancelProbe(started.token)');
   });
 
   it('passes that token as the third argument of onProbed, after the probe ended', () => {
     const at = src.search(resultCall);
-    expect(at, 'onProbed(value, res.value, token)').toBeGreaterThan(src.search(endCall));
+    expect(at, 'onProbed(value, res.value, token, quality)').toBeGreaterThan(src.search(endCall));
     expect(src.match(/\bonProbed\([^)]*\)(?!\s*:)/gu)).toHaveLength(1);
-    expect(src).toMatch(/if\s*\(onProbed\(value, res\.value, token\)\)\s*setDraft\(/u);
+    expect(src).toMatch(/if\s*\(onProbed\(value, res\.value, token, res\.value\.kind === 'media' \? preference\.current : undefined\)\)\s*setDraft\(/u);
   });
 
   it('has no tokenless pair left: onProbing is gone', () => {
@@ -806,6 +808,7 @@ describe('App.tsx applies a probe\'s end and result only for the latest start (s
   it('hands all three to UrlBar, and the tokenless onProbing is gone', () => {
     const el = /<UrlBar\b[\s\S]*?\/>/u.exec(body)?.[0] ?? '';
     expect(el, '<UrlBar ... />').not.toBe('');
+    expect(el).not.toMatch(/\bkey=/u);
     for (const prop of ['onProbeStart', 'onProbeEnd', 'onProbed']) expect(new RegExp(String.raw`\b${prop}=\{`, 'u').test(el), `<UrlBar ${prop}={...}>`).toBe(true);
     expect(/\bonProbing\b/u.test(body), 'a leftover onProbing').toBe(false);
   });

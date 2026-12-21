@@ -352,12 +352,13 @@ describe('model/laneView.ts and rows.ts (6.9, FN-2, section 3 imports)', () => {
     }
   });
 
-  it('(derived, section 3) rows.ts imports only from ./strings, ./format, ./model/rowEqual, ./model/laneView and ../../shared/types, and the last two as types', () => {
+  it('(derived, section 3) rows.ts imports only row dependencies and type-only lane, error and shared types', () => {
     const found = imports(code(SRC + 'rows.ts'));
+    const types = ['./model/laneView', '../../shared/types', './errors'];
     expect(found.length).toBeGreaterThan(0);
     for (const [specifier, from] of found) {
-      expect(['./strings', './format', './model/rowEqual', './model/laneView', '../../shared/types'], from).toContain(from);
-      if (from === './model/laneView' || from === '../../shared/types') expect(typeOnly(specifier), `${from}: ${specifier}`).toBe(true);
+      expect(['./strings', './format', './model/rowEqual', ...types], from).toContain(from);
+      if (types.includes(from)) expect(typeOnly(specifier), `${from}: ${specifier}`).toBe(true);
     }
     expect(found.map(([, from]) => from)).toEqual(expect.arrayContaining(['./strings', './format', './model/rowEqual']));
   });

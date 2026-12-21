@@ -109,7 +109,11 @@ export async function pulse(test) {
         await settings.click();
         await page.getByRole('dialog').waitFor();
         await page.keyboard.press('Escape');
+        await page.getByRole('dialog').waitFor({ state: 'hidden' });
         await page.setViewportSize({ width: 1150, height: 940 });
+        // matchMedia switches the dashboard after the browser resizes. Measure
+        // the open action in the expanded layout, after the drawer releases focus.
+        await page.locator('.strip[data-compact="false"]').waitFor();
         await open.focus();
         await last.evaluate(el => el.scrollIntoView({ block: 'end', behavior: 'instant' }));
         await settle();
@@ -131,15 +135,20 @@ export async function pulse(test) {
       assert.equal(await missing.locator('[data-action="openFile"], [data-action="removeWithFile"]').count(), 0);
       await missing.locator('.job-name').dblclick();
       assert.equal(await missing.locator('button').count(), 2);
+      await missing.locator('[data-action="more"]').click();
+      assert.equal(await page.locator('[data-menu-action="removeWithFile"]').count(), 0);
+      await page.keyboard.press('Escape');
       for (const id of ['copy', 'other']) {
         const row = page.locator('[data-queue-id="' + id + '"]');
         await row.locator('.job-name').focus();
         assert.ok(await row.locator('.job-name-text').evaluate(el => el.scrollWidth <= el.clientWidth + 1));
-        let question;
-        page.once('dialog', d => { question = d.message(); return d.dismiss(); });
-        await row.locator('[data-action="removeWithFile"]').press('Enter');
-        assert.ok(question.includes(jobs[1].fileName));
-        assert.ok(question.includes(jobs.find(j => j.id === id).dir));
+        await row.locator('[data-action="more"]').press('Enter');
+        await page.locator('[data-menu-action="removeWithFile"]').press('Enter');
+        const question = page.getByRole('alertdialog');
+        await question.waitFor();
+        assert.deepEqual(await question.locator('dd bdi').allTextContents(), [jobs[1].fileName, jobs.find(j => j.id === id).dir]);
+        await page.keyboard.press('Escape');
+        await question.waitFor({ state: 'detached' });
       }
       assert.deepEqual(await page.evaluate(() => window.fixture.commands), []);
     });

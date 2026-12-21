@@ -5,7 +5,7 @@ import { ICON_NAMES, ICONS, MIRRORED_ICONS, type IconName, type IconShape } from
 
 // ---------------------------------------------------------------------------------------------------------------
 // Plan 5.4: the 22 names and their geometry, written out literally. A changed icon is a visible change in this file.
-// C3 plan 4.5 (DV-5) appends a 23rd name, errorCircle, followed by six Pulse controls.
+// C3 plan 4.5 (DV-5) appends a 23rd name, errorCircle, followed by seven Pulse icons.
 
 type Shape = { tag: 'path'; d: string } | { tag: 'circle'; cx: number; cy: number; r: number } | { tag: 'rect'; x: number; y: number; width: number; height: number; rx: number };
 
@@ -20,7 +20,7 @@ const GEOMETRY: Record<IconName, readonly Shape[]> = {
   retry: [path('M18.75 12a6.75 6.75 0 1 1-1.95-4.8'), path('M18.75 3.75v4.5h-4.5')],
   trash: [path('M4.5 6.75h15'), path('M9.75 6.75V4.5h4.5v2.25'), path('M6.75 6.75l.75 13.5h9l.75-13.5'), path('M10.5 10.5v6M13.5 10.5v6')],
   folder: [path('M3 6.75h6l2.25 2.25H21v9.75H3z')],
-  gear: [circle(12, 12, 3.3), path('M12 2.25v3M12 18.75v3M2.25 12h3M18.75 12h3M5.1 5.1l2.1 2.1M16.8 16.8l2.1 2.1M5.1 18.9l2.1-2.1M16.8 7.2l2.1-2.1')],
+  gear: [circle(12, 12, 3.3), path('M10 2h4l.6 2.6 2.3 1.3 2.5-.7 2 3.5-1.9 1.9v2.8l1.9 1.9-2 3.5-2.5-.7-2.3 1.3L14 22h-4l-.6-2.6-2.3-1.3-2.5.7-2-3.5 1.9-1.9v-2.8L2.6 8.7l2-3.5 2.5.7 2.3-1.3Z')],
   chevronDown: [path('M6 9l6 6 6-6')],
   chevronEnd: [path('M9 6l6 6-6 6')],
   check: [path('M5.25 12.75l4.5 4.5 9-10.5')],
@@ -43,6 +43,7 @@ const GEOMETRY: Record<IconName, readonly Shape[]> = {
   pulse: [path('M2 10v4M7 6v12M12 3v18M17 7v10M22 10v4')],
   atlas: [rect(3, 3, 7, 7, 1), rect(14, 3, 7, 7, 1), rect(3, 14, 7, 7, 1), rect(14, 14, 7, 7, 1)],
   motion: [path('M2 12h4l4-9 4 18 4-9h4')],
+  motionOff: [path('M2 12h4l1-2M9 6l1-3 1 5M13 16l1 5 1-3M17 14l1-2h4M3 3l18 18')],
   sound: [path('M3 9h4l5-5v16l-5-5H3zM16 8a6 6 0 0 1 0 8M19 5a10 10 0 0 1 0 14')],
   muted: [path('M3 9h4l5-5v16l-5-5H3zM16 9l6 6M16 15l6-6')],
   plus: [path('M4 12h16M12 4v16')],
@@ -62,10 +63,10 @@ function tokens(d: string): Array<string | number> {
 const normal = (shape: Shape | IconShape): unknown => (shape.tag === 'path' ? { tag: 'path', tokens: tokens(shape.d) } : { ...shape });
 
 describe('ICON_NAMES and ICONS: the data', () => {
-  it('lists the 23 Lanes and six Pulse icons once each', () => {
-    expect(NAMES).toHaveLength(29);
-    expect(ICON_NAMES).toHaveLength(29);
-    expect(new Set(ICON_NAMES).size).toBe(29);
+  it('lists the 23 Lanes and seven Pulse icons once each', () => {
+    expect(NAMES).toHaveLength(30);
+    expect(ICON_NAMES).toHaveLength(30);
+    expect(new Set(ICON_NAMES).size).toBe(30);
     expect([...ICON_NAMES].sort()).toEqual(NAMES);
   });
 
@@ -113,7 +114,7 @@ describe('ICON_NAMES and ICONS: the data', () => {
   });
 
   // Beyond 7.4's list: the geometry column of 5.4, icon by icon.
-  it.each(NAMES)('%s has the geometry of the plan, shape by shape and in order', (name) => {
+  it.each(NAMES)('%s has the expected geometry, shape by shape and in order', (name) => {
     expect(ICONS[name].map(normal)).toEqual(GEOMETRY[name].map(normal));
   });
 
@@ -302,16 +303,14 @@ describe('every glyph site now draws its Icon (beyond 7.4: the replacement table
     expect(names(button)).toEqual(['gear']);
   });
 
-  it('JobRow.tsx: ICONS maps each verb to its icon name', () => {
+  it('JobRow.tsx: maps only primary transfer actions to inline icons', () => {
     const source = stripComments(read('components/JobRow.tsx'));
-    expect(source).toMatch(/Record<\s*JobVerb\s*,\s*IconName\s*>/);
-    expect(source).not.toMatch(/Record<\s*JobVerb\s*,\s*string\s*>/);
-    expect(source).toMatch(/\bpause\s*:\s*['"]pause['"]/);
-    expect(source).toMatch(/\bresume\s*:\s*['"]play['"]/);
-    expect(source).toMatch(/\bcancel\s*:\s*['"]close['"]/);
-    expect(source).toMatch(/\bretry\s*:\s*['"]retry['"]/);
-    expect(source).toMatch(/\bremove\s*:\s*['"]close['"]/);
-    expect(source).toMatch(/\bremoveWithFile\s*:\s*['"]trash['"]/);
+    for (const [verb, glyph] of [['pause', 'pause'], ['resume', 'play'], ['retry', 'retry']]) {
+      expect(source).toContain(verb + ": '" + glyph + "'");
+    }
+    expect(source).toContain('aria-haspopup="menu"');
+    expect(source).toContain('onContextMenu=');
+    expect(source).not.toContain('data-action="removeWithFile"');
   });
 
   it('JobRow.tsx: the folder button is an icon button that draws folder', () => {
@@ -321,11 +320,11 @@ describe('every glyph site now draws its Icon (beyond 7.4: the replacement table
     expect(button).toContain('icon-btn');
   });
 
-  it('JobRow.tsx: the verb buttons are icon buttons that draw their ICONS entry', () => {
-    const button = buttonWith('components/JobRow.tsx', 'act(verb)');
-    expect(button).toMatch(/<Icon\b/);
-    expect(button).toMatch(/ICONS\s*\[/);
-    expect(button).toContain('icon-btn');
+  it('JobRow.tsx: the primary action has both a translated label and a glyph', () => {
+    const button = buttonWith('components/JobRow.tsx', 'act(primary)');
+    expect(button).toContain('S.verbs[primary]');
+    expect(button).toContain('data-hint');
+    expect(button).toContain('ICONS[primary]');
   });
 
   it('JobRow.tsx: the text button that opens the file stays a text button', () => {

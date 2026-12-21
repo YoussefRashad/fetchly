@@ -24,7 +24,20 @@ a stream, cookies may appear on ffmpeg's command line. File lifetime and cleanup
 |---|---|---|
 | Link probe (`probeArgs`) | `-J --flat-playlist --no-warnings [--add-headers Referer:<r>] [--add-headers User-Agent:<ua>] -- <url>`, run with `spawn`, 64 MiB stdout cap | 30 s; on "unsupported site" or a generic direct link, falls back to an HTTP Range probe (20 s) |
 | Height probe (`heightProbeArgs`) | `-J --no-playlist --no-warnings [--add-headers Referer:<r>] [--add-headers User-Agent:<ua>] -- <url>`, before a Best download with no known height | 30 s |
-| Download (`downloadArgs`) | `--no-playlist --newline --progress --no-warnings --continue --no-overwrites --retries 3`, `--ffmpeg-location`, `-P <dir> -o <base>.%(ext)s`, a `FETCHLY_PROGRESS` progress template, `--print after_move:FETCHLY_FILE ...`, format and merge flags, optional subtitles and `--limit-rate`, then the optional `--add-headers Referer:<r>` and `--add-headers User-Agent:<ua>` elements, then `-- <url>` | none (stopped by the user or the queue) |
+| Download (`downloadArgs`) | `--no-playlist --newline --progress --no-warnings --continue --no-overwrites --encoding utf-8 --retries 3`, `--ffmpeg-location`, `-P <dir> -o <base>.%(ext)s`, a `FETCHLY_PROGRESS` progress template, `--print after_move:FETCHLY_FILE ...`, format and merge flags, optional subtitles and `--limit-rate`, then the optional `--add-headers Referer:<r>` and `--add-headers User-Agent:<ua>` elements, then `-- <url>` | none (stopped by the user or the queue) |
+
+**Desktop link checks.** For a single public YouTube URL accepted by
+`src/shared/youtube.ts`, the desktop metadata probe adds
+`--socket-timeout 4 --no-check-formats --extractor-retries 1`. Four seconds
+limits each socket wait. The overall process still has its 30 s deadline.
+A height in the result does not guarantee that a stream can be downloaded.
+Height checks, downloads, browser hand-offs and signed-in checks keep their usual arguments.
+
+For an ordinary desktop HTTP(S) path ending in `.zip` with no credentials, query or fragment,
+the one-byte Range request runs first. A direct 200 or 206 with a ZIP or octet-stream MIME type
+and a ZIP file name can open Add immediately. A redirect or ambiguous type or name still goes
+through yt-dlp. The fallback reuses the first response headers. A failed request reports its
+file error without an automatic retry.
 
 **Plain-file mode.** For a file job that used cookies, `plainFileArgs` runs yt-dlp on one
 connection with `--use-extractors generic`, `--fixup never` and `--continue`. It never passes
@@ -69,7 +82,13 @@ last. Ties keep the extension's order.
 ## Output parsing
 
 `parseLine` reads the progress lines, the final file line and `[Merger]` / `[ExtractAudio]` lines (shown as
-merging). If yt-dlp exits 0 without printing a path, the engine looks for `<base>.<media ext>` in the folder.
+merging). Media downloads request UTF-8 explicitly so a Windows output pipe preserves Arabic and other non-ASCII
+characters in the final path. The engine uses the reported extension and height, then looks up the reserved job
+stem in the job's own directory. The exact output must be a nonempty regular file. A missing or empty reported
+output fails even if another format exists. If yt-dlp exits 0 without printing any path, the engine scans for
+`<base>.<media ext>` in lower-cased name order using its narrower fallback extension list. Directories, symlinks,
+partial streams and zero-byte files are excluded. Before writing the Windows internet mark, Fetchly checks that
+the destination still exists as a regular file. This avoids creating an empty file for a missing path.
 
 ## Errors and retries
 

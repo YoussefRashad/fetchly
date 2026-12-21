@@ -1,3 +1,6 @@
+import { MaintenanceBusy } from './binaries';
+import type { updateActions } from './updateActions';
+import { linkChecks, validToken } from './linkChecks';
 import { existsSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { ERROR_TEXT, type CodeOfKind } from '../shared/errors';
@@ -7,6 +10,10 @@ import {
   type AppStatus,
   type BinName,
   type BinStatus,
+  DOCK_MODES,
+  DOCK_SPEEDS,
+  type DockMode,
+  type DockState,
   type EngineStatus,
   type EntryReason,
   type ErrorInfo,
@@ -19,6 +26,9 @@ import {
   type Result,
   type PairingsView,
   type Settings,
+  type UpdateReport,
+  type PortableResult,
+  type MaintenanceResult,
   type Snapshot,
 } from '../shared/types';
 import { formatPairingString, isServerPort, type WireCookie } from '../shared/protocol';
@@ -31,7 +41,7 @@ import type { OneShot } from './logins/oneShot';
 import { copyQuality, everyPosition, isAbsoluteDir, isLangList, isQuality } from './jobs/validate';
 import { folderName, sanitizeFileName } from './naming';
 import { InvalidUrl, ProbeError } from './probe';
-import { isReservedDir, makeDownloadDir, touchesAppData } from './reservedDir';
+import { isReservedDir, makeDownloadDir, touchesAppData, touchesToolDir } from './reservedDir';
 import { FOUR_PAIRED_TEXT, NOT_LISTENING_TEXT, type PairingStore } from './server/pairing';
 import type { RunningServer } from './server/server';
 import { MAX_HEIGHTS } from './ytdlp/parse';
@@ -44,6 +54,7 @@ export interface QueueLike {
   group(id: string, verb: GroupVerb): Promise<Result<null>>;
   /** The user ended the leftover tool processes by hand. */
   confirmStraysGone(): void;
+  reservesPath?(path: string): boolean;
   snapshot(): Snapshot;
   setSettings(s: Settings): void;
 }
@@ -56,9 +67,15 @@ export interface HandlerDeps {
   /** Starts the engines again after an error (the host's retry); never rejects. */
   retryEngines(): Promise<void>;
   getSettings(): Settings;
-  saveSettings(s: Settings): void;
+  previewTheme?(theme: Settings['theme']): void;
+  saveSettings(s: Settings, source?: 'dock'): void;
+  dock?: {
+    state(): DockState;
+    request(mode: DockMode, revision: number): DockState | null;
+  };
   validateUrl(raw: string): string;
-  probe(url: string): Promise<ProbeResult>;
+  probe(url: string, signal?: AbortSignal): Promise<ProbeResult>;
+  updates?: ReturnType<typeof updateActions>;
   binaries: {
     status(): Promise<BinStatus[]>;
     ensureAll(onProgress: (name: BinName, pct: number) => void): Promise<void>;
@@ -229,8 +246,31 @@ function validProbe(probe: unknown, validateUrl: (raw: string) => string): probe
 export function createHandlers(deps: HandlerDeps) {
   /** The answer of a handler that needs the queue while there is none. */
   const noQueue = (): Result<never> => fail(statusText(deps.status().engine));
-  /** A setSettings call is running (it may be waiting for the port-change dialog). */
+  /** A normal or Dock save is running (it may be waiting for the port-change dialog). */
   let settingsBusy = false;
+  // The main-process lock survives a reload of the renderer or a drawer close.
+  let updateBusy = false;
+  async function runUpdate<T>(run: () => Promise<T | null>): Promise<Result<T>> {
+    if (updateBusy) return fail('updateBusy');
+    updateBusy = true;
+    try {
+      const value = await run();
+      return value === null ? fail('updateFailed') : ok(value);
+    } catch (error) {
+      return fail(error instanceof MaintenanceBusy ? 'updateBusy' : 'updateFailed');
+    } finally {
+      updateBusy = false;
+    }
+  }
+  async function saveExclusively(save: () => Promise<Result<Settings>>): Promise<Result<Settings>> {
+    if (settingsBusy) return fail('settingsBusy');
+    settingsBusy = true;
+    try {
+      return await save();
+    } finally {
+      settingsBusy = false;
+    }
+  }
   /**
    * The port of the last `ensure` that resolved; the listener is on no other port. It starts as the port the
    * server was started on. getSettings() can already hold a port the listener never moved to, so a port move is
@@ -244,12 +284,26 @@ export function createHandlers(deps: HandlerDeps) {
     return deps.validateUrl(raw);
   };
 
+  const checks = linkChecks((url, signal) => deps.probe(url, signal));
   return {
-    probe: (raw: string): Promise<Result<ProbeResult>> =>
+    probe: (raw: string, token?: number, ...extra: unknown[]): Promise<Result<ProbeResult>> =>
       guarded(async () => {
         if (typeof raw !== 'string') return fail('invalidLink');
-        return ok(await deps.probe(linkOf(raw)));
+        if (extra.length || (token !== undefined && !validToken(token))) return fail('badRequest');
+        const url = linkOf(raw);
+        if (token === undefined) return ok(await deps.probe(url));
+        const result = await checks.run(url, token);
+        return result ? ok(result) : fail('badRequest');
       }),
+
+    previewProbe: async (...args: unknown[]) =>
+      args.length === 1 && validToken(args[0]) ? checks.preview(args[0]) : null,
+
+    cancelProbe: async (...args: unknown[]): Promise<Result<null>> => {
+      if (args.length !== 1 || !validToken(args[0])) return fail('badRequest');
+      checks.cancel(args[0]);
+      return ok(null);
+    },
 
     add: (req: AddRequest): Promise<Result<null>> =>
       guarded(async () => {
@@ -289,7 +343,8 @@ export function createHandlers(deps: HandlerDeps) {
         if (reserved !== undefined && folders.some((folder) => isReservedDir(folder, reserved))) return fail('chooseFolder');
         // The data folder itself, or a folder where a store file goes (a playlist titled `jobs.json.tmp`): refused too.
         const appData = deps.appDataDir;
-        if (appData !== undefined && folders.some((folder) => touchesAppData(folder, appData))) return fail('chooseFolder');
+        if (appData !== undefined && folders.some((folder) =>
+          touchesAppData(folder, appData) || touchesToolDir(folder, join(appData, 'bin')))) return fail('chooseFolder');
         if (!isLangList(req.subtitleLangs)) return fail('subtitleLangs');
         let quality: Quality | null = null;
         if (probe.kind !== 'file') {
@@ -308,6 +363,8 @@ export function createHandlers(deps: HandlerDeps) {
           selected = wanted;
         }
 
+        // A pending file may have reserved the destination without writing any bytes yet.
+        if (folders.some(folder => !existsSync(folder) && queue.reservesPath?.(folder))) return fail('chooseFolder');
         if (deps.reservedDir === undefined) {
           try {
             mkdirSync(req.dir, { recursive: true });
@@ -385,6 +442,49 @@ export function createHandlers(deps: HandlerDeps) {
 
     getSettings: async (): Promise<Settings> => deps.getSettings(),
 
+    previewTheme: (...args: unknown[]): Promise<Result<null>> =>
+      guarded(async () => {
+        const [theme] = args;
+        if (args.length !== 1 || !deps.previewTheme || (theme !== null && !isThemeSetting(theme))) return fail('badRequest');
+        deps.previewTheme(theme ?? deps.getSettings().theme);
+        return ok(null);
+      }),
+
+    getDock: async (...args: unknown[]): Promise<Result<DockState>> =>
+      args.length === 0 && deps.dock ? ok(deps.dock.state()) : fail('badRequest'),
+
+    setDock: async (...args: unknown[]): Promise<Result<DockState>> => {
+      const [mode, revision] = args;
+      if (args.length !== 2 || !DOCK_MODES.some(value => value === mode) ||
+          typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < 0) return fail('badRequest');
+      const state = deps.dock?.request(mode as DockMode, revision);
+      return state ? ok(state) : fail('badRequest');
+    },
+
+    setDockSpeed: async (...args: unknown[]): Promise<Result<Settings>> => {
+      const [speedLimitKbps] = args;
+      if (args.length !== 1 || typeof speedLimitKbps !== 'number' ||
+          !DOCK_SPEEDS.includes(speedLimitKbps)) return fail('badRequest');
+      return saveExclusively(async () => {
+        let next: Settings;
+        try {
+          const current = deps.getSettings();
+          if (current.speedLimitKbps === speedLimitKbps) return ok(current);
+          if (!isAbsoluteDir(current.downloadDir)) return fail('chooseFolder');
+          next = { ...current, speedLimitKbps };
+          deps.saveSettings(next, 'dock');
+        } catch {
+          return fail({ code: 'unexpected', error: ERROR_TEXT.unexpected('speed limit was not saved') });
+        }
+        try {
+          deps.queue()?.setSettings(next);
+        } catch {
+          return { ok: true, value: next, warning: { code: 'savedNotApplied', error: ERROR_TEXT.savedNotApplied('speed limit change failed') } };
+        }
+        return ok(next);
+      });
+    },
+
     /**
      * Saves the settings. A serverPort other than the port of the last `ensure` that resolved (the listener is on
      * no other port) removes every pairing (after a confirmation when there are any, S15): the code is cancelled
@@ -394,11 +494,9 @@ export function createHandlers(deps: HandlerDeps) {
      * moves, and the answer is ok with the warning `savedNotApplied`. The same port still calls ensure, so saving
      * retries a busy or failed listener. One call at a time.
      */
-    setSettings: async (s: Settings): Promise<Result<Settings>> => {
-      if (settingsBusy) return fail('settingsBusy');
-      settingsBusy = true;
-      try {
-        return await guarded(async () => {
+    setSettings: (s: Settings): Promise<Result<Settings>> =>
+      saveExclusively(() =>
+        guarded(async () => {
           if (!isObject(s)) return fail('badRequest');
           if (!isLanguageSetting(s.language) || !isThemeSetting(s.theme)) return fail('badRequest');
           if (!isAbsoluteDir(s.downloadDir)) return fail('chooseFolder');
@@ -441,11 +539,8 @@ export function createHandlers(deps: HandlerDeps) {
           await deps.server.ensure(next.serverPort);
           listenerPort = next.serverPort;
           return warning === null ? ok(next) : { ok: true, value: next, warning };
-        });
-      } finally {
-        settingsBusy = false;
-      }
-    },
+        }),
+      ),
 
     /** Opens a pairing code; the string carries the port the server really listens on. */
     pairingStart: (): Promise<Result<{ pairingString: string; lifetimeMs: number }>> =>
@@ -520,17 +615,54 @@ export function createHandlers(deps: HandlerDeps) {
         }
       })(),
 
+    checkUpdates: (): Promise<Result<UpdateReport>> =>
+      runUpdate(async () => deps.updates?.checkUpdates() ?? null),
+    downloadPortable: (): Promise<Result<PortableResult>> =>
+      runUpdate(async () => deps.updates?.downloadPortable() ?? null),
+    updateComponents: (): Promise<Result<MaintenanceResult>> =>
+      runUpdate(async () => deps.updates?.updateComponents() ?? null),
     updateYtDlp: (): Promise<Result<string>> =>
-      (async () => {
-        try {
-          return ok(await deps.binaries.updateYtDlp());
-        } catch (e) {
-          return fail({ error: messageOf(e) });
-        }
-      })(),
+      runUpdate(() => deps.binaries.updateYtDlp()),
 
     startupNotice: async (): Promise<string | null> => deps.startupNotice(),
   };
 }
 
 export type Handlers = ReturnType<typeof createHandlers>;
+
+interface SenderFrame {
+  isDestroyed(): boolean;
+  readonly detached: boolean;
+}
+
+interface SenderWindow {
+  isDestroyed(): boolean;
+  readonly webContents: {
+    isDestroyed(): boolean;
+    isCrashed(): boolean;
+    readonly mainFrame: SenderFrame;
+  };
+}
+
+/** Look up the window and main frame at delivery time, including after a reload or replacement. */
+export function ipcHandler(name: string, handler: (...args: unknown[]) => unknown, current: () => SenderWindow | null) {
+  // Only the current main frame may change the window or control a pending URL preview.
+  const updateCommand = ['checkUpdates', 'downloadPortable', 'updateComponents', 'updateYtDlp'].includes(name);
+  const windowCommand = updateCommand || /dock/i.test(name) || name === 'previewTheme' || name === 'cancelProbe' || name === 'previewProbe';
+  return (event: { sender: unknown; senderFrame: SenderFrame | null }, ...args: unknown[]): unknown => {
+    if (updateCommand && args.length) return fail('badRequest');
+    if (windowCommand) {
+      try {
+        const w = current();
+        if (!w || w.isDestroyed()) return fail('badRequest');
+        const contents = w.webContents;
+        const frame = event.senderFrame;
+        if (contents !== event.sender || contents.isDestroyed() || contents.isCrashed() ||
+            !frame || frame.isDestroyed() || frame.detached || frame !== contents.mainFrame) return fail('badRequest');
+      } catch {
+        return fail('badRequest');
+      }
+    }
+    return handler(...args);
+  };
+}

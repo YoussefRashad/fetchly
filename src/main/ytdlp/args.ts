@@ -1,4 +1,3 @@
-import { join } from 'node:path';
 import { isUserAgent, reduceReferer } from '../../shared/protocol';
 import type { Quality } from '../../shared/types';
 import type { ProbeHeaders } from '../probe';
@@ -10,6 +9,30 @@ export const FILE_PREFIX = 'FETCHLY_FILE';
 const PROGRESS_TEMPLATE = `download:${PROGRESS_PREFIX} %(progress.downloaded_bytes)s %(progress.total_bytes)s %(progress.total_bytes_estimate)s %(progress.speed)s %(progress.eta)s`;
 /** The line a download prints once its file is in place (parseLine reads it). */
 const PRINT_FILE = `after_move:${FILE_PREFIX} %(height)s %(filepath)s`;
+
+/**
+ * Two template fields that yield nothing. Two, not one: every `%` of an escaped text then stays in a closed pair, so
+ * a lone field's `%` can never pair with a later `%` and let a `%NAME%` expand.
+ */
+const E = '%(fetchly_nothing|)s%(fetchly_nothing|)s';
+
+/**
+ * The `-o` value under which yt-dlp writes exactly `text` (callers append `.%(ext)s` themselves). yt-dlp runs
+ * expanduser and expandvars on `-o` before it fills the fields, so a `$NAME`, `${NAME}`, `%NAME%` or leading `~`
+ * would become an environment path, and `$$` has no plain escape there. The result starts with E (no leading `~`
+ * home folder, no leading `TYPE:` typed template); then, in one pass, `%` becomes `%%` and `$` becomes `$` + E (a
+ * `$` before a `%` is copied as a plain `$`). One pass so E's own `%` is never doubled; never `replaceAll('$', '$$')`
+ * (in a JS replacement `$$` is one `$`).
+ */
+export function literalTemplate(text: string): string {
+  let out = E;
+  for (const c of text) {
+    if (c === '%') out += '%%';
+    else if (c === '$') out += `$${E}`;
+    else out += c;
+  }
+  return out;
+}
 
 /**
  * The headers a start may send, each checked again whatever its source: a Referer only when it equals its own
@@ -106,6 +129,16 @@ function formatArgs(quality: Quality, preferMp4Max1080: boolean, sourceHeight: n
   return ['-f', `bv*${h}+ba/b${h}`, '--merge-output-format', 'mkv'];
 }
 
+/**
+ * Appends one file-name segment to a folder as yt-dlp's own ntpath.join did with `-P`: plain concatenation, the
+ * folder's spelling kept. Never path.join, which normalises and gives a shareless UNC root (`\\host`) a trailing
+ * separator.
+ */
+export function inFolder(dir: string, name: string): string {
+  return dir.endsWith('\\') || dir.endsWith('/') ? dir + name : dir + '\\' + name;
+}
+
+/** Downloads under the literal folder and base name, with the extension selected by yt-dlp. */
 export function downloadArgs(o: DownloadOptions): string[] {
   const args = [
     '--no-playlist',
@@ -114,15 +147,15 @@ export function downloadArgs(o: DownloadOptions): string[] {
     '--no-warnings',
     '--continue',
     '--no-overwrites',
+    // after_move passes the final path through a pipe read as UTF-8, even on Windows.
+    '--encoding',
+    'utf-8',
     '--retries',
     '3',
     '--ffmpeg-location',
     o.ffmpegPath,
-    '-P',
-    o.dir,
     '-o',
-    // A literal % in the title must not be read as a template field.
-    `${o.baseName.replaceAll('%', '%%')}.%(ext)s`,
+    `${literalTemplate(inFolder(o.dir, o.baseName))}.%(ext)s`,
     '--progress-template',
     PROGRESS_TEMPLATE,
     '--print',
@@ -135,6 +168,8 @@ export function downloadArgs(o: DownloadOptions): string[] {
   if (cookieFile !== null) {
     // C19a (D2): the native downloader, so the cookies reach ffmpeg's command line only when yt-dlp falls back to it.
     args.push(...cookieRunArgs(cookieFile), '--downloader', 'native');
+  } else {
+    args.push('--ignore-config');
   }
   args.push(...headerArgs(o.headers));
   // `--` so a url can never be read as an option.
@@ -156,9 +191,9 @@ export interface PlainFileOptions {
 
 /**
  * A5 C25: yt-dlp as a plain-file downloader (a file job with a one-shot sign-in): the generic extractor only, no
- * post-processing, resumable partial data (`--continue`, the `.part` file kept), the exact output name with every `%`
- * doubled so it is never read as a template field. Never `--no-part`, a format, a merge, a remux, an extraction,
- * ffmpeg or subtitles; no `--downloader`.
+ * post-processing, resumable partial data (`--continue`, the `.part` file kept), the folder and the exact output name
+ * passed literally through literalTemplate (no template field, no `$`, `%` or leading `~` expansion). Never
+ * `--no-part`, a format, a merge, a remux, an extraction, ffmpeg or subtitles; no `--downloader`.
  */
 export function plainFileArgs(o: PlainFileOptions): string[] {
   const args = [
@@ -174,7 +209,7 @@ export function plainFileArgs(o: PlainFileOptions): string[] {
     '--fixup',
     'never',
     '-o',
-    join(o.dir, o.fileName).replaceAll('%', '%%'),
+    literalTemplate(inFolder(o.dir, o.fileName)),
     '--progress-template',
     PROGRESS_TEMPLATE,
     '--print',

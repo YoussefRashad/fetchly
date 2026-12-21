@@ -19,18 +19,25 @@ export function snapshot(jobs = []) {
 }
 
 // Runs in a new page before the production bundle. Only synthetic values cross this boundary.
-export function bridge({ language, snapshot, stacked }) {
+export function bridge({ language, snapshot, stacked, startup }) {
   let settings = {
     language, theme: 'light', downloadDir: 'C:\\Example', askEveryTime: true, maxConcurrent: 2,
     speedLimitKbps: 0, autoResumeOnStart: false, preferMp4Max1080: true,
     defaultQuality: { kind: 'best' }, subtitleLangs: [], serverPort: 38917,
   };
-  let changed, handoff, offer = null;
+  let changed, statusChanged, handoff, offer = null;
   const ok = (value = null) => ({ ok: true, value });
   const failure = code => ({ ok: false, code, error: 'Synthetic failure' });
   const rejected = () => new Error('SYNTHETIC_IPC_EXCEPTION');
+  let dockChanged, dock = { mode: 'full', revision: 0 };
   const ui = window.fixture = {
     commands: [], probes: [], pending: [], adds: [], outcome: 'ok',
+    reads: [], speeds: [], dockRequests: [],
+    forceMode(mode) {
+      dock = { mode, revision: dock.revision + 1 };
+      dockChanged(dock);
+    },
+    publishStatus() { statusChanged(status()); },
     publish(next) {
       snapshot = next;
       changed(next);
@@ -51,16 +58,45 @@ export function bridge({ language, snapshot, stacked }) {
     const code = args[1] === 'retry' ? 'toolsStarting' : args[1] === 'pause' ? 'pauseNotConfirmed' : 'cancelNotConfirmed';
     return ui.outcome === 'fail' ? failure(code) : ok();
   };
+  let installed = startup !== 'afterInstall';
+  const status = () => stacked ? {
+    engine: { state: 'error', message: 'Example tool unavailable' },
+    server: { state: 'portBusy', port: 38917 }, saveError: 'Example save failure',
+  } : { engine: { state: installed ? 'ready' : 'notInstalled' }, saveError: null, server: { state: 'listening', port: 38917 } };
+  const read = (name, value) => async () => {
+    const attempt = 1 + ui.reads.filter(read => read === name).length;
+    ui.reads.push(name);
+    if (attempt === 1 && startup === name) throw rejected();
+    if (attempt === 2 && startup === 'afterInstall' && (name === 'status' || name === 'snapshot')) throw rejected();
+    return value();
+  };
   window.fetchly = {
-    snapshot: async () => snapshot,
+    getDock: async () => ok(dock),
+    onDock: cb => { dockChanged = cb; return () => { dockChanged = undefined; }; },
+    setDock: async (mode, revision) => {
+      ui.dockRequests.push([mode, revision]);
+      if (dock.revision !== revision || ui.refuseDock) return failure('badRequest');
+      ui.forceMode(mode);
+      return ok(dock);
+    },
+    setDockSpeed: async speedLimitKbps => {
+      ui.speeds.push(speedLimitKbps);
+      if (ui.holdSpeed) await new Promise(resolve => { ui.releaseSpeed = resolve; });
+      settings = { ...settings, speedLimitKbps };
+      if (ui.loseSpeedReply) throw rejected();
+      return ok(settings);
+    },
+    snapshot: read('snapshot', () => installed ? snapshot : { jobs: [], groups: [] }),
     onChanged: cb => { changed = cb; return () => { changed = undefined; }; },
-    status: async () => stacked ? {
-      engine: { state: 'error', message: 'Example tool unavailable' },
-      server: { state: 'portBusy', port: 38917 }, saveError: 'Example save failure',
-    } : ({ engine: { state: 'ready' }, saveError: null, server: { state: 'listening', port: 38917 } }),
-    onStatus: () => () => {},
-    startupNotice: async () => null,
-    getSettings: async () => settings,
+    status: read('status', status),
+    onStatus: cb => { statusChanged = cb; return () => { statusChanged = undefined; }; },
+    startupNotice: read('startupNotice', () => startup ? 'Synthetic startup warning' : null),
+    getSettings: read('getSettings', () => settings),
+    previewTheme: async () => ok(),
+    onInstallProgress: () => () => {},
+    installBinaries: async () => { installed = true; return command('installBinaries')(); },
+    retryEngines: command('retryEngines'),
+    confirmStraysGone: command('confirmStraysGone'),
     setSettings: async next => { settings = next; return ok(next); },
     binaries: async () => [],
     pairings: async () => ({ pairings: [], codeOpen: false, unsaved: false }),
@@ -69,11 +105,22 @@ export function bridge({ language, snapshot, stacked }) {
     handoffShown: async () => true,
     handoffClose: async () => true,
     handoffDeclined: async () => true,
+    previewProbe: async () => null,
+    cancelProbe: async () => ok(),
     probe: url => new Promise((resolve, reject) => {
       ui.probes.push(url);
       ui.pending.push({ resolve, reject });
     }),
-    add: async request => { ui.adds.push(request); return ok(); },
+    add: async request => {
+      ui.adds.push(request);
+      if (ui.addFailure === 'reject') throw rejected();
+      if (ui.addFailure === 'unexpected') {
+        ui.publish({ ...snapshot, jobs: [...snapshot.jobs, { ...snapshot.jobs[0], url: request.url, id: 'accepted' }] });
+        return { ok: false, code: 'unexpected', error: 'SYNTHETIC_IPC_EXCEPTION', detail: 'PRIVATE_DETAIL' };
+      }
+      if (ui.holdAdd) await new Promise(resolve => { ui.releaseAdd = resolve; });
+      return ok();
+    },
     job: command('job'), group: command('group'), openFile: command('openFile'), openFolder: command('openFolder'),
   };
 }

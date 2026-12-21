@@ -14,8 +14,11 @@ import { S } from './strings';
 /** The error variant of an engine or a server status. */
 export type ErrorStatus = Extract<EngineStatus, { state: 'error' }> | Extract<ServerStatus, { state: 'error' }>;
 
-/** A notice of App's dismissible banner: a string is already worded by main (the startup notice), an ErrorInfo is translated at render. */
-export type Notice = string | ErrorInfo;
+/** A rejected invocation has no ErrorInfo from main. Keep the local key until render. */
+export type QueueError = ErrorInfo | { local: 'commandFailed' };
+
+/** Main supplies a preworded startup notice. All other notices follow the current language. */
+export type Notice = string | QueueError | { local: 'startupNoticeFailed' };
 
 /** What a settings save means for the dialog: the saved settings, a notice for App, or the failure for its own line. */
 export interface SettingsOutcome {
@@ -97,9 +100,10 @@ export function saveErrorText(saveError: string): string {
   return S.errors.other(text);
 }
 
-/** The text of App's notice: a string as it is, an ErrorInfo through errorText. */
+/** Translate at render so an open banner follows language changes. */
 export function noticeText(notice: Notice): string {
-  return typeof notice === 'string' ? notice : errorText(notice);
+  if (typeof notice === 'string') return notice;
+  return 'error' in notice ? errorText(notice) : S[notice.local];
 }
 
 /** Splits the answer of setSettings: ok gives the saved settings and its warning as the notice; a failure gives only the failure. */

@@ -1,0 +1,145 @@
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import type { DockMode, DockState, Settings } from '../../shared/types';
+import { queueAnchor, restoreQueueAnchor, type QueueAnchor } from './queueViewport';
+import { S } from './strings';
+
+type Problem = 'window' | 'save' | 'apply' | 'busy' | 'unknown' | 'sync' | 'folder';
+type SaveState = 'idle' | 'pending' | 'unconfirmed';
+
+/** Lives above both views so a forced restore cannot abandon a settings write. */
+export function useDockWindow(setSettings: (settings: Settings) => void) {
+  const current = useRef<DockState | null>(null);
+  const [mode, setMode] = useState<DockMode>('full');
+  const [moving, setMoving] = useState(false);
+  const [problem, setProblem] = useState<Problem | null>(null);
+  const [save, setSave] = useState<SaveState>('idle');
+  const saving = useRef(false);
+  const inFlight = useRef<{ to: DockMode; done: Promise<boolean> } | null>(null);
+  const anchor = useRef<QueueAnchor | null>(null);
+  const control = useRef<HTMLElement | null>(null);
+  const apply = useCallback((next: DockState) => {
+    if (current.current && next.revision <= current.current.revision) return;
+    current.current = next;
+    setMode(next.mode);
+  }, []);
+
+  useEffect(() => {
+    let live = true;
+    const stop = window.fetchly.onDock(apply);
+    void window.fetchly.getDock().then(result => {
+      if (live && result.ok) apply(result.value);
+    }, () => { if (live) setProblem('window'); });
+    return () => { live = false; stop(); };
+  }, [apply]);
+
+  useLayoutEffect(() => {
+    if (mode !== 'full' || moving || !control.current) return;
+    const saved = anchor.current;
+    const button = control.current;
+    control.current = null;
+    anchor.current = null;
+    const restore = () => {
+      if (saved) restoreQueueAnchor(saved);
+      if (document.querySelector('[role="dialog"], [role="alertdialog"]')) return;
+      const target = button.isConnected ? button : document.querySelector<HTMLElement>('[data-control="dock"]');
+      const heading = document.querySelector<HTMLElement>('.queue-heading h1');
+      const active = document.activeElement;
+      if (active !== document.body && active !== target) return;
+      (target && !target.matches(':disabled') ? target : heading)?.focus({ preventScroll: true });
+    };
+    restore();
+    const frame = requestAnimationFrame(restore);
+    return () => cancelAnimationFrame(frame);
+  }, [mode, moving]);
+
+  const transition = useCallback(async (to: DockMode): Promise<boolean> => {
+    setProblem(old => old === 'window' ? null : old);
+    try {
+      if (!current.current) {
+        const initial = await window.fetchly.getDock();
+        if (!initial.ok) { setProblem('window'); return false; }
+        apply(initial.value);
+      }
+      const before = current.current;
+      if (!before) return false;
+      if (before.mode === to) return true;
+      if (before.mode === 'full') {
+        anchor.current = queueAnchor();
+        control.current = document.querySelector('[data-control="dock"]');
+      }
+      const result = await window.fetchly.setDock(to, before.revision);
+      if (result.ok) {
+        apply(result.value);
+        return current.current?.mode === to;
+      }
+    } catch {
+      // A lost reply may follow a successful native resize. Read the authoritative state.
+    }
+    try {
+      const refreshed = await window.fetchly.getDock();
+      if (refreshed.ok) apply(refreshed.value);
+    } catch { /* Leave the retryable action visible. */ }
+    if (current.current?.mode === to) return true;
+    setProblem('window');
+    return false;
+  }, [apply]);
+
+  const move = useCallback((to: DockMode): Promise<boolean> => {
+    const active = inFlight.current;
+    if (active?.to === to) return active.done;
+    // A drop or Open during an animation needs the new revision. Never replay a resize.
+    if (active && to !== 'full') return Promise.resolve(false);
+    setMoving(true);
+    const result = active ? active.done.then(() => transition(to)) : transition(to);
+    const done = result.finally(() => {
+      if (inFlight.current?.done !== done) return;
+      inFlight.current = null;
+      setMoving(false);
+    });
+    inFlight.current = { to, done };
+    return done;
+  }, [transition]);
+
+  const speed = useCallback(async (kbps?: number) => {
+    if (saving.current) return;
+    saving.current = true;
+    setSave('pending');
+    setProblem(null);
+    let confirmed = false;
+    try {
+      if (kbps !== undefined) {
+        try {
+          const result = await window.fetchly.setDockSpeed(kbps);
+          if (result.ok) {
+            setSettings(result.value);
+            if (result.warning) setProblem('apply');
+          } else if (result.code === 'chooseFolder') {
+            setProblem('folder');
+          } else {
+            setProblem(result.code === 'settingsBusy' ? 'busy' : 'save');
+          }
+          confirmed = true;
+          return;
+        } catch {
+          setProblem('unknown');
+        }
+      }
+      setSettings(await window.fetchly.getSettings());
+      confirmed = true;
+    } catch {
+      setProblem('sync');
+    } finally {
+      saving.current = false;
+      setSave(confirmed ? 'idle' : 'unconfirmed');
+    }
+  }, [setSettings]);
+
+  const notices = {
+    window: S.dock.failed, save: S.dockSaveFailed, apply: S.dockApplyFailed, folder: S.errors.chooseFolder,
+    busy: S.dockSaveBusy, unknown: S.dockReadBack, sync: S.dockReadFailed,
+  };
+  return {
+    mode, move, moving, speed, save, notice: save === 'unconfirmed' ? S.dockReadFailed : problem && notices[problem],
+    dismiss: () => setProblem(null),
+  };
+}

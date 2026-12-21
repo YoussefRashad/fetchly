@@ -5,6 +5,8 @@ interface FocusIntent {
   element: HTMLElement;
   action: string;
   order: string[];
+  hadBanner: boolean;
+  visible: boolean;
 }
 
 type Props = { children: ReactNode };
@@ -21,7 +23,12 @@ export class QueueFocusBoundary extends Component<Props, unknown, FocusIntent | 
     if (!(element instanceof HTMLElement) || element.closest('[inert]')) return null;
     const row = element.closest<HTMLElement>('main .jobs [data-queue-id]');
     if (!row) return null;
-    return { element, action: element.dataset.action ?? '', order: focusOrder(rows().map(key), key(row)) };
+    const box = element.getBoundingClientRect();
+    return {
+      element, action: element.dataset.action ?? '', order: focusOrder(rows().map(key), key(row)),
+      hadBanner: !!document.querySelector('.banner'),
+      visible: box.bottom > 0 && box.top < window.innerHeight,
+    };
   }
 
   componentDidUpdate(_props: Props, _state: unknown, intent?: FocusIntent | null) {
@@ -29,7 +36,18 @@ export class QueueFocusBoundary extends Component<Props, unknown, FocusIntent | 
     const { element, action, order } = intent;
     const active = document.activeElement;
     if (active !== document.body && active !== element) return;
-    if (element.isConnected && !element.matches(':disabled')) return;
+    if (element.isConnected && !element.matches(':disabled')) {
+      // The first or last banner can transfer scrolling between main and the app.
+      // Keep an already visible control in view without taking focus from elsewhere.
+      if (active === element && intent.visible && intent.hadBanner !== !!document.querySelector('.banner')) {
+        const box = element.getBoundingClientRect();
+        const mainTop = element.closest('main')?.getBoundingClientRect().top ?? 0;
+        if (box.top < Math.max(0, mainTop) + 4 || box.bottom > window.innerHeight - 4) {
+          element.scrollIntoView({ block: 'center', behavior: 'instant' });
+        }
+      }
+      return;
+    }
 
     const current = new Map(rows().map(row => [key(row), row]));
     for (const id of order) {

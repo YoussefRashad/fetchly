@@ -25,6 +25,16 @@ const submit = page => page.locator('.urlbar button[type="submit"]');
 const button = (page, name) => page.getByRole('button', { name, exact: true });
 const render = page => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
 
+async function switchLanguage(page, language) {
+  const next = language === 'en' ? 'ar' : 'en';
+  await button(page, labels[language].settings).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.locator('select').filter({ has: page.locator('option[value="ar"]') }).selectOption(next);
+  await dialog.locator('.dialog-actions .primary').click();
+  await page.locator('html[lang="' + next + '"] .urlbar').waitFor();
+  return next;
+}
+
 async function probeRace(page, language, outcome) {
   const input = link(page);
   await input.fill(A);
@@ -40,14 +50,7 @@ async function probeRace(page, language, outcome) {
     await page.keyboard.press('Escape');
     await page.getByRole('dialog').waitFor({ state: 'hidden' });
   }
-  if (outcome === 'language') {
-    const next = language === 'en' ? 'ar' : 'en';
-    await button(page, labels[language].settings).click();
-    const dialog = page.getByRole('dialog');
-    await dialog.locator('select').filter({ has: page.locator('option[value="ar"]') }).selectOption(next);
-    await dialog.locator('.dialog-actions .primary').click();
-    await page.locator('html[lang="' + next + '"] .urlbar').waitFor();
-  }
+  if (outcome === 'language') await switchLanguage(page, language);
   await page.evaluate(({ outcome, media }) => window.fixture.settle(outcome, media), {
     outcome: outcome === 'current rejection' ? 'reject' : outcome, media,
   });
@@ -94,16 +97,49 @@ async function publish(page, jobs) {
   await render(page);
 }
 
-async function confirmGroup(page, names, accept) {
+async function confirmCancel(page, target, accept) {
   let message;
   page.once('dialog', dialog => {
     message = dialog.message();
     return accept ? dialog.accept() : dialog.dismiss();
   });
-  await button(page, names.cancelGroup).press('Enter');
+  await target.press('Enter');
   await render(page);
-  assert.ok(message, 'Confirm cancelling the whole playlist');
+  assert.ok(message, 'Ask before cancelling');
   return message;
+}
+
+const confirmGroup = (page, names, accept) => confirmCancel(page, button(page, names.cancelGroup), accept);
+
+async function cancelRow(page, selected, name, language) {
+  const row = page.locator('[data-queue-id="' + selected.id + '"]');
+  const cancel = page.locator('[data-menu-action="cancel"]');
+  const more = row.locator('[data-action="more"]');
+  await more.press('Enter');
+  assert.equal(await row.locator('.job-name').textContent(), name);
+  const message = await confirmCancel(page, cancel, false);
+  assert.deepEqual(await commands(page), []);
+  assert.ok(message.includes(name), 'Confirm the displayed name, including any allocated number');
+  assert.ok(message.includes(selected.dir), 'Confirm the target folder');
+  assert.match(message, language === 'en' ? /will be deleted/ : /سيُحذف/);
+  await more.press('Enter');
+  assert.equal(await confirmCancel(page, cancel, true), message);
+  assert.deepEqual(await commands(page), [['job', selected.id, 'cancel']]);
+}
+
+async function idleMotion(page) {
+  const motion = page.locator('[data-control="motion"]');
+  const icon = () => motion.locator('svg').innerHTML();
+  const enabled = await icon();
+  await motion.click();
+  assert.equal(await motion.getAttribute('aria-pressed'), 'false');
+  const disabled = await icon();
+  assert.notEqual(disabled, enabled, 'Distinguish motion off even with no animation');
+  await motion.click();
+  assert.equal(await icon(), enabled);
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.locator('[data-control="motion"]:disabled').waitFor();
+  assert.equal(await icon(), disabled);
 }
 
 async function cancelScope(page, language, collapsed) {
@@ -191,16 +227,11 @@ async function focusChecks(check, names) {
   const paused = job('first', 'paused');
   const pause = page => button(page, names.pause).first();
   await check('last job removed', [done], async page => {
-    await button(page, names.remove).press('Enter');
+    await page.locator('[data-action=more]').press('Enter');
+    await page.getByRole('menuitem', { name: names.remove, exact: true }).press('Enter');
     assert.deepEqual(await commands(page), [['job', 'first', 'remove']]);
     await publish(page, []);
     assert.ok(await focused(link(page)), 'An empty queue returns to the URL field');
-  });
-  await check('last playlist removed', playlist, async page => {
-    await confirmGroup(page, names, true);
-    assert.deepEqual(await commands(page), [['group', group.id, 'cancel']]);
-    await publish(page, []);
-    assert.ok(await focused(link(page)), 'Removing the last playlist returns to the URL field');
   });
   await check('pause replaced by resume', [active], async page => {
     await pause(page).press('Enter');
@@ -260,17 +291,43 @@ export async function interactions(test) {
     });
     await test({ name: 'failed details by keyboard', language, width: 706, snapshot: snapshot([failed]) },
       page => errorDetails(page, names, failed));
-    for (const collapsed of [false, true]) {
-      await check('filtered cancel ' + (collapsed ? 'collapsed' : 'expanded'), playlist, page => cancelScope(page, language, collapsed));
+    await check('idle motion toggle', [], idleMotion);
+    for (const view of ['pulse', 'atlas']) {
+      const inView = (name, jobs, run) => check(view + ' ' + name, jobs, async page => {
+        if (view === 'atlas') await page.locator('[data-control="atlas"]').click();
+        await page.locator('.app[data-view="' + view + '"]').waitFor();
+        await run(page);
+      });
+      const report = job('report', 'paused', { title: 'Report.pdf', kind: 'file', quality: null, baseName: null, fileName: 'Report.pdf' });
+      const duplicate = { ...report, id: 'copy', fileName: 'Report (2).pdf' };
+      await inView('cancel duplicate file', [report, duplicate], page => cancelRow(page, duplicate, duplicate.fileName, language));
+      const member = { ...playlist[3], title: 'Lesson', baseName: '04 - Lesson' };
+      await inView('cancel numbered member', [...playlist.slice(0, 3), member], page => cancelRow(page, member, member.baseName, language));
+      for (const collapsed of [false, true]) {
+        await inView('filtered cancel ' + (collapsed ? 'collapsed' : 'expanded'), playlist, page => cancelScope(page, language, collapsed));
+      }
+      await inView('mixed and interrupted resume', [playlist[3], { ...playlist[3], id: 'blocked', index: 5, interrupted: true }],
+        page => resumeScope(page, names));
+      await inView('cancelGroup reject', playlist, page => failedAction(page, names, 'cancelGroup', 'reject'));
+      await inView('last playlist removed', playlist, async page => {
+        await confirmGroup(page, names, true);
+        assert.deepEqual(await commands(page), [['group', group.id, 'cancel']]);
+        await publish(page, []);
+        assert.ok(await focused(link(page)), 'Removing the last playlist returns to the URL field');
+      });
     }
-    await check('mixed and interrupted resume', [playlist[3], { ...playlist[3], id: 'blocked', index: 5, interrupted: true }],
-      page => resumeScope(page, names));
     for (const [action, outcome] of [
-      ['pause', 'reject'], ['openFolder', 'reject'], ['openFile', 'reject'], ['cancelGroup', 'reject'], ['retry', 'fail'], ['pause', 'fail'],
+      ['pause', 'reject'], ['openFolder', 'reject'], ['openFile', 'reject'], ['retry', 'fail'], ['pause', 'fail'],
     ]) {
       const state = action === 'retry' ? 'failed' : action === 'openFile' ? 'done' : 'downloading';
-      const jobs = action === 'cancelGroup' ? playlist : [job('first', state)];
-      await check(action + ' ' + outcome, jobs, page => failedAction(page, names, action, outcome));
+      await check(action + ' ' + outcome, [job('first', state)], async page => {
+        await failedAction(page, names, action, outcome);
+        if (action === 'pause' && outcome === 'reject') {
+          const next = await switchLanguage(page, language);
+          assert.match(await page.locator('.banner[role="status"]').innerText(), labels[next].rejected);
+          assert.deepEqual(await commands(page), [['job', 'first', action]]);
+        }
+      });
     }
     await focusChecks(check, names);
   }

@@ -2,13 +2,19 @@ import type { SceneFrame } from './model/scene';
 
 type Brush = CanvasRenderingContext2D;
 
-function pulse(ctx: Brush, { width, height, dark, sparse, amplitude, phase, yaw, tilt }: SceneFrame) {
+function pulse(ctx: Brush, { width, height, dark, sparse, amplitude, phase, yaw, tilt, view }: SceneFrame) {
   const ink = ctx.createLinearGradient(0, 0, width, 0);
   const blue = dark ? '#8584ff' : '#3b47d1';
   const aqua = dark ? '#53f2da' : '#00847f';
   ink.addColorStop(0, blue + '00');
   ink.addColorStop(0.25, blue);
-  ink.addColorStop(0.56, dark ? '#67caff' : '#057fd3');
+  if (view === 'atlas') {
+    // Let the waveform fade behind the projected stack in the center.
+    ink.addColorStop(0.45, blue + '00');
+    ink.addColorStop(0.55, aqua + '00');
+  } else {
+    ink.addColorStop(0.56, dark ? '#67caff' : '#057fd3');
+  }
   ink.addColorStop(0.83, aqua);
   ink.addColorStop(1, aqua + '00');
   ctx.strokeStyle = ink;
@@ -125,5 +131,8 @@ export function paintScene(ctx: Brush, frame: SceneFrame) {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, width, height);
   if (frame.view === 'pulse') pulse(ctx, frame);
-  else atlas(ctx, frame);
+  else {
+    if (width > height * 2.5) pulse(ctx, { ...frame, sparse: true });
+    atlas(ctx, frame);
+  }
 }

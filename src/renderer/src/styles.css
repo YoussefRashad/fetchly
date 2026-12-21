@@ -193,7 +193,7 @@ input[type='checkbox'] {
 
 .rail {
   display: grid;
-  grid-template-columns: 1fr auto 1fr auto;
+  grid-template-columns: auto auto 1fr auto;
   align-items: center;
   gap: 8px;
   padding: 14px var(--gutter);
@@ -218,7 +218,7 @@ input[type='checkbox'] {
 }
 
 .view-switch {
-  margin-inline-start: 44px;
+  margin-inline-start: 16px;
   padding: 3px;
   background: var(--surface);
   border: 1px solid var(--line);
@@ -274,6 +274,35 @@ input[type='checkbox'] {
 
 .rail .icon, .urlbar .icon {
   stroke-width: 1.9;
+}
+
+.rail .preferences button, .rail .rail-settings {
+  gap: 5px;
+  padding-inline: 8px;
+  white-space: nowrap;
+}
+
+.rail .preferences button:disabled {
+  opacity: 1;
+  color: var(--muted);
+  cursor: not-allowed;
+}
+.rail .preferences button:disabled .icon { opacity: .68; }
+
+@media (max-width: 900px) {
+  .rail { gap: 3px; }
+  .view-switch { margin-inline-start: 0; }
+  .view-switch button { min-width: 0; }
+  .rail .preferences button, .rail .rail-settings {
+    padding-inline: 5px;
+    font-size: 13px;
+  }
+  .preferences { gap: 1px; }
+  :lang(ar) .rail button { font-size: 14px; }
+}
+
+@media (max-width: 679px) {
+  .rail .preferences span:not(.sound-failure), .rail .rail-settings span { display: none; }
 }
 
 .rail[inert] .sound-failure { display: none; }
@@ -406,6 +435,13 @@ input[type='checkbox'] {
   border-color: var(--accent);
 }
 
+.urlbar form:has(input:focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.urlbar input:focus-visible { outline: none; }
+
 .urlbar input[type='text'] {
   flex: 1;
   padding: 6px 2px;
@@ -413,6 +449,8 @@ input[type='checkbox'] {
   font-size: 15px;
   border: 0;
 }
+
+[dir='rtl'] .urlbar input[type='text'] { text-align: right; }
 
 .urlbar input::placeholder {
   color: var(--muted);
@@ -433,8 +471,11 @@ input[type='checkbox'] {
   gap: 6px;
 }
 
-.urlbar button:disabled {
-  opacity: 0.78;
+.urlbar button[type='submit']:disabled {
+  background: var(--hover);
+  color: var(--muted);
+  border-color: var(--line);
+  opacity: 1;
 }
 
 .queue-heading {
@@ -948,8 +989,12 @@ ul {
   background: var(--muted);
 }
 
-/* D5: a hatch at full opacity, scaled with its fill. */
+/* Keep stripes legible even when a paused bar has only just started. */
 .tone-paused .lane-fill {
+  inset-inline-end: auto;
+  inline-size: calc(var(--f, 0) * 100%);
+  transform: none;
+  transition: none;
   background: repeating-linear-gradient(-45deg, var(--muted) 0 3px, transparent 3px 6px);
 }
 
@@ -1261,16 +1306,23 @@ ul {
   border: 0;
 }
 
-/* Settings: from the start side, over the rail. */
+/* Open on the Settings control side, leaving the file name column visible. */
 .dialog.drawer {
   inline-size: min(470px, 100vw - 56px);
-  margin-inline-end: auto;
-  border-inline-end: 1px solid var(--line);
+  margin-inline-start: auto;
+  border-inline-start: 1px solid var(--line);
   animation: drawer-in 180ms ease-out;
 }
 
 [dir='rtl'] .dialog.drawer {
   animation-name: drawer-in-rtl;
+}
+
+.appearance-preview {
+  margin-inline-start: auto;
+  color: var(--accent);
+  font-weight: 500;
+  animation: gallery-in 150ms ease-out;
 }
 
 /* Add: from the end side. */
@@ -1288,14 +1340,14 @@ ul {
 /* Enter only: a panel leaves the DOM in the commit that closes it. */
 @keyframes drawer-in {
   from {
-    transform: translateX(-16px);
+    transform: translateX(16px);
     opacity: 0;
   }
 }
 
 @keyframes drawer-in-rtl {
   from {
-    transform: translateX(16px);
+    transform: translateX(-16px);
     opacity: 0;
   }
 }
@@ -1430,6 +1482,65 @@ ul {
   gap: 8px;
 }
 
+.rail-settings[data-update] {
+  position: relative;
+}
+
+.rail-settings[data-update]::after {
+  content: '';
+  position: absolute;
+  inset-inline-end: 1px;
+  inset-block-start: 1px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--ok);
+  outline: 2px solid var(--chrome);
+}
+
+.update-panel {
+  display: grid;
+  gap: 8px;
+}
+
+.update-panel p { margin: 0; }
+.update-panel .update-hint:not(:first-child) { margin-block-start: 8px; }
+.update-results:empty { display: none; }
+.update-results { display: grid; gap: 3px; }
+.update-results strong { justify-self: start; }
+.update-results p:empty { display: none; }
+.update-panel [data-update-action='portable'] {
+  color: var(--accent);
+  border-color: currentColor;
+  font-weight: 600;
+}
+
+.update-hint {
+  color: var(--muted);
+  line-height: 1.5;
+  margin: 0;
+}
+
+.update-details summary {
+  cursor: pointer;
+  padding-block: 6px;
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.update-details summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+  border-radius: 4px;
+}
+
+.update-details .tools {
+  list-style: none;
+  padding: 0;
+  margin: 4px 0;
+  overflow-wrap: anywhere;
+}
+
 .tools li {
   padding: 2px 0;
 }
@@ -1503,14 +1614,38 @@ ul {
   pointer-events: auto;
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding-block: 8px;
-  padding-inline: 10px 4px;
+  gap: 4px;
+  padding: 4px;
   background: var(--surface);
   color: var(--ink);
   border: 1px solid var(--field);
   border-radius: 8px;
   animation: toast-in 160ms ease-out;
+}
+
+.toast-show {
+  flex: 1;
+  min-inline-size: 0;
+  display: flex;
+  align-items: center;
+  text-align: start;
+  gap: 8px;
+  padding: 4px;
+  border: 0;
+  background: transparent;
+}
+
+.toast-show:hover:not(:disabled),
+.toast-show:focus-visible {
+  background: var(--hover);
+  color: var(--accent);
+}
+
+.job[data-toast-target],
+.group-head[data-toast-target] {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+  background: var(--tint);
 }
 
 .toast-thumb {
@@ -1714,7 +1849,7 @@ html[data-hidden] *::after {
 }
 
 [data-view='atlas'] .jobs .job {
-  --row-h: 318px;
+  --row-h: 282px;
   min-height: calc(var(--row-h) + 2px);
   contain-intrinsic-size: auto var(--row-h);
   display: flex;
@@ -1728,7 +1863,7 @@ html[data-hidden] *::after {
 }
 
 :lang(ar) [data-view='atlas'] .jobs .job {
-  --row-h: 336px;
+  --row-h: 300px;
 }
 
 .gallery-tile {
@@ -1736,27 +1871,35 @@ html[data-hidden] *::after {
   display: grid;
   place-items: center;
   height: 118px;
-  background: linear-gradient(145deg, var(--tint), color-mix(in srgb, var(--lane-v) 28%, var(--surface)));
+  background: linear-gradient(145deg, var(--tint), var(--track));
   overflow: hidden;
 }
 
-.gallery-tile[data-kind='music'] {
-  background: linear-gradient(145deg, var(--surface), color-mix(in srgb, var(--lane-a) 36%, var(--surface)));
+/* Shared, packaged images. Keep them out of the CSS data URI path to respect img-src 'self'. */
+.gallery-tile[data-kind='archive'] {
+  --artwork: url('./art/atlas-archive.svg?no-inline');
 }
 
 .gallery-tile[data-kind='file'] {
-  background: linear-gradient(145deg, var(--bg), var(--track));
+  --artwork: url('./art/atlas-file.svg?no-inline');
 }
 
-.gallery-tile .thumb-tile {
-  display: grid;
-  place-items: center;
-  background: transparent;
-  color: var(--accent);
+.gallery-tile[data-kind='music'] {
+  --artwork: url('./art/atlas-music.svg?no-inline');
+  --art-base: light-dark(var(--ink), var(--on-accent));
+  background: radial-gradient(ellipse at 55% 55%, color-mix(in srgb, var(--lane-a) 30%, var(--art-base)), var(--art-base));
 }
 
-.gallery-tile[data-kind='music'] .thumb-tile {
-  color: var(--lane-a);
+.gallery-tile[data-kind='film'] {
+  --artwork: url('./art/atlas-film.svg?no-inline');
+  --art-size: cover;
+}
+
+.gallery-tile .thumb-tile::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: var(--artwork) center / var(--art-size, contain) no-repeat;
 }
 
 .gallery-tile .thumb-img {
@@ -1766,18 +1909,7 @@ html[data-hidden] *::after {
 }
 
 .gallery-tile .icon {
-  width: 42px;
-  height: 42px;
-  stroke-width: 1.4;
-}
-
-.gallery-ext {
-  position: absolute;
-  inset-inline-end: 12px;
-  inset-block-end: 10px;
-  text-transform: uppercase;
-  font-size: 12px;
-  font-weight: 600;
+  display: none;
 }
 
 [data-view='atlas'] .job-main {
@@ -1787,19 +1919,20 @@ html[data-hidden] *::after {
   grid-template-areas:
     'name name'
     'size quality'
-    'status status'
-    'speed eta'
-    'actions actions';
+    'status eta'
+    'speed actions';
   gap: 6px;
   padding: 12px;
 }
 
-[data-view='atlas'] .job-actions {
+[data-view='atlas'] .job-main .job-actions {
+  min-width: 0;
   justify-content: flex-end;
 }
 
 [data-view='atlas'] .job-eta {
   display: block;
+  text-align: end;
 }
 
 [data-view='atlas'] .job-main .job-size {
@@ -1811,52 +1944,8 @@ html[data-hidden] *::after {
 }
 
 [data-view='atlas'] .lane {
-  grid-template-columns: minmax(0, 78px) minmax(0, 1fr) 38px;
+  grid-template-columns: minmax(0, 98px) minmax(0, 1fr) 38px;
   gap: 5px;
-}
-
-@media (min-width: 1000px) and (min-height: 650px) {
-  [data-view='atlas'] .frame {
-    display: grid;
-    grid-template-columns: 224px minmax(0, 1fr);
-    grid-template-rows: auto auto auto minmax(0, 1fr);
-    column-gap: 20px;
-  }
-
-  [data-view='atlas'] .strip {
-    grid-area: 1 / 1 / -1 / 2;
-    align-self: start;
-    flex-direction: column;
-  }
-
-  [data-view='atlas'] .scene {
-    order: 0;
-    flex: 0 0 178px;
-  }
-
-  [data-view='atlas'] .strip dl {
-    grid-template-columns: minmax(0, 1fr);
-    padding: 12px 20px 22px;
-  }
-
-  [data-view='atlas'] .strip-fig:first-child dd {
-    font-size: 34px;
-  }
-
-  [data-view='atlas'] .strip-fig:nth-child(n+3) {
-    padding-inline: 0;
-    padding-block-start: 12px;
-    border-inline: 0;
-    border-block-start: 1px solid var(--line);
-  }
-
-  [data-view='atlas'] .urlbar {
-    margin-top: 0;
-  }
-
-  [data-view='atlas'] main {
-    grid-row: 4;
-  }
 }
 
 @media (width < 900px) {
@@ -1899,10 +1988,6 @@ html[data-hidden] *::after {
 
 }
 
-@media (max-width: 630px) {
-  .rail-brand .rail-name { display: none; }
-}
-
 @media (max-width: 550px) {
   .strip dl { grid-template-columns: auto auto auto; column-gap: 10px; }
   .strip-fig:nth-child(n+3) { padding-inline-start: 5px; }
@@ -1910,72 +1995,6 @@ html[data-hidden] *::after {
   .view-switch button { min-width: 0; }
   .rail button { padding-inline: 5px; }
   .rail { gap: 3px; }
-}
-
-/* Local file types use abstract artwork. A real session thumbnail covers the whole tile. */
-.gallery-tile .thumb-tile {
-  position: relative;
-  background: radial-gradient(ellipse at 32% 5%, color-mix(in srgb, var(--surface) 45%, transparent), transparent 65%);
-}
-
-.gallery-tile .thumb-tile::before,
-.gallery-tile .thumb-tile::after {
-  content: '';
-  position: absolute;
-}
-
-.gallery-tile[data-kind='film'] .thumb-tile::before {
-  inset: 16% -4% -4%;
-  background: linear-gradient(155deg, var(--lane-a), var(--lane-v));
-  opacity: 0.32;
-  clip-path: polygon(0 75%, 21% 31%, 37% 60%, 50% 42%, 62% 58%, 86% 18%, 100% 50%, 100% 100%, 0 100%);
-}
-
-.gallery-tile[data-kind='film'] .thumb-tile::after {
-  inset: 48% -2% 0;
-  background: var(--lane-v);
-  opacity: 0.25;
-  clip-path: polygon(0 0, 20% 37%, 33% 83%, 63% 46%, 79% 65%, 100% 8%, 100% 100%, 0 100%);
-}
-
-.gallery-tile[data-kind='music'] .thumb-tile::before {
-  width: 168px;
-  height: 168px;
-  border-radius: 50%;
-  background: repeating-radial-gradient(var(--lane-a) 0 1px, transparent 1px 5px);
-  opacity: 0.36;
-}
-
-.gallery-tile[data-kind='file'] .thumb-tile::before,
-.gallery-tile[data-kind='file'] .thumb-tile::after {
-  width: 64px;
-  height: 82px;
-  border: 1px solid var(--field);
-  border-radius: 6px;
-  background: var(--tint);
-  transform: rotate(-12deg);
-  opacity: 0.65;
-}
-
-.gallery-tile[data-kind='file'] .thumb-tile::after {
-  background: var(--surface);
-  transform: rotate(7deg);
-  opacity: 0.3;
-}
-
-.gallery-tile .thumb-tile .icon {
-  position: relative;
-  color: var(--ink);
-  padding: 9px;
-  width: 50px;
-  height: 50px;
-  border-radius: 50%;
-  background: var(--surface);
-}
-
-.gallery-tile[data-kind='file'] .thumb-tile .icon {
-  background: transparent;
-  color: var(--accent);
 }
 
 [data-view='atlas'] .job-main .job-speed {
@@ -1997,16 +2016,366 @@ html[data-hidden] *::after {
 }
 
 @media (prefers-color-scheme: dark) {
-  .urlbar button.primary {
-    color: var(--on-accent);
-    background: var(--lane-a);
-    border-color: var(--lane-a);
-  }
-
-  .rail-item[aria-pressed='true'], .preferences button[aria-pressed='true'] {
+  .preferences button[aria-pressed='true'] {
     color: var(--lane-a);
     background: color-mix(in srgb, var(--lane-a) 13%, var(--bg));
   }
+}
+
+.job-main :is(.job-quality, .job-size, .job-added, .job-eta) {
+  color: color-mix(in srgb, var(--ink) 22%, var(--muted));
+}
+
+.job .tone-failed .lane-value {
+  color: var(--bad);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.state-downloading .lane-value {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--lane-c, var(--ink));
+}
+.state-downloading .job-status { color: var(--ink); }
+
+/* Simple Pulse transfers share the status line with their only bar. Detailed
+   warnings, part maps and multi-track downloads keep the full lane layout. */
+@media (min-width: 631px) {
+  [data-view='pulse'] .job[data-simple-progress] {
+    --row-h: 66px;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  :lang(ar) [data-view='pulse'] .job[data-simple-progress] { --row-h: 70px; }
+  [data-view='pulse'] .job[data-simple-progress] > :is(.job-main, .lanes) {
+    grid-area: 1 / 1;
+  }
+  [data-view='pulse'] .job[data-simple-progress] .lanes {
+    align-self: end;
+    height: 20px;
+    pointer-events: none;
+  }
+  :lang(ar) [data-view='pulse'] .job[data-simple-progress] .lanes { height: 24px; }
+  [data-view='pulse'] .job[data-simple-progress] .job-status { max-width: 124px; }
+  [data-view='pulse'] .job:has(> .lanes-none) { --row-h: 66px; }
+  :lang(ar) [data-view='pulse'] .job:has(> .lanes-none) { --row-h: 70px; }
+  [data-view='pulse'] .lanes-none { display: none; }
+
+  /* The completed filter removes the extra breathing room between mixed states. */
+  [data-view='pulse'][data-filter='done'] .job .job-main { padding-block: 4px; }
+  [data-view='pulse'][data-filter='done'] .job:has(> .lanes-none) { --row-h: 58px; }
+  :lang(ar) [data-view='pulse'][data-filter='done'] .job:has(> .lanes-none) { --row-h: 62px; }
+}
+
+.job[data-simple-progress] .job-status, .state-done .job-status {
+  justify-self: start;
+  font-weight: 600;
+}
+:lang(en) .job-main .job-status::first-letter { text-transform: uppercase; }
+.state-downloading[data-simple-progress] .job-status { color: var(--accent); }
+.state-paused[data-simple-progress] .job-status { color: var(--warn); }
+.tone-paused .lane-value { color: var(--ink); font-weight: 600; }
+.job .lane-label { color: color-mix(in srgb, var(--ink) 66%, var(--muted)); font-weight: 500; }
+
+/* The folder and overflow affordances keep their positions across states.
+   Both views share the same primary command and keyboard targets. */
+.job-main .job-actions {
+  align-items: center;
+  gap: 6px;
+}
+.job-main .job-actions button {
+  white-space: nowrap;
+  background: var(--surface);
+  color: var(--ink);
+  border-color: var(--line);
+  border-radius: 8px;
+}
+.job-main .job-actions button:hover { color: var(--accent); border-color: var(--accent); }
+.job-main .job-actions [data-action='more'] {
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 18px;
+  padding: 0;
+}
+.job-main .job-actions [aria-expanded='true'],
+.job-main .job-actions :is([data-action='pause'], [data-action='resume'], [data-action='retry'], [data-action='openFile']) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: 86px;
+  font-size: 13px;
+  padding-inline: 5px;
+  font-weight: 600;
+  background: color-mix(in srgb, var(--accent) 9%, var(--surface));
+  border-color: color-mix(in srgb, var(--accent) 29%, var(--surface));
+  color: var(--accent);
+}
+.job-main .job-actions [data-action='more'][aria-expanded='true'] {
+  min-width: 30px;
+  font-size: 20px;
+  padding-inline: 0;
+}
+:lang(ar) .job-main .job-actions :is(button:has(.transfer-label), [data-action='openFile']) {
+  min-width: 104px;
+  font-size: 14px;
+  font-weight: 700;
+}
+@media (min-width: 631px) {
+  [data-view='pulse'] :is(.jobs-head, .group-head, .job-main) .job-actions { min-width: 160px; }
+  :lang(ar) [data-view='pulse'] :is(.jobs-head, .group-head, .job-main) .job-actions { min-width: 174px; }
+}
+[data-view='atlas'] .job { container-type: inline-size; }
+@container (max-width: 286px) {
+  [data-view='atlas'] .job-main .job-actions button:has(.transfer-label) { min-width: 32px; }
+  [data-view='atlas'] .transfer-label { display: none; }
+}
+@media (forced-colors: active) {
+  .job-main .job-actions button { border-color: ButtonText; }
+}
+
+.job-main .failure-label {
+  color: var(--bad);
+  font-weight: 600;
+}
+.job-main .failure-reason { margin-inline-start: 8px; color: var(--ink); }
+
+/* Compact toolbars keep the visible names, including the brand. */
+.toggle-track {
+  display: flex;
+  flex: none;
+  align-items: center;
+  inline-size: 26px;
+  block-size: 16px;
+  padding-inline: 2px;
+  border-radius: 12px;
+  background: var(--muted);
+}
+.toggle-track::after {
+  content: '';
+  border-radius: 50%;
+  inline-size: 12px;
+  block-size: 12px;
+  background: var(--surface);
+}
+[aria-pressed='true'] .toggle-track {
+  justify-content: flex-end;
+  background: var(--accent);
+}
+@media (min-width: 680px) {
+  .preferences button[aria-pressed] .icon { display: none; }
+}
+@media (max-width: 900px) {
+  .rail-brand { font-size: 18px; gap: 5px; margin-inline-end: 8px; }
+  .rail .view-switch button { gap: 5px; padding-inline: 7px; }
+}
+@media (max-width: 679px) {
+  .rail-name, .toggle-track { display: none; }
+}
+@media (forced-colors: active) {
+  .toggle-track { background: ButtonText; forced-color-adjust: none; }
+  .toggle-track::after { background: ButtonFace; }
+}
+
+:lang(ar) .jobs-head, :lang(ar) .strip dt {
+  font-size: 14px;
+  color: color-mix(in srgb, var(--ink) 38%, var(--muted));
+}
+@media (min-width: 930px) {
+  [data-view='pulse'] .jobs-head .job-eta { text-align: center; }
+  [data-view='pulse'] .jobs-head .job-speed { padding-inline-end: 5px; }
+}
+@media (min-width: 631px) and (max-height: 550px) {
+  [data-view='pulse'] .jobs-head { display: none; }
+  .app .strip dl { padding-block: 4px; }
+  .frame .urlbar { margin-top: 5px; }
+  .frame .queue-heading { padding-block: 4px 2px; }
+  [data-view='pulse']:not([data-filter='done']) .job:is([data-simple-progress], .state-done) {
+    --row-h: 62px;
+  }
+  :lang(ar) [data-view='pulse']:not([data-filter='done']) .job:is([data-simple-progress], .state-done) {
+    --row-h: 66px;
+  }
+  [data-view='pulse']:not([data-filter='done']) .job:is([data-simple-progress], .state-done) .job-main {
+    padding-block: 6px;
+  }
+  [data-view='pulse'] .job[data-simple-progress] .lanes { margin-bottom: 6px; }
+  [data-view='pulse']:has(.probe-preview):not([data-filter='done']) .job:is([data-simple-progress], .state-done) {
+    --row-h: 60px;
+  }
+  [data-view='pulse']:has(.probe-preview) .job:is([data-simple-progress], .state-done) > .job-main { padding-block: 4px; }
+  [data-view='pulse']:has(.probe-preview) .job[data-simple-progress] .lanes { margin-bottom: 4px; }
+  .app:has(.probe-preview) .strip dl { padding-block: 2px; }
+  .app:has(.probe-preview) .urlbar form { padding-block: 2px; }
+}
+
+/* Percent, scope and track follow the same reading order as Dock. File
+   and audio types already appear in the row. Keep the accessible name
+   on every progressbar and show the scope whenever it changes the meaning. */
+.job .lanes-single .lane {
+  grid-template-columns: 40px 98px minmax(0, 1fr);
+  column-gap: 6px;
+}
+.job .lanes-single .lane-value { grid-area: 1 / 1; text-align: start; }
+.job .lanes-single .lane-label { grid-area: 1 / 2; font-size: 13px; }
+.job .lanes-single .lane-track { grid-area: 1 / 3; }
+.job:not([data-current-part]) .lanes-single .lane-label { display: none; }
+@media (min-width: 631px) {
+  [data-view='pulse'] .job[data-simple-progress] .lanes {
+    padding-inline-start: 148px;
+  }
+}
+.job-eta .eta-caption { display: none; }
+[data-view='atlas'] .job-eta .eta-caption { display: inline; }
+@media (min-width: 631px) and (max-width: 929px) {
+  [data-view='pulse'] .job .job-eta {
+    display: block;
+    grid-area: 2 / actions;
+    justify-self: end;
+    max-inline-size: 100%;
+    font-size: 13px;
+    line-height: 20px;
+  }
+  [data-view='pulse'] .job-eta .eta-caption { display: inline; }
+  [data-view='pulse'] .job[data-simple-progress] .lanes { padding-inline-end: 124px; }
+}
+@media (min-width: 631px) and (max-width: 735px) {
+  [data-view='pulse'] .job .job-eta {
+    margin-inline-end: 96px;
+    max-inline-size: 99px;
+  }
+  [data-view='pulse'] .job .job-speed { max-inline-size: 90px; justify-self: end; }
+  [data-view='pulse'] .job[data-simple-progress] .lanes { padding-inline-end: 211px; }
+}
+[data-view='pulse'] .state-failed .lanes-single { height: 20px; }
+@media (min-width: 631px) {
+  /* Reserve room for a failed transfer's reason, letting it expand on focus. */
+  [data-view='pulse'] .state-failed:not([data-current-part]):has(> .lanes-single):not(:has(.job-status:focus)) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    --row-h: 72px;
+    & > :is(.lanes, .job-main) { grid-area: 1 / 1; }
+    & .lanes {
+      align-self: end;
+      padding-inline-start: 250px;
+      @media (max-width: 929px) { padding-inline-end: 124px; }
+      @media (max-width: 735px) { padding-inline-end: 211px; }
+      pointer-events: none;
+    }
+    & .job-status { max-width: 178px; }
+    & .lane { grid-template-columns: 42px minmax(0, 1fr); column-gap: 6px; }
+    & .lane-value { grid-area: 1 / 1; text-align: start; }
+    & .lane-track { grid-area: 1 / 2; }
+  }
+}
+[data-view='atlas'] .job .lane-value { font-size: 14px; font-weight: 600; }
+/* Reserve the same footer space as an active card, so Open stays level with Resume. */
+[data-view='atlas'] .job.state-done .lanes-none { display: block; }
+[data-view='atlas'] .state-done .job-actions { grid-row: 4; }
+[data-view='atlas'] .state-done .job-status { grid-column: 1; }
+[data-view='atlas'] .job .lanes-none { display: none; }
+[data-view='atlas'] .state-failed .job-status { grid-column: 1 / -1; }
+[data-view='atlas'] .job .lanes-single,
+[data-view='atlas'] .job.state-done .lanes { height: 22px; }
+
+@media (min-width: 1000px) and (min-height: 650px) {
+  [data-view='atlas'] .jobs { gap: 12px; }
+  .app[data-view='atlas'] .jobs > .job {
+    --row-h: 188px;
+    min-height: calc(var(--row-h) + 2px);
+  }
+  [data-view='atlas'] .jobs > .job .gallery-tile { height: 48px; }
+  [data-view='atlas'] .jobs > .job .job-main { padding: 6px 12px 2px; gap: 2px 6px; }
+  [data-view='atlas'] .jobs > .job .lanes { margin-bottom: 5px; }
+}
+
+.dialog.drawer label > small { font-size: .94rem; line-height: 1.45; }
+.dialog.drawer .dialog-actions {
+  border-block-start: 1px solid var(--line);
+  padding-block-start: 10px;
+}
+.dialog.drawer .concurrency {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+}
+.concurrency input[type='number'] { width: 84px; }
+
+@media (max-height: 550px) {
+  .dialog.drawer { padding-block: 10px; gap: 6px; }
+  .dialog.drawer .dialog-body { gap: 8px; }
+  .dialog.drawer .dialog-actions { padding-block-start: 6px; }
+  .dialog.drawer h2 { font-size: 20px; }
+  .dialog.drawer h3 { font-size: 16px; }
+  .dialog.drawer label { gap: 2px; }
+  .dialog.drawer :is(input:not([type='checkbox']), select, button) { padding-block: 3px; }
+}
+
+@media (min-width: 800px) and (min-height: 601px) and (max-height: 780px) {
+  .rail { padding-block: 8px; }
+  [data-view='pulse'] .jobs-head { padding-block: 5px; }
+  [data-view='pulse'] .strip dl {
+    grid-template-columns: 190px 86px 122px 138px;
+    padding-block: 11px;
+    align-items: center;
+  }
+  [data-view='pulse'] .strip-fig:first-child { grid-column: auto; }
+  [data-view='pulse'] .strip-fig:first-child dd { font-size: 36px; }
+  [data-view='pulse'] .queue-heading { padding-block: 8px; }
+}
+
+/* Separate the countdown and calendar date without narrowing either value. */
+@media (min-width: 1040px) {
+  [data-view='pulse'] .job-added { text-align: end; }
+  [data-view='pulse'] .job-eta { text-align: center; }
+}
+
+
+/* Leave space for live transfers on laptop-height windows. Keep all four figures
+   and the scene, but put the figures on a single line. */
+@media (min-width: 680px) and (max-height: 600px) {
+  .app:not(:has(.banner)) .strip dl {
+    grid-template-columns: 142px 75px 118px 120px;
+    align-items: center;
+    padding-block: 7px;
+  }
+  .strip-fig:first-child { grid-column: auto; }
+  .strip-fig:first-child dd { font-size: 24px; }
+  .strip-fig:not(:first-child) dd { font-size: 16px; }
+  .strip-fig:nth-child(n+3) { padding-inline-start: 14px; }
+  .speed-unit { font-size: 14px; }
+  .rail { padding-block: 4px; }
+  .urlbar form { padding-block: 4px; }
+  .queue-heading { padding-block: 4px; }
+  /* At short heights the cover sits next to the name and size, leaving
+     the full width for commands and the progress bar. */
+  [data-view='atlas'] .gallery-tile {
+    position: absolute;
+    inset-block-start: 8px;
+    inset-inline-start: 10px;
+    width: 58px;
+    height: 40px;
+    border-radius: 7px;
+  }
+  [data-view='atlas'] .jobs { gap: 8px; }
+  [data-view='atlas'] .jobs .job,
+  :lang(ar) [data-view='atlas'] .jobs .job { --row-h: 136px; }
+  [data-view='atlas'] .job-main {
+    gap: 2px 6px;
+    padding: 6px 10px 3px;
+  }
+  [data-view='atlas'] .job-main :is(.job-name, .job-size) { padding-inline-start: 68px; }
+  [data-view='atlas'] .job-main .job-size { grid-column: 1 / -1; padding-inline-end: 60px; }
+  [data-view='atlas'] .job-main .job-quality { justify-self: end; }
+  [data-view='atlas'] .job-main :is(.job-name, .job-status, .job-quality, .job-size) { line-height: 21px; }
+  [data-view='atlas'] .job-main .job-status { grid-column: 1 / -1; padding-inline-end: 104px; }
+  [data-view='atlas'] .job-main .job-status:focus { padding-inline-end: 0; }
+  [data-view='atlas'] .job-main .job-eta { justify-self: end; }
+  [data-view='atlas'] .job:is([data-simple-progress], .state-done) .job-status { padding-inline-end: 8px; }
+  [data-view='atlas'] .job .lanes-single { height: 21px; }
+  [data-view='atlas'] .job-main .job-speed { align-self: center; }
+  [data-view='atlas'] .jobs .job .lanes { margin-bottom: 4px; }
 }
 
 /* At high zoom keep the actions on their own line and the name full width. */
@@ -2034,7 +2403,8 @@ html[data-hidden] *::after {
   .preferences button[aria-pressed='true'] {
     border: 2px solid Highlight;
   }
-  .scene, .gallery-tile .thumb-tile::before, .gallery-tile .thumb-tile::after { display: none; }
+  .scene, .gallery-tile .thumb-tile::after { display: none; }
+  .gallery-tile .icon { display: block; width: 42px; height: 42px; }
 }
 
 .app[data-reduced] *,
@@ -2074,4 +2444,26 @@ html[data-hidden] *::after {
     transition: none !important;
     scroll-behavior: auto !important;
   }
+}
+
+/* Retain the queue tree and its expanded groups across native window resizes. */
+.app[data-docked] > .rail,
+.app[data-docked] > .frame,
+.app[data-docked] > .toasts {
+  display: none;
+}
+
+.dock-feedback {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 12px;
+  border-radius: 9px;
+  background: var(--tint);
+}
+
+.dock-feedback button {
+  color: var(--accent);
+  min-height: 32px;
 }

@@ -166,7 +166,7 @@ describe('A2: Dismiss while a dialog is open', () => {
     }
   });
 
-  it('keeps the four existing Toasts props', () => {
-    expect(propNames(toasts).sort()).toEqual(['onDismiss', 'onPause', 'thumbs', 'toasts']);
+  it('adds a single action callback to the existing Toasts props', () => {
+    expect(propNames(toasts).sort()).toEqual(['onAction', 'onDismiss', 'onPause', 'thumbs', 'toasts']);
   });
 });

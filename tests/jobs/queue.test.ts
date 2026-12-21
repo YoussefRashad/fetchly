@@ -3,7 +3,7 @@ import { cookie } from '../logins/fixtures';
 import { usesYtdlp } from '../../src/main/jobs/queue';
 import { createOneShot, oneShotSignIn } from '../../src/main/logins/oneShot';
 import { SIGN_IN_NOT_KEPT } from '../../src/main/extras';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -232,6 +232,98 @@ beforeEach(() => {
   clock = 1_000_000;
   finished = [];
   changes = 0;
+});
+
+describe('destination aliases', () => {
+  function junction(): { real: string; alias: string } {
+    const real = join(dir, 'real');
+    const alias = join(dir, 'alias');
+    mkdirSync(real);
+    symlinkSync(real, alias, 'junction');
+    return { real, alias };
+  }
+
+  const paused = (id: string, dir: string) => makeJob({
+    id, dir, kind: 'file', quality: null, state: 'paused', interrupted: true, baseName: null, fileName: 'report.zip',
+  });
+
+  it('protects an absent file through a junction, even before recovery is confirmed', () => {
+    const { real, alias } = junction();
+    try {
+      const q = build({}, { jobs: [paused('old', real)], groups: [] }, false);
+      expect(q.reservesPath(join(alias, 'report.zip', 'child'))).toBe(true);
+      q.add({ ...fileReq('report.zip'), dir: alias });
+      expect(jobAt(q, 1).fileName).toBe('report (2).zip');
+      q.add({ ...video('report'), dir: alias });
+      expect(jobAt(q, 2).baseName).toBe('report (3)');
+    } finally {
+      unlinkSync(alias);
+    }
+  });
+
+  it('protects playlist folders and their pending members through a junction', () => {
+    const { real, alias } = junction();
+    try {
+      const q = build();
+      q.add({ ...playlist(1, { title: 'Course' }), dir: real });
+      q.add({ ...playlist(1, { title: 'Course' }), dir: alias });
+      expect(jobAt(q, 1).baseName).toBe(jobAt(q, 0).baseName + ' (2)');
+      q.add({ ...video('Course'), dir: alias });
+      expect(jobAt(q, 2).baseName).toBe('Course (2)');
+    } finally {
+      unlinkSync(alias);
+    }
+  });
+
+  it('stops a recovered alias without discarding partial files held by another job', async () => {
+    const { real, alias } = junction();
+    try {
+      const q = build({}, { jobs: [paused('old', real), paused('other', alias)], groups: [] });
+      expect(await q.job('old', 'cancel')).toEqual(OK);
+      expect(file.stopped).toEqual(['old']);
+      expect(file.discarded).toEqual([]);
+      expect(ids(q)).toEqual(['other']);
+      expect(await q.job('other', 'cancel')).toEqual(OK);
+      expect(file.discarded).toEqual(['other']);
+    } finally {
+      unlinkSync(alias);
+    }
+  });
+
+  it('prevents startup, resume and retry from writing another recovered claim', async () => {
+    const { real, alias } = junction();
+    try {
+      const queued = makeJob({ ...paused('queued', real), state: 'queued', interrupted: false });
+      const failed = makeJob({ ...paused('failed', alias), state: 'failed', interrupted: false });
+      const q = build({}, { jobs: [queued, failed, paused('other', alias)], groups: [] });
+      expect(states(q)).toEqual(['paused', 'failed', 'paused']);
+      expect((await q.job('queued', 'resume')).ok).toBe(false);
+      expect((await q.job('failed', 'retry')).ok).toBe(false);
+      q.resumeAllPaused();
+      await tick();
+      expect(file.started).toHaveLength(0);
+      await q.job('failed', 'remove');
+      await q.job('queued', 'cancel');
+      expect(await q.job('other', 'resume')).toEqual(OK);
+      expect(file.started.map(({ job }) => job.id)).toEqual(['other']);
+    } finally {
+      unlinkSync(alias);
+    }
+  });
+
+  it('refuses to delete an on-disk file also claimed by a recovered alias', async () => {
+    const { real, alias } = junction();
+    try {
+      const finished = makeJob({ ...paused('finished', real), state: 'done', interrupted: false });
+      const q = build({}, { jobs: [finished, paused('other', alias)], groups: [] });
+      writeFileSync(join(real, 'report.zip'), 'owned');
+      expect((await q.job('finished', 'removeWithFile')).ok).toBe(false);
+      expect(readFileSync(join(real, 'report.zip'), 'utf8')).toBe('owned');
+      expect(ids(q)).toEqual(['finished', 'other']);
+    } finally {
+      unlinkSync(alias);
+    }
+  });
 });
 
 describe('adding', () => {
@@ -597,8 +689,9 @@ describe('scheduling', () => {
     media.emit({ jobId: id, type: 'merging' });
     media.emit({ jobId: id, type: 'merging' });
     expect(jobAt(q, 0).state).toBe('merging');
-    media.emit(done(id, 'Talk.mp4'));
-    expect(jobAt(q, 0)).toMatchObject({ state: 'done', fileName: 'Talk.mp4', actualHeight: 720 });
+    media.emit({ jobId: id, type: 'done', fileName: 'Talk.mp4', actualHeight: 720, finalBytes: 9876 });
+    expect(jobAt(q, 0)).toMatchObject({ state: 'done', fileName: 'Talk.mp4', actualHeight: 720, finalBytes: 9876 });
+    expect(loadedLastSave()?.jobs[0]).toMatchObject({ finalBytes: 9876 });
   });
 
   describe('marking finished downloads as from the internet', () => {
@@ -751,7 +844,7 @@ describe('pause and resume', () => {
   });
 
   it('resumeAllPaused queues every paused job', async () => {
-    const paused = (id: string): Job => ({ ...structuredClone(seed), id, state: 'paused' });
+    const paused = (id: string): Job => ({ ...structuredClone(seed), id, baseName: id, state: 'paused' });
     const seedQueue = build();
     seedQueue.add(video());
     const seed = jobAt(seedQueue, 0);
@@ -3150,6 +3243,22 @@ describe('jobs cut off by a crash (7.7)', () => {
     expect(saves.at(-1)?.jobs[0]).toMatchObject({ state: 'paused', interrupted: true }); // the saved list still says so
   });
 
+  it('reserves file and media destinations, including partials, without reserving playlist folders or skipped entries', () => {
+    const jobs = [
+      cutOffFile('archive'),
+      cutOffMedia('movie'),
+      cutOffMedia('placeholder', { state: 'skipped', groupId: 'g', index: 1, interrupted: false }),
+    ];
+    const q = build({}, seedOf(jobs, [listGroup('g')]), false);
+    for (const leaf of ['Archive.ZIP', 'archive.zip.aria2', 'movie', 'MOVIE.mp4', 'movie.f137.part']) {
+      expect(q.reservesPath(join(dir, leaf))).toBe(true);
+    }
+    expect(q.reservesPath(join(dir, 'archive.zip', 'nested', 'album'))).toBe(true);
+    expect(q.reservesPath(join(dir, 'movie.mp4', 'album'))).toBe(true);
+    for (const leaf of ['movie2', 'placeholder', 'List']) expect(q.reservesPath(join(dir, leaf))).toBe(false);
+    expect(q.reservesPath(join(dir, 'other', 'archive.zip'))).toBe(false);
+  });
+
   it('keeps the flag in the first save when the check failed', () => {
     build({}, seedOf([cutOffMedia('m'), cutOffFile('f')]), false);
     expect(saves[0]?.jobs.map((j) => j.interrupted)).toEqual([true, true]);
@@ -3267,16 +3376,31 @@ describe('jobs cut off by a crash (7.7)', () => {
     expect(states(q)).toEqual(['probing']);
   });
 
-  it.each(KINDS)('a cut-off %s job can still be cancelled', async (kind) => {
+  it.each(KINDS)('preserves a cut-off %s job and its partial files until confirmation', async (kind) => {
     const q = build({}, seedOf([cutOff(kind, 'x')]), false);
+    const before = q.snapshot();
+    expect(await q.job('x', 'cancel')).toEqual(CUT_OFF_FAILED);
+    expect(q.snapshot()).toEqual(before);
+    expect((kind === 'media' ? media : file).discarded).toEqual([]);
+    expect(q.reservesPath(join(dir, kind === 'media' ? 'x.mp4' : 'x.zip'))).toBe(true);
+    q.confirmStraysGone();
     expect(await q.job('x', 'cancel')).toEqual(OK);
     expect((kind === 'media' ? media : file).discarded).toEqual(['x']);
     expect(q.snapshot().jobs).toEqual([]);
   });
 
-  it('cancelling a cut-off member of a group removes it, and a group cancel takes all of them', async () => {
-    const jobs = [cutOffMedia('cut', { groupId: 'g', index: 1 }), cutOffMedia('ok', { groupId: 'g', index: 2, interrupted: false })];
+  it('preflights a group cancel before removing even a finished or safe member', async () => {
+    const jobs = [
+      cutOffMedia('finished', { groupId: 'g', index: 1, state: 'done', fileName: 'finished.mp4', interrupted: false }),
+      cutOffMedia('ok', { groupId: 'g', index: 2, interrupted: false }),
+      cutOffMedia('cut', { groupId: 'g', index: 3 }),
+    ];
     const q = build({}, seedOf(jobs, [listGroup('g')]), false);
+    const before = q.snapshot();
+    expect(await q.group('g', 'cancel')).toEqual(CUT_OFF_FAILED);
+    expect(media.discarded).toEqual([]);
+    expect(q.snapshot()).toEqual(before);
+    q.confirmStraysGone();
     expect(await q.group('g', 'cancel')).toEqual(OK);
     expect(q.snapshot()).toEqual({ jobs: [], groups: [] });
   });

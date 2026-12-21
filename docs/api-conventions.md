@@ -126,4 +126,18 @@ reaches the app through the worker's `fetchly:handoff` and `fetchly:poll` messag
   raw values (`HandoffOffer | null`, `boolean`), not `Result`, like `snapshot` and `pairings`.
 - Most calls return `Promise<Result<T>>` (the exceptions return the raw value); nothing throws across IPC.
 - Arguments are `unknown` in main and validated there; the renderer is not trusted.
+- A foreground `probe(url, token)` accepts a positive safe integer. Only the
+  active window check can supply `previewProbe(token)`, which returns a title
+  and thumbnail or null. `cancelProbe(token)` only aborts the matching check.
+  The one-argument probe and browser hand-offs do not share this cache. A
+  session can keep up to 12 matching YouTube media results for 60 seconds.
+  Additional query parameters, fragments and credentials disable this path.
+- `previewTheme(theme)` changes the window appearance without a settings write.
+  Passing null restores the currently saved theme.
+- `checkUpdates()`, `downloadPortable()`, `updateComponents()` and `updateYtDlp()`
+  require the current window's main frame and zero arguments. Main owns the
+  release offer, asset URL, version, checksum and native folder selection.
+  A new check replaces any previous offer. A successful save consumes it.
+  Each command returns a typed Result. A concurrent call fails with `updateBusy`.
+  Unhandled update errors map to `updateFailed` without forwarding tool diagnostics.
 - Pattern for a new channel: `.ai/context/code-patterns.md`, "IPC channel".

@@ -1,5 +1,6 @@
 import { Fragment, useContext, useId, useState, type CSSProperties } from 'react';
-import type { ErrorInfo, Group, GroupVerb, Job, JobLive } from '../../../shared/types';
+import type { Group, GroupVerb, Job, JobLive } from '../../../shared/types';
+import type { QueueError } from '../errors';
 import { addedText, addedTitle, formatSpeed, groupView } from '../format';
 import { runQueueCommand } from '../queueCommand';
 import { groupImpact } from '../model/queueInteraction';
@@ -20,7 +21,7 @@ interface Props {
   /** The snapshot's live map, passed on unchanged; a member's entry is live?.[job.id]. */
   live: Record<string, JobLive> | undefined;
   today: number;
-  onError(info: ErrorInfo): void;
+  onError(info: QueueError): void;
 }
 
 export function GroupRow({ group, members, visible, gallery, live, today, onError }: Props) {
@@ -112,10 +113,11 @@ export function GroupRow({ group, members, visible, gallery, live, today, onErro
             type="button"
             className="icon-btn"
             data-action="cancel"
+            disabled={impact.interrupted > 0}
             onClick={() => void act('cancel')}
-            title={view.unfinished ? S.groupVerbs.cancel : S.verbs.remove}
+            title={impact.interrupted > 0 ? S.status.waitingForCheck : view.unfinished ? S.groupVerbs.cancel : S.verbs.remove}
             aria-label={view.unfinished ? S.groupVerbs.cancel : S.verbs.remove}
-            aria-describedby={description}
+            aria-describedby={impact.interrupted > 0 ? `${description} ${resumeId}` : description}
           >
             <Icon name="close" />
           </button>

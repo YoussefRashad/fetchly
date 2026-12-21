@@ -40,6 +40,21 @@ function withField(base: Record<string, unknown>, field: string, value: unknown)
 }
 
 describe('parseSnapshotFile', () => {
+  it('retains a measured output size only for a completed media file in version 1', () => {
+    const finished = { state: 'done', fileName: 'video.mp4', bytesTotal: 500 };
+    expect(parseOne(finished)).not.toHaveProperty('finalBytes');
+    for (const finalBytes of [1, 1024, Number.MAX_SAFE_INTEGER]) {
+      expect(parseOne({ ...finished, finalBytes })).toMatchObject({ finalBytes, bytesTotal: 500 });
+    }
+    for (const finalBytes of [0, -1, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1, 0.5, '5', null]) {
+      const parsed = parseOne({ ...finished, finalBytes });
+      expect(parsed?.fileName).toBe('video.mp4');
+      expect(parsed).not.toHaveProperty('finalBytes');
+    }
+    expect(parseOne({ ...finished, state: 'paused', finalBytes: 12 })).not.toHaveProperty('finalBytes');
+    expect(parseOne(fileJob({ state: 'done', finalBytes: 12 }))).not.toHaveProperty('finalBytes');
+  });
+
   it('accepts a job written before this change and fills the new fields', () => {
     const parsed = parseSnapshotFile(file());
     expect(parsed?.jobs[0]).toEqual({ ...oldJob(), interrupted: false, sourceHeight: null });

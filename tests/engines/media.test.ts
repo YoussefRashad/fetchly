@@ -211,6 +211,81 @@ afterEach(async () => {
   delete process.env['FAKE_YTDLP_HEIGHTS'];
 });
 
+describe('FR17.3 media completion on disk', () => {
+  function report(name: string, baseName: string = 'Clip') {
+    // Simulate the clean process exit with a lossy or misleading after_move line.
+    makeEngine({}, {
+      command: process.execPath,
+      prefixArgs: ['-e', 'console.log(process.argv[1])', '--', 'FETCHLY_FILE 720 ' + join(dir, name)],
+    });
+    start('ok', { baseName, quality: { kind: 'max', height: 720 } });
+    return waitFor(ended);
+  }
+
+  it.each(['mp4', 'm4a'])('recovers the real Arabic %s name when stdout lost its letters', async ext => {
+    const base = 'تجربة اسم عربي (2)';
+    const blank = '   (2).' + ext;
+    writeFileSync(join(dir, base + '.' + ext), 'payload');
+    writeFileSync(join(dir, blank), '');
+    expect(await report(blank, base)).toMatchObject({ type: 'done', fileName: base + '.' + ext, actualHeight: 720 });
+  });
+
+  it('recovers a one-word Arabic stem when the reported name is just the extension', async () => {
+    writeFileSync(join(dir, 'فيديو.mp4'), 'payload');
+    expect(await report('.mp4', 'فيديو')).toMatchObject({ type: 'done', fileName: 'فيديو.mp4' });
+  });
+
+  it.each(['avi', 'aac', 'm4v', 'ts'])('keeps an explicitly reported single-stream %s file', async ext => {
+    const name = 'Clip.' + ext;
+    writeFileSync(join(dir, name), 'payload');
+    expect(await report(name)).toMatchObject({ type: 'done', fileName: name });
+  });
+
+  it('prefers the exact reported extension for an Arabic name containing literal template characters', async () => {
+    const base = '03 - عرض 100% $5';
+    writeFileSync(join(dir, base + '.m4a'), 'audio');
+    writeFileSync(join(dir, base + '.mp4'), 'video');
+    expect(await report(base + '.mp4', base)).toMatchObject({ type: 'done', fileName: base + '.mp4', actualHeight: 720 });
+  });
+
+  it.each(['Clip.mp4', 'Clip.f137.mp4', 'Clip.mp4.part', 'Clip.extra.mp4', 'Other.mp4', 'Clip.exe'])(
+    'rejects empty, partial or unrelated reported files (%s)', async name => {
+      writeFileSync(join(dir, name), name === 'Clip.mp4' ? '' : 'unrelated');
+      expect(await report(name)).toMatchObject({ type: 'error', reason: 'finished without a file' });
+    },
+  );
+
+  it('does not accept a missing reported file on a clean exit', async () => {
+    expect(await report('Clip.mp4')).toMatchObject({ type: 'error', reason: 'finished without a file' });
+    expect(existsSync(join(dir, 'Clip.mp4'))).toBe(false);
+  });
+
+  it('never substitutes a different format for a missing or empty reported output', async () => {
+    writeFileSync(join(dir, 'Clip.mp3'), 'other format');
+    writeFileSync(join(dir, 'Clip.mp4'), '');
+    expect(await report('Clip.mp4')).toMatchObject({ type: 'error', reason: 'finished without a file' });
+  });
+
+  it('keeps a collision suffix when checking an Arabic audio title', async () => {
+    writeFileSync(join(dir, 'فيديو.m4a'), 'other job');
+    writeFileSync(join(dir, 'فيديو (2).m4a'), 'mine');
+    expect(await report(' (2).m4a', 'فيديو (2)')).toMatchObject({ type: 'done', fileName: 'فيديو (2).m4a' });
+  });
+
+  it('does not treat a nested file as one in the destination directory', async () => {
+    mkdirSync(join(dir, 'other'));
+    writeFileSync(join(dir, 'other', 'Clip.mp4'), 'other');
+    expect(await report(join('other', 'Clip.mp4'))).toMatchObject({ type: 'error', reason: 'finished without a file' });
+  });
+
+  it('skips empty files when the tool prints no path', async () => {
+    writeFileSync(join(dir, 'Clip.mkv'), '');
+    writeFileSync(join(dir, 'Clip.mp4'), 'finished');
+    start('nofile');
+    expect(await waitFor(ended)).toMatchObject({ type: 'done', fileName: 'Clip.mp4' });
+  });
+});
+
 describe('isPartialOf', () => {
   it.each([
     'Clip.mp4.part',
@@ -261,7 +336,8 @@ describe('MediaEngine', () => {
     await waitFor(ended);
     expect(events.map((e) => e.type)).toEqual(['progress', 'progress', 'progress', 'merging', 'done']);
     expect(events[1]).toEqual({ jobId: job.id, type: 'progress', bytesDone: 500, bytesTotal: 1000, speed: 1000, eta: 5 });
-    expect(events[4]).toEqual({ jobId: job.id, type: 'done', fileName: 'Clip.mp4', actualHeight: 1080 });
+    expect(events[4]).toEqual({ jobId: job.id, type: 'done', fileName: 'Clip.mp4', actualHeight: 1080,
+      finalBytes: readFileSync(join(job.dir, 'Clip.mp4')).length });
   });
 
   it('names the file from the base name fixed on the job', async () => {
@@ -1254,6 +1330,21 @@ describe('MediaEngine headers (A3)', () => {
 describe('C24-C28 one-shot media and plain-file runs', () => {
   const signed: StartContext = { ...ctx, extras: { referer: null, userAgent: null, cookies: { origin: 'oneShot', cookies: [cookie] } } };
   const plain: Partial<Job> = { kind: 'file', baseName: null, quality: null, fileName: '50%.zip', oneShotLogin: true };
+  it.each(['media', 'plain'])('preserves a literal %s path with Arabic, template syntax and variable names', async kind => {
+    const folder = join(dir, 'تنزيل $TEMP %TEMP%');
+    const baseName = 'تجربة ${TEMP} $TEMP 100% %(ext)s';
+    const fileName = baseName + (kind === 'media' ? '.mp4' : '.zip');
+    mkdirSync(folder);
+    if (kind === 'plain') {
+      makeEngine({ cookieFiles: testCookieFiles(dir) });
+      start('plain-ok', { ...plain, fileName, dir: folder }, signed);
+    } else {
+      start('ok', { baseName, dir: folder, sourceHeight: 720 });
+    }
+    expect(await waitFor(ended)).toMatchObject({ type: 'done', fileName });
+    expect(readFileSync(join(folder, fileName), 'utf8')).toBe(kind === 'media' ? 'video' : 'fixture');
+  });
+
   it.each(['done', 'missing', 'directory', 'already present', 'unsupported', 'hidden'])('plain-file end %s', async mode => {
     const files = testCookieFiles(dir);
     const write = vi.fn(files.write);

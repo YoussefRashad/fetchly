@@ -32,10 +32,11 @@ describe('Pulse session', () => {
     expect(allowedVerbs(makeJob({ state: 'done', fileName: null }))).toEqual(['remove']);
   });
   it.each([EN, AR])('disambiguates folders and allocated names', dict => {
-    const text = dict.confirmDeleteFile('Report (2).pdf', 'D:\\Examples');
-    expect(text).toContain('D:\\Examples');
-    expect(text).toContain('Report (2).pdf');
-    expect(text).not.toEqual(dict.confirmDeleteFile('Report (2).pdf', 'D:\\Other'));
+    const text = dict.confirmCancel('Report (2).pdf', 'D:\\Examples');
+    expect(text).toContain('\u2068D:\\Examples\u2069');
+    expect(text).toContain('\u2068Report (2).pdf\u2069');
+    expect(text).not.toEqual(dict.confirmCancel('Report (2).pdf', 'D:\\Other'));
+    expect(dict.deleteFile.title).not.toMatch(/[\u2066-\u2069]/u);
   });
   it('keeps warnings and shows a duplicate percentage only in a labelled bar', () => {
     const j = makeJob({ state: 'downloading', bytesDone: 56, bytesTotal: 100, resumable: false });

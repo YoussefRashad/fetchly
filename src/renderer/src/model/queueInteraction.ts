@@ -29,14 +29,25 @@ export function groupImpact(members: Job[], matches: Job[], expanded: boolean): 
     interrupted: 0,
   };
   for (const job of members) {
-    // Group cancel removes these rows without asking the engine to discard a partial.
-    if (job.state === 'done') {
-      impact.completed += 1;
-      continue;
-    }
-    if (job.state === 'skipped') {
-      impact.skipped += 1;
-      continue;
+    switch (job.state) {
+      // Group cancel removes these rows without asking the engine to discard a partial.
+      case 'done':
+        impact.completed += 1;
+        continue;
+      case 'skipped':
+        impact.skipped += 1;
+        continue;
+      case 'queued':
+      case 'probing':
+      case 'downloading':
+      case 'merging':
+      case 'paused':
+      case 'failed':
+        break;
+      default:
+        // A new JobState needs an explicit decision. Ignore unknown runtime values.
+        job.state satisfies never;
+        continue;
     }
 
     impact.cleanupCandidates += 1;

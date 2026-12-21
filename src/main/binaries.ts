@@ -1,6 +1,9 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { createWriteStream, existsSync, mkdirSync, renameSync, rmSync } from 'node:fs';
+import {
+  createReadStream, createWriteStream, existsSync, fstatSync, linkSync, lstatSync, mkdirSync, mkdtempSync, renameSync, rmdirSync, rmSync,
+  type BigIntStats,
+} from 'node:fs';
 import { join } from 'node:path';
 import { Readable, Transform, type Writable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
@@ -9,6 +12,10 @@ import yauzl from 'yauzl';
 import type { BinName, BinStatus } from '../shared/types';
 
 export type { BinName, BinStatus };
+
+export class MaintenanceBusy extends Error {
+  constructor() { super('Download tools are busy'); }
+}
 
 export class ChecksumMismatch extends Error {
   constructor(name: BinName) {
@@ -60,14 +67,52 @@ export const SOURCES: Record<BinName, Source> = {
  */
 export const ARIA2_ZIP_SHA256 = '67d015301eef0b612191212d564c5bb0a14b5b9c4796b76454276a4d28d9b288';
 
-const NAMES: BinName[] = ['yt-dlp', 'ffmpeg', 'aria2c'];
+// The source declaration order is the setup and maintenance order.
+const NAMES = Object.keys(SOURCES) as BinName[];
 const VERSION_FLAG: Record<BinName, string> = { 'yt-dlp': '--version', ffmpeg: '-version', aria2c: '--version' };
+const VERSION_TIMEOUT_MS = 10_000;
+const ASSET_TIMEOUT_MS = 15 * 60_000;
+const CHECKSUM_TIMEOUT_MS = 30_000;
+
+// Only a version label can cross IPC. A broken executable may print diagnostics even on exit code zero.
+const VERSION_LABEL: Record<BinName, RegExp> = {
+  'yt-dlp': /^(?:yt-dlp )?\d+(?:\.\d+){1,4}$/u,
+  ffmpeg: /^(?:ffmpeg (?:version )?)?(?:N-|n)?\d[\w.+-]{0,95}(?= Copyright |$)/u,
+  aria2c: /^(?:aria2c? (?:version )?)?\d+(?:\.\d+){1,3}$/u,
+};
+
+// Compare integer components numerically, including build counts such as N-99999 and N-100000.
+function newer(candidate: string, installed: string): boolean {
+  const local = installed.split('.').map(Number);
+  const remote = candidate.split('.').map(Number);
+  for (let i = 0; i < Math.max(local.length, remote.length); i++) {
+    const delta = (remote[i] ?? 0) - (local[i] ?? 0);
+    if (delta !== 0) return delta > 0;
+  }
+  return false;
+}
+
+function releaseDate(label: string): string | null {
+  const date = /^(\d{4})\.(\d{2})\.(\d{2})(?:\.\d{1,8})?$/u.exec(label);
+  if (!date) return null;
+  const iso = date.slice(1, 4).join('-');
+  const parsed = new Date(iso);
+  return Number.isFinite(parsed.valueOf()) && parsed.toISOString().startsWith(iso) ? label : null;
+}
+
+function versionKey(name: BinName, label: string | null): string | null {
+  if (!label) return null;
+  switch (name) {
+    case 'yt-dlp': return releaseDate(label.replace(/^yt-dlp /u, ''));
+    case 'ffmpeg': return /^(?:ffmpeg (?:version )?)?N-(\d{1,10})(?:-|$)/u.exec(label)?.[1] ?? null;
+    case 'aria2c': return /^(?:aria2c? (?:version )?)?(\d{1,6}(?:\.\d{1,6}){1,3})$/u.exec(label)?.[1] ?? null;
+  }
+}
 
 function runVersion(name: BinName, path: string): Promise<string | null> {
   return new Promise((resolve) => {
-    execFile(path, [VERSION_FLAG[name]], { timeout: 10000, windowsHide: true }, (err, stdout) => {
-      const first = err ? '' : (stdout.split(/\r?\n/u)[0]?.trim() ?? '');
-      resolve(first === '' ? null : first);
+    execFile(path, [VERSION_FLAG[name]], { timeout: VERSION_TIMEOUT_MS, windowsHide: true }, (err, stdout) => {
+      resolve(err ? null : stdout);
     });
   });
 }
@@ -85,12 +130,82 @@ function knownWriteFailure(name: BinName, err: unknown): Error | null {
   return null;
 }
 
-/** Removes a file and never throws: a failed cleanup must not hide the error that caused it. */
-function removeQuietly(path: string): void {
-  try {
-    rmSync(path, { force: true });
-  } catch {
-    // A leftover beats a thrown error that replaces the real one.
+function entryId(stat: BigIntStats, kind: 'directory' | 'file'): string {
+  if (!stat.dev || !stat.ino || !(kind === 'directory' ? stat.isDirectory() : stat.isFile())) {
+    throw Error('Cannot verify install staging entry');
+  }
+  return String(stat.dev) + ':' + String(stat.ino);
+}
+
+const exclusiveWrite = (path: string): Writable => createWriteStream(path, { flags: 'wx' });
+
+/** One attempt, on the same volume as the final rename. Never adopt a file on the strength of its name. */
+class InstallStage {
+  readonly dir: string;
+  private readonly id: string;
+  private readonly files = new Map<string, string>();
+
+  constructor(binDir: string) {
+    this.dir = mkdtempSync(join(binDir, 'install-'));
+    this.id = entryId(lstatSync(this.dir, { bigint: true }), 'directory');
+  }
+
+  private checkDirectory(): void {
+    if (entryId(lstatSync(this.dir, { bigint: true }), 'directory') !== this.id) throw Error('Install directory replaced');
+  }
+
+  open(path: string, create = exclusiveWrite): Writable {
+    this.checkDirectory();
+    const stream = create(path);
+    // Only an exclusive open succeeds here. Record the handle's ID, even if a later write fails.
+    stream.once('open', (fd: number) => {
+      try {
+        this.files.set(path, entryId(fstatSync(fd, { bigint: true }), 'file'));
+      } catch {
+        stream.destroy(Error('Cannot verify install file'));
+      }
+    });
+    return stream;
+  }
+
+  verified(path: string): string {
+    this.checkDirectory();
+    if (entryId(lstatSync(path, { bigint: true }), 'file') !== this.files.get(path)) throw Error('Install file replaced');
+    return path;
+  }
+
+  /** Create the candidate name only after verifying the download. A collision must never be replaced. */
+  candidate(path: string, destination: string): string {
+    linkSync(this.verified(path), destination);
+    this.files.set(destination, this.files.get(path)!);
+    return this.verified(destination);
+  }
+
+  promote(path: string, destination: string, previousId: string | null): void {
+    if (!previousId) {
+      // The destination was absent. Publish exclusively even if another file arrived during the request.
+      linkSync(this.verified(path), destination);
+      return;
+    }
+    if (entryId(lstatSync(destination, { bigint: true }), 'file') !== previousId) throw Error('Installed tool replaced');
+    renameSync(this.verified(path), destination);
+    this.files.delete(path);
+  }
+
+  cleanup(): void {
+    for (const path of this.files.keys()) {
+      try {
+        rmSync(this.verified(path));
+      } catch {
+        // A locked or replaced file stays behind. Never mask the original error.
+      }
+    }
+    try {
+      this.checkDirectory();
+      rmdirSync(this.dir);
+    } catch {
+      // Leave nonempty or unverified directories alone.
+    }
   }
 }
 
@@ -102,8 +217,16 @@ function removeQuietly(path: string): void {
 async function pipeTracked(
   source: Readable,
   middle: Transform[],
-  sink: Writable,
+  openSink: () => Writable,
+  signal: AbortSignal,
 ): Promise<null | { side: 'read' | 'write' | null; error: unknown }> {
+  let sink: Writable;
+  try {
+    sink = openSink();
+  } catch (error) {
+    source.destroy();
+    return { side: 'write', error };
+  }
   let side: 'read' | 'write' | null = null;
   source.on('error', () => {
     side ??= 'read';
@@ -112,15 +235,15 @@ async function pipeTracked(
     side ??= 'write';
   });
   try {
-    await pipeline(source, ...middle, sink);
+    await pipeline(source, ...middle, sink, { signal });
     return null;
   } catch (error) {
     return { side, error };
   }
 }
 
-/** Copies one named file out of a zip to `dest`. Nothing else in the archive touches the disk. */
-function extractMember(name: BinName, zipPath: string, member: string, dest: string): Promise<boolean> {
+/** Copies one named file out of a zip. Nothing else in the archive touches the disk. */
+function extractMember(name: BinName, zipPath: string, member: string, openSink: () => Writable, signal: AbortSignal): Promise<boolean> {
   return new Promise((resolve, reject) => {
     yauzl.open(zipPath, { lazyEntries: true }, (err, zip) => {
       if (err || !zip) return reject(err ?? new Error('cannot open archive'));
@@ -135,7 +258,7 @@ function extractMember(name: BinName, zipPath: string, member: string, dest: str
         found = true;
         zip.openReadStream(entry, (streamErr, stream) => {
           if (streamErr || !stream) return reject(streamErr ?? new Error('cannot read archive entry'));
-          pipeTracked(stream, [], createWriteStream(dest)).then((failure) => {
+          pipeTracked(stream, [], openSink, signal).then((failure) => {
             zip.close();
             if (failure === null) return resolve(true);
             // Only a failed write gets the readable text; a damaged archive keeps its own error.
@@ -164,6 +287,13 @@ export class Binaries {
   private readonly createWrite: (path: string) => Writable;
   /** Tail of the install requests; never rejects. */
   private chain: Promise<void> = Promise.resolve();
+  private readonly closing = new AbortController();
+
+  /** Stop new installs and drain the current attempt's cleanup within the app's quit deadline. */
+  shutdown(): Promise<void> {
+    this.closing.abort();
+    return this.chain;
+  }
 
   constructor(
     private readonly binDir: string,
@@ -172,18 +302,37 @@ export class Binaries {
     this.fetchImpl = opts.fetchImpl ?? fetch;
     this.versionOf = opts.versionOf ?? runVersion;
     this.aria2Sha256 = opts.aria2Sha256 ?? ARIA2_ZIP_SHA256;
-    this.createWrite = opts.createWrite ?? ((path) => createWriteStream(path));
+    this.createWrite = opts.createWrite ?? exclusiveWrite;
   }
 
   path(name: BinName): string {
     return join(this.binDir, `${name}.exe`);
   }
 
+  /** Bound the read even if the child never calls back after its timeout. */
+  private async readVersion(name: BinName, path: string): Promise<string | null> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const timeout = new Promise<null>((resolve) => {
+        timer = setTimeout(() => resolve(null), VERSION_TIMEOUT_MS);
+      });
+      const output = await Promise.race([this.versionOf(name, path), timeout]);
+      const first = output?.split(/\r?\n/u, 1)[0]?.trim();
+      return first && first.length <= 256 ? VERSION_LABEL[name].exec(first)?.[0] ?? null : null;
+    } catch {
+      // Both synchronous spawn failures and rejected reads leave the installation state intact.
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   async status(): Promise<BinStatus[]> {
     return Promise.all(
       NAMES.map(async (name) => {
-        const installed = existsSync(this.path(name));
-        return { name, installed, version: installed ? await this.versionOf(name, this.path(name)) : null };
+        const path = this.path(name);
+        const installed = existsSync(path);
+        return { name, installed, version: installed ? await this.readVersion(name, path) : null };
       }),
     );
   }
@@ -193,7 +342,10 @@ export class Binaries {
    * run does not block the next one; the caller still gets the failure.
    */
   private serialized<T>(task: () => Promise<T>): Promise<T> {
-    const result = this.chain.then(task);
+    const result = this.chain.then(() => {
+      this.closing.signal.throwIfAborted();
+      return task();
+    });
     this.chain = result.then(
       () => undefined,
       () => undefined,
@@ -210,46 +362,136 @@ export class Binaries {
     });
   }
 
+  /** Keep the original file identity across the version probe and the subsequent network requests. */
+  private async installedVersion(name: BinName) {
+    const path = this.path(name);
+    const stat = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+    if (!stat) return { local: null, previousId: null };
+    const previousId = entryId(stat, 'file');
+    const local = versionKey(name, await this.readVersion(name, path));
+    if (!local) throw new Error(`cannot compare the installed ${name} version`);
+    if (entryId(lstatSync(path, { bigint: true }), 'file') !== previousId) throw Error('Installed tool replaced');
+    return { local, previousId };
+  }
+
   /** Replaces yt-dlp with the latest release. A failed update leaves the current one in place. */
-  updateYtDlp(): Promise<string> {
+  updateYtDlp(idle: () => boolean = () => true): Promise<string> {
     return this.serialized(async () => {
-      await this.install('yt-dlp', () => undefined);
-      return (await this.versionOf('yt-dlp', this.path('yt-dlp'))) ?? 'unknown';
+      if (!idle()) throw new MaintenanceBusy();
+      const path = this.path('yt-dlp');
+      const current = await this.installedVersion('yt-dlp');
+      await this.install('yt-dlp', () => undefined, { ...current, idle });
+      return (await this.readVersion('yt-dlp', path)) ?? 'unknown';
     });
   }
 
-  private async install(name: BinName, onProgress: (name: BinName, pct: number) => void): Promise<void> {
+  /** Read only the official stable tag. A redirect is data to validate, never a URL to follow. */
+  async checkVideoUpdate(): Promise<'available' | 'current' | 'unknown'> {
+    const path = this.path('yt-dlp');
+    if (!existsSync(path)) return 'unknown';
+    const local = versionKey('yt-dlp', await this.readVersion('yt-dlp', path));
+    if (!local) return 'unknown';
+
+    const abort = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const timeout = new Promise<null>((resolve) => {
+        timer = setTimeout(() => {
+          abort.abort();
+          resolve(null);
+        }, VERSION_TIMEOUT_MS);
+      });
+      const request = this.fetchImpl('https://github.com/yt-dlp/yt-dlp/releases/latest', {
+        method: 'HEAD', redirect: 'manual', signal: abort.signal, credentials: 'omit', cache: 'no-store',
+      });
+      const result = await Promise.race([request, timeout]);
+      if (!result || result.status !== 302) return 'unknown';
+      const location = result.headers.get('location') ?? '';
+      const prefix = 'https://github.com/yt-dlp/yt-dlp/releases/tag/';
+      const tag = location.startsWith(prefix) && releaseDate(location.slice(prefix.length));
+      if (!tag) return 'unknown';
+      return newer(tag, local) ? 'available' : 'current';
+    } catch {
+      return 'unknown';
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /** Manual maintenance. Each verified replacement commits independently, in install order. */
+  updateComponents(idle: () => boolean = () => true): Promise<void> {
+    return this.serialized(async () => {
+      for (const name of NAMES) {
+        if (!idle()) throw new MaintenanceBusy();
+        const { local, previousId } = await this.installedVersion(name);
+        if (name === 'aria2c' && local) {
+          // The pin does not float with the release feed. Never replace the running pinned build.
+          const pin = /^aria2-(\d+\.\d+\.\d+)-/u.exec(SOURCES.aria2c.assetName)?.[1];
+          if (!pin) throw new Error('cannot determine the pinned aria2c version');
+          if (!newer(pin, local)) continue;
+        }
+        await this.install(name, () => undefined, { local, previousId, idle });
+      }
+    });
+  }
+
+  private async install(
+    name: BinName,
+    onProgress: (name: BinName, pct: number) => void,
+    maintenance?: { local: string | null; previousId: string | null; idle: () => boolean },
+  ): Promise<void> {
+    this.closing.signal.throwIfAborted();
     const source = SOURCES[name];
     if (source.checksumsUrl === null && this.aria2Sha256 === '') {
       throw new Error(`the ${name} checksum is not pinned, so it cannot be verified`);
     }
     mkdirSync(this.binDir, { recursive: true });
-    const download = join(this.binDir, `${name}.download`);
-    const staged = join(this.binDir, `${name}.exe.new`);
+    const destination = this.path(name);
+    const previousId = maintenance?.previousId ?? null;
+    const stage = new InstallStage(this.binDir);
+    const download = join(stage.dir, `${name}.download`);
+    const staged = join(stage.dir, `${name}.exe.new`);
 
     try {
-      const actual = await this.download(name, source.url, download, (pct) => onProgress(name, Math.min(99, pct)));
+      const actual = await this.download(name, source.url, () => stage.open(download, this.createWrite),
+        (pct) => onProgress(name, Math.min(99, pct)));
       const expected = source.checksumsUrl === null ? this.aria2Sha256 : await this.publishedChecksum(name, source);
       if (expected === null || expected.toLowerCase() !== actual) throw new ChecksumMismatch(name);
+      // The response hash cannot detect in-place edits while awaiting the checksum list.
+      // Re-read in bounded chunks before extracting, probing or promoting the staged file.
+      const stagedHash = createHash('sha256');
+      for await (const chunk of createReadStream(stage.verified(download), { signal: this.closing.signal })) stagedHash.update(chunk);
+      if (stagedHash.digest('hex') !== actual) throw new ChecksumMismatch(name);
 
-      if (source.member === null) {
-        renameSync(download, this.path(name));
-      } else {
-        if (!(await extractMember(name, download, source.member, staged))) {
-          throw new Error(`${source.member} was not found in the ${name} archive`);
+      if (source.member && !(await extractMember(name, stage.verified(download), source.member, () => stage.open(staged), this.closing.signal))) {
+        throw new Error(`${source.member} was not found in the ${name} archive`);
+      }
+      this.closing.signal.throwIfAborted();
+      const ready = source.member ? staged : download;
+      if (maintenance) {
+        // Probe only verified bytes, with an .exe suffix. A broken or older build must not
+        // displace a working installation. Initial setup is separate from versioned maintenance.
+        const candidate = stage.candidate(ready, join(stage.dir, `${name}.candidate.exe`));
+        const version = versionKey(name, await this.readVersion(name, candidate));
+        this.closing.signal.throwIfAborted();
+        if (!version) throw new Error(`cannot verify the new ${name} version`);
+        if (!maintenance.local || newer(version, maintenance.local)) {
+          // A transfer may have started during the network request. No await before the rename.
+          if (!maintenance.idle()) throw new MaintenanceBusy();
+          stage.promote(candidate, destination, previousId);
         }
-        renameSync(staged, this.path(name));
+      } else {
+        stage.promote(ready, destination, previousId);
       }
       onProgress(name, 100);
     } finally {
-      removeQuietly(download);
-      removeQuietly(staged);
+      stage.cleanup();
     }
   }
 
   /** Streams the asset to disk and returns its SHA-256. */
-  private async download(name: BinName, url: string, dest: string, onPct: (pct: number) => void): Promise<string> {
-    const res = await this.get(name, url);
+  private async download(name: BinName, url: string, openSink: () => Writable, onPct: (pct: number) => void): Promise<string> {
+    const res = await this.get(name, url, ASSET_TIMEOUT_MS);
     if (!res.body) throw new Error(`could not download ${name}: empty answer`);
     const total = Number(res.headers.get('content-length') ?? 0);
     const hash = createHash('sha256');
@@ -263,7 +505,7 @@ export class Binaries {
       },
     });
     const source = Readable.fromWeb(res.body as unknown as WebReadableStream<Uint8Array>);
-    const failure = await pipeTracked(source, [measure], this.createWrite(dest));
+    const failure = await pipeTracked(source, [measure], openSink, this.closing.signal);
     if (failure !== null) {
       if (failure.side === 'read') throw new Error(`could not download ${name}: the connection was lost`, { cause: failure.error });
       if (failure.side === 'write') {
@@ -276,7 +518,7 @@ export class Binaries {
   }
 
   private async publishedChecksum(name: BinName, source: Source): Promise<string | null> {
-    const text = await (await this.get(name, source.checksumsUrl as string)).text();
+    const text = await (await this.get(name, source.checksumsUrl as string, CHECKSUM_TIMEOUT_MS)).text();
     for (const line of text.split(/\r?\n/u)) {
       const [hash, file] = line.trim().split(/\s+/u);
       if (hash && file && file.replace(/^\*/u, '') === source.assetName && /^[0-9a-f]{64}$/iu.test(hash)) return hash;
@@ -284,10 +526,12 @@ export class Binaries {
     return null;
   }
 
-  private async get(name: BinName, url: string): Promise<Response> {
+  private async get(name: BinName, url: string, timeoutMs: number): Promise<Response> {
     let res: Response;
     try {
-      res = await this.fetchImpl(url, { redirect: 'follow' });
+      // Keep the deadline active through body consumption, including a stalled asset stream.
+      const signal = AbortSignal.any([this.closing.signal, AbortSignal.timeout(timeoutMs)]);
+      res = await this.fetchImpl(url, { redirect: 'follow', signal, credentials: 'omit' });
     } catch {
       throw new Error(`could not download ${name}: no connection`);
     }

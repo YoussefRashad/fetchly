@@ -1,0 +1,102 @@
+/* Style the closed controls only. Keep the native menus and system high contrast. */
+@media (forced-colors: none) {
+  .dialog.drawer label:has(> select) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    min-inline-size: 0;
+  }
+  .drawer select {
+    grid-area: 2 / 1;
+    appearance: none;
+    padding-inline-end: 34px;
+    cursor: pointer;
+  }
+  .drawer label:has(> select)::after {
+    content: '';
+    grid-area: 2 / 1;
+    place-self: center end;
+    margin-inline-end: 14px;
+    width: 7px;
+    height: 7px;
+    border: solid var(--muted);
+    border-width: 0 2px 2px 0;
+    transform: translateY(-2px) rotate(45deg);
+    pointer-events: none;
+  }
+  .dialog.drawer label.check:has(input) { gap: 8px; cursor: pointer; }
+  .drawer .check input[type='checkbox'] {
+    appearance: none;
+    flex: none;
+    display: grid;
+    place-items: center;
+    inline-size: 17px;
+    block-size: 17px;
+    margin: 0;
+    border: 1.5px solid var(--field);
+    border-radius: 4px;
+    cursor: pointer;
+  }
+  .drawer .check input:checked {
+    background: var(--accent);
+    border-color: var(--accent);
+  }
+  .drawer .check input:checked::after {
+    content: '';
+    width: 5px;
+    height: 10px;
+    border: solid var(--on-accent);
+    border-width: 0 2px 2px 0;
+    transform: translateY(-1px) rotate(45deg);
+  }
+  .drawer :is(select, .check input):hover { border-color: var(--accent); }
+}
+
+.drawer .speed-control {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+}
+.drawer .limit-presets {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(76px, 100%), 1fr));
+  gap: 2px;
+  background: var(--bg);
+  border: 1px solid var(--field);
+  border-radius: 10px;
+  padding: 3px;
+}
+.drawer .limit-presets button {
+  min-width: 0;
+  padding-inline: 2px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  white-space: nowrap;
+  background: transparent;
+  font-weight: 500;
+}
+.drawer .limit-presets button:hover { background: var(--surface); }
+.drawer .limit-presets button[aria-pressed='true'] {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
+  font-weight: 600;
+}
+.drawer .limit-presets button:focus-visible { z-index: 1; }
+.drawer .speed-control small { font-size: .94rem; line-height: 1.45; }
+.drawer .limit-custom {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 4px 12px;
+}
+.drawer .limit-custom input { width: 100%; }
+.drawer .limit-custom input[aria-invalid='true'] { border-color: var(--bad); }
+.drawer .limit-custom small { padding-block-end: 6px; }
+.drawer .limit-custom [role='alert'] { grid-column: 1 / -1; padding: 0; color: var(--bad); }
+@media (forced-colors: active) {
+  .drawer .limit-presets button[aria-pressed='true'] {
+    border-color: Highlight;
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+}

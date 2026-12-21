@@ -1,4 +1,4 @@
-import { writeFileSync } from 'node:fs';
+import { lstatSync, writeFileSync } from 'node:fs';
 import { extname } from 'node:path';
 
 /**
@@ -50,6 +50,8 @@ export function markFromInternet(
 ): boolean {
   if ((opts.platform ?? process.platform) !== 'win32') return false;
   try {
+    // Creating an alternate stream on a missing path can also create an empty base file.
+    if (!lstatSync(path).isFile()) return false;
     (opts.write ?? ((p, d) => writeFileSync(p, d)))(`${path}:Zone.Identifier`, zoneIdentifier(url));
     return true;
   } catch {

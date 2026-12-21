@@ -15,7 +15,7 @@ Start from a clean profile for check 1: quit Fetchly from the tray and delete
 | 4 | Add the same video with **Best available**. | A second file named `… (2)`. On a video of 1080p or lower it is `.mp4` (H.264); on a 4K video it is `.mkv` (or `.mp4` if "Always save as mp4" is on). It plays. |
 | 5 | Add a video as **Audio only (mp3)**. | An `.mp3` that plays. |
 | 6 | Add a playlist of 5 or more, untick two, download. | A folder named after the playlist; files numbered by their playlist position (`01 - …`, `03 - …`); the group row counts `n / total`. |
-| 7 | Add a video whose title has Arabic text or characters like `: ? "`. | File is created with a readable name; the Arabic is intact. |
+| 7 | Add a video whose title has Arabic text or characters like `: ? "`. Run the local `names-ar` check under the shared lock with the scratch tools installed. | Download M4A and MP4 from the same Arabic title. Both decode. Verify the queue, Open, Open folder and Windows download marks point to the same two nonempty files with the original Arabic text. No extra files appear. |
 | 8 | Pause a large video at about 30%, wait, resume. | It continues from about 30%, not from 0. |
 | 9 | Pause a download, **Quit** from the tray, start the app, resume. | It continues from where it stopped. |
 | 10 | While a download runs, end `electron.exe`/Fetchly from Task Manager. Start the app. | The job is `paused`. Resume continues it. No `yt-dlp.exe` or `ffmpeg.exe` is left running from before. |
@@ -30,7 +30,7 @@ Start from a clean profile for check 1: quit Fetchly from the tray and delete
 | 19 | Close the window during a download. | The download continues; the tray icon is there; its tooltip shows the count; a notification appears when it finishes and clicking it opens the window. |
 | 20 | Tray menu: Pause all, Resume all, Open, Quit. | Each does what it says. After Quit no Fetchly, `aria2c.exe` or `yt-dlp.exe` process remains. Quit during "finishing…" leaves no yt-dlp or ffmpeg process; the job is `paused` at next start and Resume finishes it. |
 | 21 | Cancel a half-downloaded video, then look in the folder. | No `.part` or `.ytdl` leftovers for it; other files untouched. |
-| 22 | On a finished download: Open, Open folder, Delete file. | Opens in the default player; Explorer shows the file selected; Delete asks first and then removes the file. |
+| 22 | On a finished download: Open, Open folder, Delete file. | Opens in the default player; Explorer shows the file selected; In Pulse and Atlas, Delete file shows the name and folder separately in the app, including Arabic names and long paths. Cancel has focus. Escape keeps the file. Only explicit confirmation removes it. |
 | 23 | Settings → **Update yt-dlp**. | Shows the new version, or a clear error; downloading still works afterwards. |
 | 24 | Start the app a second time while it is running. | The existing window comes to the front; no second tray icon. |
 | 25 | Add a playlist item with **Best available** (the height check runs first). | The file follows the rule of check 4 for that item's height. Note the delay before the download starts. |
@@ -44,7 +44,7 @@ Start from a clean profile for check 1: quit Fetchly from the tray and delete
 | 32 | Kill Fetchly during a download, then start it. Repeat with the leftover-process check made to fail (your choice of method). | First run: no old tool process remains and Resume works. Second run: the cut-off banner shows, Resume is refused, and "They are gone" enables it. |
 | 33 | Press Pause all twice quickly, then Resume all, with file downloads running. | Each file download runs once. |
 | 34 | Pause a video during its download (no joining step) and look in Task Manager at once. | No `yt-dlp.exe` and no `ffmpeg.exe` from the app's folder remains. The stop counts as confirmed when yt-dlp has closed; an ffmpeg that outlives it is a finding. |
-| 35 | Delete file on a finished video that is open in a player. | The row stays with a reason. |
+| 35 | Confirm Delete file on a finished video that is open in a player and locked against deletion. | The row stays with a reason. |
 | 36 | Cancel a half-downloaded video from a site other than YouTube, then look in the folder. | Note any leftover files and their names. |
 | 37 | Add a playlist with a private item and a deleted item. | Each shows `skipped` with its own reason. |
 | 38 | In the packaged app (Electron's own Node), repeat the facts probed on Node 24.14.1: the leftover-process check at start, Delete file on a locked file, a tool install on a full or read-only folder, a file download when aria2 stops answering. | Each behaves as it did in the probe. |

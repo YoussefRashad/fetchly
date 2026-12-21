@@ -250,8 +250,8 @@ describe('styles.css (6.8)', () => {
   // C4's own checks of the new grid are in rowSources.test.ts.
   it.each([
     '(width < 900px)',
-    'grid-template-columns: 1fr auto 1fr auto',
-    'grid-template-columns: 224px minmax(0, 1fr)',
+    'grid-template-columns: auto auto 1fr auto',
+    'grid-template-columns: repeat(auto-fill, minmax(min(100%, 252px), 1fr))',
     '--name-min: 98px',
     '(max-width: 800px)',
     'html[data-hidden]',
@@ -298,7 +298,7 @@ describe('styles.css (beyond 6.8: 4.8 and section 5): the pause rule, the rail a
   // Pulse replaces C3's 148/56px side rail. Filters now keep visible labels at narrow widths.
   it('puts the controls in a top rail and the queue in a flexible frame', () => {
     const styles = outsideMedia(css());
-    expect(styles).toContain('grid-template-columns: 1fr auto 1fr auto');
+    expect(styles).toContain('grid-template-columns: auto auto 1fr auto');
     expect(styles).not.toContain('grid-template-columns: 148px minmax(0, 1fr)');
     expect(styles).not.toContain('grid-template-columns: 56px minmax(0, 1fr)');
     expect(styles).toContain('.rail-filters { flex-wrap: wrap;');
@@ -460,7 +460,7 @@ describe('components/SettingsDialog.tsx (beyond 6.8: 4.7): every heading, the mo
   });
 
   it('takes initialSection as an optional prop that may be null', () => {
-    expect(propNames(SRC + 'components/SettingsDialog.tsx').sort()).toEqual(['inert', 'initialSection', 'onClose', 'onNotice', 'onSaved', 'settings']);
+    expect(propNames(SRC + 'components/SettingsDialog.tsx').sort()).toEqual(['inert', 'initialSection', 'onClose', 'onNotice', 'onPendingSave', 'onPreviewLanguage', 'onSaved', 'pendingSave', 'settings', 'updates']);
     expect(source()).toMatch(/initialSection\?\s*:\s*SettingsSection\s*\|\s*null/);
   });
 
@@ -499,7 +499,7 @@ describe('components/Rail.tsx (beyond 6.8: 4.2)', () => {
   });
 
   it('keeps filter selection separate from the top controls and Settings', () => {
-    expect(propNames(SRC + 'components/Rail.tsx').sort()).toEqual(['children', 'inert', 'onOpenSettings']);
+    expect(propNames(SRC + 'components/Rail.tsx').sort()).toEqual(['children', 'inert', 'onOpenSettings', 'settingsDisabled', 'updateAvailable']);
     expect(code(SRC + 'components/Rail.tsx')).toContain('QueueFilters({ filter, counts, onFilter }: FilterProps)');
   });
 
@@ -525,8 +525,8 @@ describe('components/Banners.tsx (beyond 6.8: 4.5)', () => {
     expect(source()).toContain(needle);
   });
 
-  it('takes exactly banners, pending, message, onAction, onOpenSettings and onCloseMessage', () => {
-    expect(propNames(SRC + 'components/Banners.tsx').sort()).toEqual(['banners', 'message', 'onAction', 'onCloseMessage', 'onOpenSettings', 'pending']);
+  it('takes a separate settings lock alongside banner state and callbacks', () => {
+    expect(propNames(SRC + 'components/Banners.tsx').sort()).toEqual(['banners', 'message', 'onAction', 'onCloseMessage', 'onOpenSettings', 'pending', 'settingsDisabled']);
   });
 
   it('shows the transient message only when it is truthy, and draws nothing without banners and message', () => {
@@ -541,7 +541,8 @@ describe('components/Banners.tsx (beyond 6.8: 4.5)', () => {
     const start = text.lastIndexOf('<button', at);
     expect(start, 'a <button before S.openSettings').toBeGreaterThan(-1);
     const button = text.slice(start, at);
-    expect(button).not.toContain('disabled');
+    expect(button).toContain('disabled={settingsDisabled}');
+    expect(button).not.toContain('pending');
     expect(button).not.toContain('onAction');
     expect(button).toContain('onOpenSettings(');
   });
@@ -558,9 +559,11 @@ describe('components/UrlBar.tsx (beyond 6.8: 4.4)', () => {
     expect(source()).toContain(needle);
   });
 
-  // Pulse adds the draft and its updater to A3's hand-off props and C3's shortcut.
-  it('takes the App-owned draft, probe callbacks and shortcut flag', () => {
-    expect(propNames(SRC + 'components/UrlBar.tsx').sort()).toEqual(['draft', 'onProbeEnd', 'onProbeStart', 'onProbed', 'setDraft', 'shortcutEnabled']);
+  it('takes the App-owned draft, probe callbacks and separate single and batch inspection state', () => {
+    expect(propNames(SRC + 'components/UrlBar.tsx').sort()).toEqual([
+      'defaultQuality', 'draft', 'held', 'inspectQueue', 'inspection', 'onProbeEnd', 'onProbeStart', 'onProbed', 'onReview',
+      'pasteIssue', 'resumeReview', 'reviewRevision', 'setDraft', 'shortcutEnabled', 'single', 'uncertainUrl',
+    ]);
     expect(code(SRC + 'App.tsx')).toMatch(/<UrlBar\b[^>]*draft=\{draft\}[^>]*setDraft=\{setDraft\}/);
   });
 
@@ -628,9 +631,11 @@ describe('components/SummaryStrip.tsx (beyond 6.8: 4.3)', () => {
 describe('App.tsx (beyond 6.8: 4.1, 4.4 and section 5)', () => {
   const source = (): string => code(SRC + 'App.tsx');
 
-  it('opens Settings from the rail with no section and from the banner through sectionForOpens, never through runBannerAction', () => {
-    expect(source()).toMatch(/setSettingsAt\(\s*\{\s*section:\s*null\s*\}\s*\)/);
-    expect(source()).toMatch(/setSettingsAt\(\s*\{\s*section:\s*sectionForOpens\(/);
+  it('uses the tools section from the rail only for available updates and from the banner through sectionForOpens, never through runBannerAction', () => {
+    expect(source()).toContain("onOpenSettings={() => requestSettings(updates.available ? 'tools' : null)}");
+    expect(source()).toContain('onOpenSettings={(opens) => requestSettings(sectionForOpens(opens))}');
+    expect(source()).toContain('const settingsDisabled = saveLocked || docked || dock.moving;');
+    expect(source()).toContain('if (!settingsDisabled) setSettingsAt({ section });');
   });
 
   it('closes the dialog with setSettingsAt(null) and hands the section to it as initialSection', () => {
@@ -643,7 +648,8 @@ describe('App.tsx (beyond 6.8: 4.1, 4.4 and section 5)', () => {
   });
 
   it('turns Ctrl+L off while the Add dialog or Settings is open', () => {
-    expect(source()).toMatch(/shortcutEnabled=\{[^}]*adding[^}]*settingsAt[^}]*\}/);
+    expect(source()).toContain('dialogOpen = settingsAt !== null || adding !== null || batch.visible');
+    expect(source()).toContain('shortcutEnabled={!dialogOpen && !docked && !dock.moving}');
   });
 
   it('wraps the list in ShowAllContext with the memoised showAll, which sets the filter to all and focuses the first rail item', () => {

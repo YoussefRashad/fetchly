@@ -126,6 +126,24 @@ function realKey(at: Located & { kind: 'found' }): string {
 }
 
 /**
+ * Queue reservations must follow junctions, mapped drives and missing subfolders. Always retain the
+ * lexical key, even for old jobs on offline volumes. Scope this cache to one scan: folder identities
+ * can change between requests. This is not an authorization check (use isReservedDir for that).
+ */
+export function directoryKeys(fs: DirFs = nodeDirFs): (dir: string) => readonly string[] {
+  const cache = new Map<string, readonly string[]>();
+  return (dir) => {
+    const cached = cache.get(dir);
+    if (cached) return cached;
+    const keys = [dirKey(dir)];
+    const at = locate(dir, fs);
+    if (at.kind === 'found') keys.push(realKey(at), `id:${at.dev}:${at.ino}:${at.missing.join('\\')}`);
+    cache.set(dir, keys);
+    return keys;
+  };
+}
+
+/**
  * Review A5-09: whether `dir` is, or may be, the reserved cookie folder. Fail closed: true when the spellings match,
  * when both name the same folder on disk (same final path, or the same volume and file id of the nearest existing
  * ancestor with the same missing parts, which also catches a UNC share of a local folder, S2), and when the identity
@@ -235,6 +253,39 @@ export function makeDownloadDir(dir: string, reserved: string, fs: MakeFs = node
   const now = plan(dir, reserved, fs);
   if (now === null || now.names.length > 0 || dirKey(now.real) !== dirKey(at)) return 'refused';
   return 'made';
+}
+
+/**
+ * Exclude the installer tree even via a junction or another drive spelling. Compare missing names
+ * under their nearest existing folder too. Stored destinations can contain literal $ and %.
+ */
+export function touchesToolDir(dir: string, binDir: string, fs: DirFs = nodeDirFs): boolean {
+  const tools = locate(binDir, fs);
+  const target = locate(dir, fs);
+  if (tools.kind === 'unknown' || target.kind === 'unknown') return true;
+  const root = realKey(tools);
+  const path = realKey(target);
+  if (path === root || path.startsWith(root + '\\')) return true;
+  if (target.dev !== tools.dev) return false;
+  if (target.ino === tools.ino) return tools.missing.every((part, i) => target.missing[i] === part);
+  if (tools.missing.length > 0) return false;
+
+  // A share or mapped drive can give a child a different final path. Walk its existing
+  // parents on this volume by ID. Never guess when an ancestor cannot be identified.
+  let at = target.real;
+  for (;;) {
+    const parent = win32.dirname(at);
+    if (at === parent) return false;
+    try {
+      const entry = fs.stat(parent);
+      if (!entry.isDirectory() || !entry.dev || !entry.ino) return true;
+      if (entry.dev !== tools.dev) return false;
+      if (entry.ino === tools.ino) return true;
+    } catch {
+      return true;
+    }
+    at = parent;
+  }
 }
 
 /** The files Fetchly's store writes in its data folder, with the staging copy `writeAtomic` renames over each. */

@@ -16,32 +16,33 @@ async function waitForVoices(page, expected) {
   assert.deepEqual(await counts(page), [1, expected]);
 }
 
+// Register before the first navigation so even startup regressions cannot open a real audio device.
+export function offlineAudio() {
+  const audio = window.testAudio = { contexts: 0, voices: 0 };
+  window.AudioContext = class {
+    constructor() {
+      audio.contexts++;
+      this.graph = new window.OfflineAudioContext(1, 24000, 48000);
+      this.destination = this.graph.destination;
+      this.currentTime = 0;
+      this.state = 'suspended';
+      audio.render = async () => {
+        const samples = (await this.graph.startRendering()).getChannelData(0);
+        return samples.reduce((peak, sample) => Math.max(peak, Math.abs(sample)), 0);
+      };
+    }
+    async resume() { this.state = 'running'; }
+    createGain() { return this.graph.createGain(); }
+    createOscillator() {
+      audio.voices++;
+      return this.graph.createOscillator();
+    }
+    async close() { this.state = 'closed'; }
+  };
+}
+
 async function prepare(page) {
-  // Install before startup. No real audio device is opened, even on a regression in gesture handling.
-  await page.addInitScript(() => {
-    const audio = window.testAudio = { contexts: 0, voices: 0 };
-    window.AudioContext = class {
-      constructor() {
-        audio.contexts++;
-        this.graph = new window.OfflineAudioContext(1, 24000, 48000);
-        this.destination = this.graph.destination;
-        this.currentTime = 0;
-        this.state = 'suspended';
-        audio.render = async () => {
-          const samples = (await this.graph.startRendering()).getChannelData(0);
-          return samples.reduce((peak, sample) => Math.max(peak, Math.abs(sample)), 0);
-        };
-      }
-      async resume() { this.state = 'running'; }
-      createGain() { return this.graph.createGain(); }
-      createOscillator() {
-        audio.voices++;
-        return this.graph.createOscillator();
-      }
-      async close() { this.state = 'closed'; }
-    };
-  });
-  await page.reload();
+  assert.ok(await page.evaluate(() => !!window.testAudio), 'Offline audio must be installed on first navigation');
   await toggle(page).waitFor();
   assert.equal(await toggle(page).getAttribute('aria-pressed'), 'false');
   assert.deepEqual(await counts(page), [0, 0]);

@@ -93,7 +93,75 @@ export async function open(dir, settings = {}, { keepJobs = false, freshDir = tr
   return ctx;
 }
 
+/** Check the actual on-disk target before accepting the in-app prompt in the scratch profile. */
+export async function confirmFileDeletion(ctx, done) {
+  if (done.state !== 'done' || done.dir !== ctx.dir || !done.fileName || /[\\/]/u.test(done.fileName)) {
+    throw new Error('Unexpected deletion target');
+  }
+  const { page } = ctx;
+  await jobButton(page, done, 'Delete file');
+  const dialog = page.getByRole('alertdialog');
+  await dialog.waitFor();
+  const text = await dialog.innerText();
+  if (!text.includes(done.fileName) || !text.includes(done.dir) || /[\u2066-\u2069]/u.test(text)) {
+    throw new Error('Incorrect file name or folder in the deletion prompt');
+  }
+  const cancel = dialog.getByRole('button', { name: 'Cancel', exact: true });
+  if (!(await cancel.evaluate(node => node === node.ownerDocument.activeElement))) {
+    throw new Error('Cancel must have initial focus');
+  }
+  await clickButton(dialog, 'Delete file');
+  await dialog.waitFor({ state: 'hidden' });
+}
+
+/** Exercise the actual tool stdout, the saved queue and the filesystem together. */
+export async function arabicMedia(ctx, clip, title = 'تجربة تنزيل بالعربي') {
+  const srv = await localServer({
+    '/video.html': {
+      type: 'text/html; charset=utf-8',
+      body: `<!doctype html><title>${title}</title><video controls src="/clip.mp4"></video>`,
+    },
+    '/clip.mp4': { type: 'video/mp4', body: () => readFileSync(clip) },
+  });
+  try {
+    const names = [];
+    for (const [quality, extension] of [['audio:m4a', '.m4a'], ['best', '.mp4']]) {
+      const job = await addOne(ctx.page, srv.base + '/video.html', quality);
+      const completed = await waitJob(ctx.page, ended(job.id), { timeout: 60000 });
+      const name = completed.fileName;
+      if (completed.state !== 'done' || !name?.includes(title) || !name.endsWith(extension) ||
+          /[\\/]/u.test(name)) return fail('Missing or altered Arabic media name');
+      const target = join(ctx.dir, name);
+      if (!statSync(target).size || !(await decodes(target)).ok) return fail('Empty or undecodable output');
+      if (!statSync(target + ':Zone.Identifier').size) return fail('Missing Windows download mark');
+      for (const [action, expected] of [['openFile', 'shell.openPath'], ['openFolder', 'shell.showItemInFolder']]) {
+        const ok = await ctx.page.evaluate(async ([method, id]) => (await window.fetchly[method](id)).ok, [action, job.id]);
+        const last = await ctx.app.evaluate(() => globalThis.__e2e.calls.at(-1));
+        if (!ok || last?.name !== expected || last.args[0] !== target) return fail('Shell command targeted another file');
+      }
+      names.push(name);
+    }
+    const files = await listFiles(ctx.dir);
+    if (files.length !== 2 || !names.every(name => files.includes(name))) return fail('Unexpected extra media or placeholder');
+    return pass('Arabic MP4 and M4A decoded, queue, Windows marks and shell targets agree, exactly two files.');
+  } finally {
+    await srv.close();
+  }
+}
+
 const base = {
+  'names-ar': {
+    title: 'Arabic file names and download marks on NTFS (local fixture)',
+    async run() {
+      const serveDir = join(E2E_DIR, 'serve');
+      mkdirSync(serveDir, { recursive: true });
+      const clip = join(serveDir, 'names-ar.mp4');
+      await makeClip(clip, ['-f', 'lavfi', '-i', 'testsrc2=size=320x180:rate=15',
+        '-f', 'lavfi', '-i', 'anullsrc=r=44100:cl=stereo', '-t', '2', '-c:v', 'libx264',
+        '-preset', 'ultrafast', '-c:a', 'aac']);
+      return arabicMedia(await open('names-ar'), clip);
+    },
+  },
   1: {
     title: 'clean profile + Install',
     timeoutMs: 20 * 60000,
@@ -480,28 +548,29 @@ Object.assign(base, {
       await rowOf(page, done).getByRole('button', { name: 'Open', exact: true }).click();
       await jobButton(page, done, 'Open folder');
       await sleep(1000);
-      await jobButton(page, done, 'Delete file');
+      await confirmFileDeletion(ctx, done);
       await waitFor(async () => !existsSync(file), { timeout: 15000, what: 'the file to be deleted' }).catch(() => undefined);
       const hook = (await hookState(ctx.app)).calls;
       const calls = hook.filter((c) => c.name.startsWith('shell.')).map((c) => `${c.name}(${rel(c.args[0])})`);
-      const asked = hook.filter((c) => c.name === 'dialog.showMessageBox').map((c) => `${c.args[0].kind} "${c.args[0].message}" [${c.args[0].buttons}] -> ${c.args[0].buttons[c.args[0].response]}`);
+      const nativeConfirm = hook.some((c) => c.name === 'dialog.showMessageBox' && c.args[0].kind === 'window.confirm');
       const gone = !existsSync(file);
       const row = (await jobs(page)).some((j) => j.id === job.id);
       const ok =
-        calls.includes(`shell.openPath(${rel(file)})`) && calls.includes(`shell.showItemInFolder(${rel(file)})`) && asked.length === 1 && gone && !row;
-      const ev = `calls (stubbed, nothing opened): ${calls.join('; ')}; Delete asked first: ${asked.join('; ')}; file deleted: ${gone}; row still listed: ${row}`;
+        calls.includes(`shell.openPath(${rel(file)})`) && calls.includes(`shell.showItemInFolder(${rel(file)})`) && !nativeConfirm && gone && !row;
+      const ev = `calls (stubbed, nothing opened): ${calls.join('; ')}. In-app delete confirmed with Cancel focused first. File deleted ${gone}. Row still listed ${row}.`;
       return ok ? pass(ev) : fail(ev);
     },
   },
 
   23: {
-    title: 'Settings -> Update yt-dlp',
+    title: 'Settings -> Update video support',
     async run() {
       const { page } = await open('c23');
       await openSettings(page);
       const dialog = page.locator('.dialog');
+      await dialog.locator('.update-details summary').click();
       const before = (await dialog.locator('ul.tools li').first().textContent())?.trim();
-      await clickButton(dialog, 'Update yt-dlp');
+      await clickButton(dialog, 'Update video support');
       const note = await waitFor(async () => (await dialog.locator('p.note').count()) > 0 && (await dialog.locator('p.note').textContent()), { timeout: 180000, what: 'the update result' });
       await sleep(1000);
       const after = (await dialog.locator('ul.tools li').first().textContent())?.trim();
@@ -510,7 +579,7 @@ Object.assign(base, {
       const r = await submitUrl(page, URLS.shortVideo);
       if (r.dialog) await clickButton(page.locator('.dialog'), 'Close');
       const ev = `before "${before}"; note "${note}"; after "${after}"; then a video link probe ${r.dialog ? 'opened the add dialog' : `failed: ${r.error}`}`;
-      return r.dialog && (/^yt-dlp is now /u.test(note) || note.length > 0) ? pass(ev) : fail(ev);
+      return r.dialog && note === 'Video support is ready.' ? pass(ev) : fail(ev);
     },
   },
 });
@@ -973,7 +1042,7 @@ Object.assign(base, {
         },
         { timeout: 15000, interval: 200, what: 'the file to be locked' },
       );
-      await jobButton(page, done, 'Delete file');
+      await confirmFileDeletion(ctx, done);
       await sleep(3000);
       const row = (await jobs(page)).find((j) => j.id === job.id);
       const msg = await messageShown(page);
@@ -1122,7 +1191,7 @@ Object.assign(base, {
       if (end.state !== 'done') return fail(`ended ${end.state}: ${end.reason}`);
       const files = await listFiles(end.dir);
       const ok = existsSync(join(end.dir, end.fileName)) && /Caminandes 2/u.test(end.fileName) && /Gran Dillama/u.test(end.fileName);
-      const ev = `title ${JSON.stringify(end.title)} -> file "${end.fileName}" (folder: ${files.join(', ')}). Arabic text not covered: no openly licensed video with an Arabic title was used.`;
+      const ev = `title ${JSON.stringify(end.title)} -> file "${end.fileName}" (folder: ${files.join(', ')}). The separate names-ar check uses a generated clip with an Arabic title.`;
       return ok ? pass(ev) : fail(ev);
     },
   },
@@ -1517,7 +1586,7 @@ const NOT_RUN = {
 };
 
 export const CHECKS = {};
-const ALL_IDS = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11', '12', '13', '14', '15', '16', '17', '18', '19', '20', '21', '22', '23', '24', '25', '26', '27', '28a', '28b', '29', '30', '31', '32', '33', '34', '35', '36', '37', '38', '39', '40', '41', '42', '43', '44', '45', '46', '47', '48'];
+const ALL_IDS = ['names-ar', '1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11', '12', '13', '14', '15', '16', '17', '18', '19', '20', '21', '22', '23', '24', '25', '26', '27', '28a', '28b', '29', '30', '31', '32', '33', '34', '35', '36', '37', '38', '39', '40', '41', '42', '43', '44', '45', '46', '47', '48'];
 for (const id of ALL_IDS) {
   const impl = base[id];
   if (NOT_RUN[id]) CHECKS[id] = { notRun: NOT_RUN[id] };
@@ -1527,6 +1596,6 @@ for (const id of ALL_IDS) {
 
 /** Order for `all`: cheap checks first, then by cost. */
 export const ORDER = [
-  '2', '13', '15', '12', '45', '48', '24', '1', '3', '5', '11', '8', '9', '10', '21', '22', '23', '33', '34', '29', '28a', '28b', '30', '32', '18', '17', '6', '16', '37', '4', '39', '25', '27', '35', '44', '46', '47', '19', '40', '36', '26', '7', '20',
+  '2', '13', '15', '12', '45', '48', '24', '1', '3', '5', '11', '8', '9', '10', '21', '22', '23', '33', '34', '29', '28a', '28b', '30', '32', '18', '17', '6', '16', '37', '4', '39', '25', '27', '35', '44', '46', '47', '19', '40', '36', '26', 'names-ar', '7', '20',
   '14', '31', '38', '41', '42', '43',
 ];

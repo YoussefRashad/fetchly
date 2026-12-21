@@ -52,6 +52,14 @@ describe('playlist actions use every member in the current snapshot', () => {
     },
   );
 
+  it('does not assume a future state is unfinished or eligible for cleanup', () => {
+    const future = { ...paused, state: 'future' } as unknown as typeof paused;
+    expect(groupImpact([future], [], true)).toMatchObject({
+      hiddenUnfinished: 0, cleanupCandidates: 0, hiddenCleanupCandidates: 0,
+      completed: 0, skipped: 0, eligible: 0, interrupted: 0,
+    });
+  });
+
   it('failed-only cancellation may clean partials even though individual Remove keeps them', () => {
     expect(groupImpact([failed], [failed], false)).toMatchObject({
       hiddenUnfinished: 0, cleanupCandidates: 1, hiddenCleanupCandidates: 1, completed: 0, skipped: 0,

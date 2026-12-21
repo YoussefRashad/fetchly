@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { canApply } from '../../src/main/jobs/state';
 import { SoundSession, type SoundSink } from '../../src/renderer/src/model/sound';
 import { receiveStep } from '../../src/renderer/src/model/toasts';
 import type { CommandEvent } from '../../src/renderer/src/queueCommand';
@@ -16,9 +17,16 @@ const done = lone('done');
 const paused = lone('paused');
 const pause = { id: '0', kind: 'job', verb: 'pause', jobIds: ['0'] } as const;
 const resume = { ...pause, verb: 'resume' } as const;
+const groupPause = { kind: 'group', id: 'g', jobIds: ['0', '1'], verb: 'pause' } as const;
+// A snapshot may skip queued or probing after Resume. Keep this policy separate from Pause.
+const resumeTargets = {
+  queued: true, probing: true, downloading: true, paused: false,
+  merging: false, done: false, failed: false, skipped: false,
+} satisfies Record<JobState, boolean>;
+const states = Object.keys(resumeTargets) as JobState[];
 const tick = (ms = 500) => vi.advanceTimersByTimeAsync(ms);
 
-function setup() {
+function setup(now = () => performance.now()) {
   const sink = {
     resume: vi.fn<SoundSink['resume']>(async () => {}),
     play: vi.fn<SoundSink['play']>(),
@@ -30,7 +38,7 @@ function setup() {
   const sound = new SoundSession(sink, active, (delay, run) => {
     const id = setTimeout(run, delay);
     return () => clearTimeout(id);
-  }, status);
+  }, status, now);
   function receive(prev = running, next = done, marks = new Set<string>()) {
     const { events } = receiveStep(prev, next, marks);
     sound.receive(prev, next, events);
@@ -97,6 +105,118 @@ describe('completion cues use the already filtered visual events', () => {
 });
 
 describe('local commands', () => {
+  it.each(states)('matches queue Pause eligibility from %s', async state => {
+    const { sound, command, receive, sink } = setup();
+    await sound.toggle();
+    const before = lone(state);
+    command(pause);
+    command(pause, 'accepted');
+    receive(before, paused);
+    await tick();
+    expect(sink.play.mock.calls).toEqual(canApply(before.jobs[0]!, 'pause') ? [['pause']] : []);
+  });
+
+  it.each(states)('accepts only expected Resume targets from paused to %s', async state => {
+    const { sound, command, receive, sink } = setup();
+    await sound.toggle();
+    command(resume);
+    command(resume, 'accepted');
+    receive(paused, lone(state));
+    await tick(0);
+    expect(sink.play.mock.calls).toEqual(resumeTargets[state] ? [['resume']] : []);
+  });
+
+  it('keeps a playlist Pause while another failed member retries before the stop settles', async () => {
+    const { sound, command, receive, sink } = setup();
+    await sound.toggle();
+    const retry = { ...pause, id: '1', jobIds: ['1'], verb: 'retry' } as const;
+    command(groupPause);
+    command(retry);
+    command(retry, 'accepted');
+    receive(list('downloading', 'failed'), list('downloading', 'queued'));
+    receive(list('downloading', 'queued'), list('paused', 'queued'));
+    command(groupPause, 'accepted');
+    await tick();
+    expect(sink.play.mock.calls).toEqual([['pause']]);
+  });
+
+  it('withdraws only the superseded observation while audio resumes', async () => {
+    const { sound, command, receive, sink } = setup();
+    await sound.toggle();
+    command(groupPause);
+    command(groupPause, 'accepted');
+    receive(list('downloading', 'downloading'), list('paused', 'downloading'));
+    command(resume);
+    await tick();
+    expect(sink.play).not.toHaveBeenCalled();
+    receive(list('paused', 'downloading'), list('paused', 'paused'));
+    await tick();
+    expect(sink.play.mock.calls).toEqual([['pause']]);
+  });
+
+  it.each(['openFile', 'openFolder'] as const)('does not supersede a pending cue on %s', async verb => {
+    const { sound, command, receive, sink } = setup();
+    await sound.toggle();
+    command(pause);
+    receive(running, paused);
+    command({ ...pause, verb });
+    command(pause, 'accepted');
+    await tick();
+    expect(sink.play.mock.calls).toEqual([['pause']]);
+  });
+
+  it.each([4000, 10_000])('counts %i ms spent preparing a playlist against the cue deadline', async elapsed => {
+    let now = 100;
+    const { sound, command, receive, sink } = setup(() => now);
+    await sound.toggle();
+    const slow = {
+      ...groupPause,
+      get jobIds() {
+        now = 100 + elapsed;
+        return groupPause.jobIds;
+      },
+    };
+    command(slow);
+    now = 10_100;
+    command(slow, 'accepted');
+    receive(list('downloading', 'downloading'), list('paused', 'paused'));
+    await tick(0);
+    expect(sink.play).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('releases an unconfirmed intent when the remaining preparation budget runs out', async () => {
+    let now = 0;
+    const { sound, command } = setup(() => now);
+    await sound.toggle();
+    command({
+      ...groupPause,
+      get jobIds() {
+        now = 4000;
+        return groupPause.jobIds;
+      },
+    });
+    await tick(5999);
+    expect(vi.getTimerCount()).toBe(1);
+    await tick(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each(['IPC', 'snapshot', 'audio'])('expires before late %s even if the timer is delayed', async late => {
+    let now = 123;
+    const { sound, command, receive, sink } = setup(() => now);
+    await sound.toggle();
+    command(pause);
+    if (late !== 'IPC') command(pause, 'accepted');
+    if (late !== 'snapshot') receive(running, paused);
+    now += 10_000;
+    if (late === 'IPC') command(pause, 'accepted');
+    if (late === 'snapshot') receive(running, paused);
+    await tick(0);
+    expect(sink.play).not.toHaveBeenCalled();
+    expect(sink.resume).toHaveBeenCalledTimes(late === 'audio' ? 2 : 1);
+  });
+
   it.each([true, false])('waits for both sources and plays once, IPC first = %s', async first => {
     const { sound, receive, command, sink } = setup();
     await sound.toggle();

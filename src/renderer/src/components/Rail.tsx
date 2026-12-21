@@ -14,6 +14,8 @@ interface FilterProps {
 interface Props {
   children: ReactNode;
   onOpenSettings(): void;
+  settingsDisabled?: boolean;
+  updateAvailable?: boolean;
   /** True while a dialog is open: the rail can then take no focus and no click. */
   inert: boolean;
 }
@@ -21,7 +23,7 @@ interface Props {
 /**
  * Keep navigation outside the scrollable queue and the filter order after the link field.
  */
-export function Rail({ children, onOpenSettings, inert }: Props) {
+export function Rail({ children, onOpenSettings, inert, settingsDisabled, updateAvailable }: Props) {
   return (
     <nav className="rail" aria-label={S.railLabel} inert={inert}>
       <div className="rail-brand">
@@ -29,8 +31,8 @@ export function Rail({ children, onOpenSettings, inert }: Props) {
         <span className="rail-name">{S.appName}</span>
       </div>
       {children}
-      <button type="button" className="rail-item rail-settings" aria-label={S.settings} title={S.settings} onClick={onOpenSettings}>
-        <Icon name="gear" size={20} />
+      <button type="button" className="rail-item rail-settings" disabled={settingsDisabled} aria-label={S.settings} aria-description={updateAvailable ? S.updates.badge : undefined} title={updateAvailable ? S.updates.badge : S.settings} data-update={updateAvailable || undefined} onClick={onOpenSettings}>
+        <Icon name="gear" size={19} /><span>{S.settings}</span>
       </button>
     </nav>
   );
@@ -39,7 +41,7 @@ export function Rail({ children, onOpenSettings, inert }: Props) {
 export function QueueFilters({ filter, counts, onFilter }: FilterProps) {
   return (
     <div className="queue-heading">
-      <h1>{S.downloads}</h1>
+      <h1 tabIndex={-1}>{S.downloads}</h1>
       <div className="rail-filters" role="group" aria-label={S.filterGroup}>
         {RAIL_ENTRIES.map(({ filter: f, icon }) => {
           const n = counts[f];
@@ -50,7 +52,7 @@ export function QueueFilters({ filter, counts, onFilter }: FilterProps) {
               className="rail-item"
               aria-pressed={f === filter}
               aria-label={S.filters[f]}
-              title={S.filters[f]}
+              title={f === 'downloading' ? S.downloadingFilterHint : S.filters[f]}
               aria-describedby={`rail-count-${f}`}
               onClick={() => onFilter(f)}
             >
@@ -60,7 +62,7 @@ export function QueueFilters({ filter, counts, onFilter }: FilterProps) {
                 <bdi dir="ltr">{countText(n)}</bdi>
               </span>
               <span className="sr-only" id={`rail-count-${f}`}>
-                {S.railCount(n)}
+                {S.railCount(n)}{f === 'downloading' && ` · ${S.downloadingFilterHint}`}
               </span>
             </button>
           );

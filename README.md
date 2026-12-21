@@ -2,12 +2,22 @@
 
 [![CI](https://github.com/YoussefRashad/fetchly/actions/workflows/ci.yml/badge.svg)](https://github.com/YoussefRashad/fetchly/actions/workflows/ci.yml)
 
-A download manager for Windows, built with Electron, React and TypeScript.
-Paste a link and Fetchly downloads a video, a whole playlist, or any direct
-file (PDF, zip, video file), with a choice of quality and pause/resume that
-survives closing the app or restarting the PC.
+Review a batch of links, choose video or audio quality and keep track of your downloads. Fetchly runs on Windows in English and Arabic. Resume supported transfers after restarting the app.
 
-![Fetchly downloading a playlist, a video and a direct file, with one download paused](docs/screenshots/downloads.png)
+**Public beta · 0.1.0-beta.1**
+
+[Find builds on GitHub Releases](https://github.com/YoussefRashad/fetchly/releases) · [Setup, checksums and limitations](docs/releases/v0.1.0-beta.1.md) · [Report a problem](https://github.com/YoussefRashad/fetchly/issues/new?template=beta-feedback.md)
+
+The Windows x64 Portable is unsigned. Windows may warn about the publisher. Check the release and file hash before running a preview. Existing installations share profile data with the Portable.
+
+![Pulse showing an active video transfer and completed files](docs/screenshots/beta-wide.png)
+
+<details>
+<summary>Browse the same downloads in Atlas</summary>
+
+![Atlas showing a video, archive and audio files in a gallery](docs/screenshots/beta-atlas.png)
+
+</details>
 
 Fetchly is a window, a queue and a process supervisor around three free
 tools that do the transfer work:
@@ -26,7 +36,57 @@ and lists such items as `skipped: protected`.
 - **Pulse and Atlas.** Pulse opens with live speed, running downloads, remaining size
   and time to finish. The totals cover the whole queue even when filtered. The
   decorative wave responds to speed. Atlas switches to a gallery of the same
-  downloads, with remembered media thumbnails or local file-type tiles.
+  downloads. Its summary sits above the cards so the gallery can show three
+  columns at 1120 pixels. Atlas shows saved media thumbnails when available. Otherwise it
+  uses bundled artwork for archives, audio, video and other files.
+  The dashboard starts collapsed in windows up to 550 pixels high. Use its
+  arrow to expand or collapse it. Fetchly remembers the two height ranges
+  separately while the window stays open.
+- **File actions.** Pulse and Atlas show the next action for each download,
+  such as Pause, Resume, Retry or Open. Hover over a control or focus it
+  with the keyboard for a hint. For more commands, use More actions (…),
+  right-click the row or card, or press Shift+F10 on a control. Use the arrow
+  keys to move through the menu and Escape to close it.
+- **Cancel and delete.** Choose Cancel in More actions to stop a transfer.
+  For completed files, Remove from list keeps the file on disk. Delete file
+  asks you to check the name and folder before deletion. Cancel has focus
+  by default in the confirmation dialog. Escape keeps the file.
+- **Link preview.** A single link shows a progress panel straight away.
+  Choose Stop check or press Escape to keep your text. For a plain
+  YouTube video URL, Fetchly can show a title and thumbnail while yt-dlp
+  checks the available qualities. Pick your preferred quality during the
+  check, then confirm it in Add. If the video tops out below your chosen
+  limit, Add shows Best available. The preview uses YouTube's oEmbed endpoint
+  with the video ID only. Successful video metadata for these links stays in
+  memory for up to 60 seconds. Playlists and links with extra parameters
+  skip this shortcut.
+- **Completion notifications.** Select an in-app notification to focus its
+  row or expand its playlist. For individual items, use Open or Open folder.
+  The close button dismisses the notification.
+- **Smart Paste.** Paste several HTTP or HTTPS links into the link field, one per
+  line. Review up to 50 nonempty lines and 64 KiB at once. The list shows the
+  host, source line and a format hint for common extensions. The hint comes
+  from the link and may differ from the actual file type. Repeated and invalid
+  entries stay out of the selection. Existing downloads and playlists need
+  explicit selection. Next and Then show the check order by source line.
+  Choose Check line to open Add for the highlighted link, or Skip line to
+  move on. Once the last valid link is added, the review closes even if
+  duplicate or invalid lines remain. Skipped, unchecked and unresolved links
+  stay available for review. Discard batch clears the entire review. Escape parks
+  the review for this window session. Check a skipped link to select it
+  again, or choose Restore skipped to bring back all eligible skipped links.
+  Select eligible includes these links too. For a plain ZIP link, Fetchly
+  can use the server's file headers to open Add without starting yt-dlp.
+- **Unconfirmed additions.** If Fetchly loses the reply to Add for a single
+  link or a batch, use Check queue to refresh the list. Skip the link if it
+  was added. Otherwise confirm the retry and review Add again. A failed
+  refresh keeps retry unavailable.
+- **Fetchly Dock.** Use the toolbar to open a compact window above other apps.
+  Hover or expand to control transfers or change the global speed limit.
+  Choose Keep expanded at the bottom to pin the list. Changing the limit can restart
+  active transfers. Drop text links on Dock to review them in the main window.
+  Choose Fetchly in compact mode or Open Fetchly when expanded to restore the
+  full queue. You can also use the tray.
 - **Motion and sound.** The motion control respects system reduction. Optional
   sounds for pause, resume and completion start muted and only play in the foreground.
   Windows notification sounds are independent. View, motion and sound choices last
@@ -41,16 +101,36 @@ and lists such items as `skipped: protected`.
   playlist. Partial data is kept, and an interrupted download continues
   after a crash or a reboot.
 - **A global speed limit**, shared across the running downloads and applied
-  to them without losing progress.
+  to them without losing progress. Settings and Dock offer Unlimited, 2, 5 or
+  10 MB/s. In Settings, choose Custom to enter an exact positive whole
+  number in KB/s (1 MB/s = 1024 KB/s). Choose Unlimited to remove the cap.
 - **Tray app.** Closing the window keeps downloads running; the tray tooltip
   shows how many are active.
 - **English or Arabic, light or dark.** Both follow Windows unless set in
-  Settings; Arabic is laid out right to left. Each download shows how much has
+  Settings. Preview language, direction and theme immediately. Save keeps the
+  changes. Cancel changes or Escape restores saved preferences. Speed, folders
+  and browser port wait for Save. Each download shows how much has
   arrived and, when known, its size (for a video, the size of the stream being
-  downloaded, marked `~`).
+  downloaded, marked `~`). When a new media download finishes, Fetchly
+  shows the measured size of the saved file. Older downloads may have no
+  recorded size. The Downloading filter includes queued jobs. The dashboard
+  and Dock count only transfers that are starting, downloading or finishing.
 - **One-time setup** that fetches the three tools from their official
-  release pages and verifies them by checksum, plus an in-app yt-dlp update
-  for when a site changes.
+  release pages and verifies them by checksum. If a site changes, choose
+  Settings → Updates → Update video support to install the latest yt-dlp.
+  This updates video support only. Expand Technical details for individual
+  versions. Use Refresh versions after a repair.
+- **Manual updates.** Settings → Updates → Check for updates reports the
+  latest stable Fetchly release and video support separately. A dot on
+  Settings takes you back to available updates for this session.
+  Save new Portable… verifies a newer Windows x64 build and saves a separate
+  copy in the folder you choose. Quit Fetchly before opening it. No release
+  is downloaded or launched automatically. Use an NTFS folder.
+  Update all components runs when transfers are idle and can download large
+  files. See [update sources and limits](docs/integrations/tool-downloads.md).
+- **Download folder recovery.** Fetchly keeps your saved folder if Windows
+  can't locate Downloads. Without a saved folder, choose one in Settings
+  or when adding a download.
 - **Browser hand-off.** In Chrome and Edge, a button over videos and a
   "Download with Fetchly" link menu send the link to Fetchly's add dialog (see
   *The extension* below).
@@ -169,6 +249,8 @@ temporary folder first, so it opens a few seconds slower than an installed
 app. The exe is not signed, so SmartScreen may warn. Its icon is drawn by
 `scripts/app-icon.mjs` during the build, so the repository holds no image file
 for it.
+
+For release checks, third-party notices, signing and distribution, see [Windows release preparation](docs/windows-release.md).
 
 The portable exe keeps its data where the other builds do, in
 `%APPDATA%\fetchly` (see the table below), not next to the exe. Moving or

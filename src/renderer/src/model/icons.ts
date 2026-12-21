@@ -27,7 +27,7 @@ export const ICON_NAMES = [
   'globe',
   'wrench',
   'errorCircle',
-  'pulse', 'atlas', 'motion', 'sound', 'muted', 'plus',
+  'pulse', 'atlas', 'motion', 'motionOff', 'sound', 'muted', 'plus',
 ] as const;
 
 export type IconName = (typeof ICON_NAMES)[number];
@@ -48,7 +48,7 @@ export const ICONS: Readonly<Record<IconName, readonly IconShape[]>> = {
   retry: [path('M18.75 12a6.75 6.75 0 1 1-1.95-4.8'), path('M18.75 3.75v4.5h-4.5')],
   trash: [path('M4.5 6.75h15'), path('M9.75 6.75V4.5h4.5v2.25'), path('M6.75 6.75l.75 13.5h9l.75-13.5'), path('M10.5 10.5v6M13.5 10.5v6')],
   folder: [path('M3 6.75h6l2.25 2.25H21v9.75H3z')],
-  gear: [circle(12, 12, 3.3), path('M12 2.25v3M12 18.75v3M2.25 12h3M18.75 12h3M5.1 5.1l2.1 2.1M16.8 16.8l2.1 2.1M5.1 18.9l2.1-2.1M16.8 7.2l2.1-2.1')],
+  gear: [circle(12, 12, 3.3), path('M10 2h4l.6 2.6 2.3 1.3 2.5-.7 2 3.5-1.9 1.9v2.8l1.9 1.9-2 3.5-2.5-.7-2.3 1.3L14 22h-4l-.6-2.6-2.3-1.3-2.5.7-2-3.5 1.9-1.9v-2.8L2.6 8.7l2-3.5 2.5.7 2.3-1.3Z')],
   chevronDown: [path('M6 9l6 6 6-6')],
   chevronEnd: [path('M9 6l6 6-6 6')],
   check: [path('M5.25 12.75l4.5 4.5 9-10.5')],
@@ -70,6 +70,7 @@ export const ICONS: Readonly<Record<IconName, readonly IconShape[]>> = {
   pulse: [path('M2 10v4M7 6v12M12 3v18M17 7v10M22 10v4')],
   atlas: [rect(3, 3, 7, 7, 1), rect(14, 3, 7, 7, 1), rect(3, 14, 7, 7, 1), rect(14, 14, 7, 7, 1)],
   motion: [path('M2 12h4l4-9 4 18 4-9h4')],
+  motionOff: [path('M2 12h4l1-2M9 6l1-3 1 5M13 16l1 5 1-3M17 14l1-2h4M3 3l18 18')],
   sound: [path('M3 9h4l5-5v16l-5-5H3zM16 8a6 6 0 0 1 0 8M19 5a10 10 0 0 1 0 14')],
   muted: [path('M3 9h4l5-5v16l-5-5H3zM16 9l6 6M16 15l6-6')],
   plus: [path('M4 12h16M12 4v16')],

@@ -4,6 +4,26 @@ import { ACTIVE } from './jobs/state';
 import type { Finished } from './jobs/queue';
 import { shellStrings } from './shellStrings';
 
+/** Combine recovery messages once, in the language active when the window asks. */
+export function startupNotice(
+  lang: () => Lang,
+  jobsAside: string | null,
+  pairingAside: string | null | undefined,
+  downloadDir: string,
+): () => string | null {
+  let consumed = false;
+  return () => {
+    if (consumed) return null;
+    consumed = true;
+    const t = shellStrings(lang());
+    const parts = [];
+    if (jobsAside !== null) parts.push(t.corruptNotice(jobsAside));
+    if (pairingAside !== undefined) parts.push(t.pairingNotice(pairingAside));
+    if (!downloadDir) parts.push(t.downloadsNotice);
+    return parts.length === 0 ? null : parts.join(' ');
+  };
+}
+
 /** The notification shown when a download or a whole playlist has nothing left to do. */
 export function finishedMessage(e: Finished, lang: Lang = 'en'): { title: string; body: string } {
   const t = shellStrings(lang);

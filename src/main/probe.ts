@@ -43,6 +43,8 @@ export type SpawnFn = (command: string, args: string[], options: SpawnOptions) =
 
 /** The optional parts of a probe run (plan 3.5). */
 export interface ProbeOptions {
+  /** Desktop Add and Smart Paste only. Allow a confirmed ZIP to skip the media process. */
+  preferDirectFile?: boolean;
   /** Sent to yt-dlp and to the plain-file request; each value is checked again and dropped when not valid. */
   headers?: ProbeHeaders | null;
   /** Aborting it ends the run by one kill, and ends the plain-file request. */
@@ -466,8 +468,13 @@ function nextHop(location: string, from: string): string | null {
   return next.href;
 }
 
+interface FileResponse {
+  res: Response;
+  finalUrl: string;
+}
+
 /**
- * Reads a plain file's name and size. `headers` are already sendable; `signal` aborts the request too;
+ * Reads a plain file's headers. `headers` are already sendable; `signal` aborts the request too;
  * `acceptFinalUrl`, when given, decides whether the final URL may become a job (Y19). Every failure is a ProbeError
  * with `fromFile: true` (A5 C17).
  * With `cookies` (A5 C16) redirects are followed by hand, at most MAX_REDIRECTS: each hop sends only the cookies a
@@ -475,14 +482,14 @@ function nextHop(location: string, from: string): string | null {
  * hop's body is cancelled; a `Location` that is not http(s) or holds userinfo is UNREACHABLE. The 20 s limit covers
  * every hop; the final hop's URL is the one checked and named. Without cookies the fetch follows redirects itself.
  */
-async function probeFile(
+async function requestFile(
   url: string,
   fetchImpl: typeof fetch,
   headers: ProbeHeaders,
   signal: AbortSignal | undefined,
   acceptFinalUrl: ((url: string) => boolean) | undefined,
   cookies: readonly WireCookie[] | null,
-): Promise<ProbeResult> {
+): Promise<FileResponse> {
   let res: Response;
   /** The URL of the last request made with cookies (the manual loop's final hop). */
   let hopUrl = url;
@@ -528,6 +535,10 @@ async function probeFile(
   if (acceptFinalUrl !== undefined && !acceptFinalUrl(finalUrl)) throw new ProbeError(UNREACHABLE, true);
 
   if (res.status !== 200 && res.status !== 206) throw new ProbeError(serverAnswered(res.status), true);
+  return { res, finalUrl };
+}
+
+function fileResult({ res, finalUrl }: FileResponse): Extract<ProbeResult, { kind: 'file' }> {
   if ((res.headers.get('content-type') ?? '').toLowerCase().startsWith('text/html')) {
     throw new ProbeError(WEB_PAGE, true);
   }
@@ -551,10 +562,20 @@ async function probeFile(
   };
 }
 
+/** Keep extension hand-offs and links with authentication or ambiguous routing on the media-first path. */
+function plainZipUrl(url: string, opts: ProbeOptions): boolean {
+  if (!opts.preferDirectFile || opts.signIn || opts.headers || opts.acceptFinalUrl || opts.cookieFiles) return false;
+  const parsed = new URL(url);
+  return (parsed.protocol === 'http:' || parsed.protocol === 'https:') && !parsed.username && !parsed.password &&
+    !parsed.search && !parsed.hash && /\/[^/]+\.zip$/iu.test(parsed.pathname);
+}
+
+const ZIP_TYPES = new Set(['application/zip', 'application/x-zip-compressed', 'application/octet-stream']);
+
 /**
  * Works out what a link is: a video, a playlist, or a plain file. Rejects with a ProbeError whose reason is shown to
- * the user. The yt-dlp run always settles within `timeoutMs` plus `opts.killGraceMs` (run); a plain-file request
- * after it has its own 20 s limit.
+ * the user. The yt-dlp run always settles within `timeoutMs` plus `opts.killGraceMs` (run). The plain-file request
+ * has its own 20 s limit, whether made before or after yt-dlp.
  * Given cookies (`opts.signIn`, A5): `fileOnly` runs the plain-file request alone; `chain` gives yt-dlp a cookie file
  * and both hand-overs to the plain-file request the cookies; a yt-dlp failure's reason is then safeReason's (an app
  * text, never the tool's own line).
@@ -568,8 +589,23 @@ export async function probeUrl(
 ): Promise<ProbeResult> {
   const headers = sendableHeaders(opts.headers ?? null);
   const cookies = opts.signIn?.cookies ?? null;
+  const request = () => requestFile(url, fetchImpl, headers, opts.signal, opts.acceptFinalUrl, cookies);
   // C16: the file probe was the tool that failed on pass 1, so pass 2 tries it alone, with no yt-dlp process.
-  if (opts.signIn?.tools === 'fileOnly') return probeFile(url, fetchImpl, headers, opts.signal, opts.acceptFinalUrl, cookies);
+  if (opts.signIn?.tools === 'fileOnly') return fileResult(await request());
+
+  // Ask the server once. A redirect, a different file type or an HTML page can still lead to a playable video.
+  // Keep these headers for either hand-over below, including the WEB_PAGE refusal if the tool finds no media.
+  let early: FileResponse | undefined;
+  if (plainZipUrl(url, opts)) {
+    if (opts.signal?.aborted) throw new ProbeError(STOPPED_EARLY);
+    early = await request();
+    if (opts.signal?.aborted) throw new ProbeError(STOPPED_EARLY);
+    const type = early.res.headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase();
+    if (!early.res.redirected && type && ZIP_TYPES.has(type)) {
+      const result = fileResult(early);
+      if (/\.zip$/iu.test(result.fileName)) return result;
+    }
+  }
   // A timeout, an output past the cap (the same every time, so not a "try again"), a missing yt-dlp, an abort and
   // a run that settled without `close` all reject here.
   const ran = await run(ytdlp, (cookiePath) => probeArgs(url, headers, cookiePath), timeoutMs, opts, cookies);
@@ -587,7 +623,7 @@ export async function probeUrl(
     if (errorLine !== null) evidence.push(errorLine);
     const text = evidence.join('\n');
     const { reason } = classifyError(text);
-    if (reason === 'unsupported site') return probeFile(url, fetchImpl, headers, opts.signal, opts.acceptFinalUrl, cookies);
+    if (reason === 'unsupported site') return fileResult(early ?? await request());
     // C17: a run given cookies may echo them in its own lines: only a matched rule's app text is kept, else SIGN_IN_HIDDEN.
     if (cookies !== null) throw new ProbeError(safeReason(text));
     // This text may be a tool's own line (classifyError's last `ERROR:` message). It reaches the add dialog raw; at the
@@ -606,7 +642,7 @@ export async function probeUrl(
     const o = info as Record<string, unknown>;
     // yt-dlp's generic extractor passes a plain file through; aria2 downloads those better.
     if (o['extractor'] === 'generic' && o['direct'] === true) {
-      return probeFile(url, fetchImpl, headers, opts.signal, opts.acceptFinalUrl, cookies);
+      return fileResult(early ?? await request());
     }
   }
   try {

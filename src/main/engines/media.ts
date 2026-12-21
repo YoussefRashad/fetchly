@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process';
-import { readdirSync, rmSync, statSync } from 'node:fs';
+import { lstatSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import type { WireCookie } from '../../shared/protocol';
 import type { Job } from '../../shared/types';
@@ -67,6 +67,24 @@ const PARTIAL_RESTS = [
 
 /** After `<baseName>`, the rest of a finished download's name. */
 const FINISHED_REST = /^\.(?:mp4|mkv|webm|m4a|mp3|opus|ogg|flac|wav|mov)$/iu;
+
+// Additional original containers yt-dlp can keep without merging or remuxing.
+// Require an explicit after_move report for these, never guess them during a scan.
+const ORIGINAL_MEDIA_EXT = /^\.(?:3gp|3g2|aac|aiff|asf|avi|flv|m2ts|m4v|mka|mpeg|mpg|oga|ogv|ts|vob|weba|wma|wmv)$/iu;
+
+interface SavedMedia {
+  fileName: string;
+  finalBytes: number;
+}
+
+function savedMedia(dir: string, fileName: string): SavedMedia | null {
+  try {
+    const info = lstatSync(join(dir, fileName));
+    return info.isFile() && info.size > 0 ? { fileName, finalBytes: info.size } : null;
+  } catch {
+    return null;
+  }
+}
 
 /** True when `fileName` begins with `baseName`, ignoring letter case (Windows names). */
 function startsWithBase(fileName: string, baseName: string): boolean {
@@ -489,8 +507,8 @@ export class MediaEngine implements Engine {
       if (stdoutBuf !== '') onLine(stdoutBuf);
       if (entry.stopping !== null) return release(null);
       if (code !== 0) return release({ jobId: job.id, type: 'error', ...classify(stderr, cookies) });
-      const done = file ?? this.findFinished(job);
-      if (done) return release({ jobId: job.id, type: 'done', fileName: basename(done.path), actualHeight: done.height });
+      const saved = this.findFinished(job, file);
+      if (saved) return release({ jobId: job.id, type: 'done', ...saved, actualHeight: file?.height ?? null });
       release({ jobId: job.id, type: 'error', outcome: 'failed', reason: 'finished without a file', retryable: false });
     });
   }
@@ -564,27 +582,32 @@ export class MediaEngine implements Engine {
   }
 
   /**
-   * yt-dlp exits cleanly without printing a path when the file was already downloaded.
-   * Only a regular file named exactly `<baseName>.<ext>` with a media extension counts
-   * (letter case ignored); of several, the first by lower-cased name.
+   * Treat after_move as an extension and height hint. On Windows the tool can lose
+   * non-ASCII characters while printing a path even when the file itself is intact.
+   * Use the job's own directory and reserved stem for every lookup. With no report
+   * (already downloaded), keep the first valid file by lower-cased name.
    */
-  private findFinished(job: MediaJob): { height: number | null; path: string } | null {
+  private findFinished(job: MediaJob, reported: { height: number | null; path: string } | null): SavedMedia | null {
+    if (reported) {
+      // Even a title consisting entirely of lost characters can leave just ".mp4".
+      const name = basename(reported.path);
+      const ext = name.slice(name.lastIndexOf('.'));
+      if (!FINISHED_REST.test(ext) && !ORIGINAL_MEDIA_EXT.test(ext)) return null;
+      const expected = job.baseName + ext;
+      return savedMedia(job.dir, expected);
+    }
     let names: string[];
     try {
       names = readdirSync(job.dir);
     } catch {
-      return null; // the folder is gone
+      return null;
     }
     const candidates = names
       .filter((n) => startsWithBase(n, job.baseName) && FINISHED_REST.test(n.slice(job.baseName.length)))
       .sort(byLowerCase);
     for (const name of candidates) {
-      const path = join(job.dir, name);
-      try {
-        if (statSync(path).isFile()) return { height: null, path };
-      } catch {
-        // gone since the listing
-      }
+      const saved = savedMedia(job.dir, name);
+      if (saved) return saved;
     }
     return null;
   }

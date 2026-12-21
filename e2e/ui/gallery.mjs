@@ -1,5 +1,6 @@
 /* global window, document, requestAnimationFrame */
 import assert from 'node:assert/strict';
+import { URL } from 'node:url';
 import { group, job, snapshot } from './synthetic.mjs';
 
 const commands = page => page.evaluate(() => window.fixture.commands);
@@ -44,7 +45,7 @@ async function toggleQueue(page, jobs) {
 
 async function anchor(page) {
   await page.evaluate(() => document.fonts.ready);
-  const target = rows(page).nth(42);
+  let target = rows(page).nth(42);
   const offset = () => target.evaluate(node => node.getBoundingClientRect().top - node.closest('main').getBoundingClientRect().top);
   await target.evaluate(node => {
     node.scrollIntoView({ block: 'start', behavior: 'instant' });
@@ -57,11 +58,28 @@ async function anchor(page) {
   await render(page);
   const after = await offset();
   assert.ok(Math.abs(after - before) <= 3, 'The first visible job moved from ' + before + ' to ' + after);
-  await target.evaluate(node => { node.closest('main').scrollTop += 190; });
+  // Keep the last 12px visible, regardless of the gallery column or tile size.
+  const remaining = () => target.evaluate(node =>
+    node.getBoundingClientRect().bottom - node.closest('main').getBoundingClientRect().top);
+  await target.evaluate(node => {
+    const main = node.closest('main');
+    main.scrollTop += node.getBoundingClientRect().bottom - main.getBoundingClientRect().top - 12;
+  });
   await render(page);
+  assert.ok(Math.abs(await remaining() - 12) <= 1, 'The same tile should still be partly visible');
+  // A responsive row can start before item 42. Returning to Pulse anchors
+  // the first visible card in reading order, including in a four-column grid.
+  const first = await rows(page).evaluateAll(items => {
+    const top = items[0].closest('main').getBoundingClientRect().top;
+    return items.findIndex(item => item.getBoundingClientRect().bottom > top);
+  });
+  assert.ok(first >= 0 && first <= 42);
+  target = rows(page).nth(first);
+  assert.ok(Math.abs(await remaining() - 12) <= 1, 'Anchor the same gallery row');
   await switchView(page, 'pulse');
   await render(page);
-  assert.ok(await offset() <= 1 && await offset() >= -80, 'Keep the shorter Pulse row in view');
+  const visible = await remaining(), start = await offset();
+  assert.ok(start <= 1 && visible >= 47, 'Keep 48px of Pulse item ' + first + ' in view, saw ' + visible + ' at ' + start);
   await noSideEffects(page);
 }
 
@@ -94,9 +112,14 @@ async function shortcuts(page) {
   const row = rows(page).first();
   for (const view of ['pulse', 'atlas']) {
     if (view === 'atlas') await switchView(page, view);
-    for (const action of ['openFile', 'openFolder', 'remove', 'removeWithFile']) {
+    for (const action of ['openFile', 'openFolder', 'more']) {
       assert.ok(await row.locator('[data-action="' + action + '"]').isVisible(), action);
     }
+    await row.locator('[data-action=more]').click();
+    for (const verb of ['remove', 'removeWithFile']) {
+      assert.ok(await page.locator('[data-menu-action="' + verb + '"]').isVisible());
+    }
+    await page.keyboard.press('Escape');
     const before = (await commands(page)).length;
     const folder = row.locator('[data-action="openFolder"]');
     await folder.dblclick();
@@ -107,6 +130,36 @@ async function shortcuts(page) {
     await row.locator('.job-status').dblclick();
     assert.deepEqual((await commands(page)).slice(before + buttonCalls.length), [['openFile', 'complete']]);
   }
+}
+
+async function localArtwork(page) {
+  assert.equal(await page.locator('.gallery-tile').count(), 0);
+  await switchView(page, 'atlas');
+  const tiles = page.locator('.gallery-tile');
+  assert.deepEqual(await tiles.evaluateAll(nodes => nodes.map(n => n.dataset.kind)), ['archive', 'music', 'film', 'file']);
+  assert.equal(await tiles.locator('img').count(), 0);
+  assert.equal(await tiles.locator('.gallery-ext').count(), 0, 'No duplicate suffix in the decorative artwork');
+  assert.deepEqual(await page.locator('.job .name-suffix').allTextContents(), ['.ZIP', '.wav', '.mp4', '.pdf']);
+  for (const tile of await tiles.all()) {
+    await tile.scrollIntoViewIfNeeded();
+    assert.equal(await tile.getAttribute('aria-hidden'), 'true');
+    const type = await tile.getAttribute('data-kind');
+    const url = await tile.locator('.thumb-tile').evaluate(node => window.getComputedStyle(node, '::after').backgroundImage);
+    assert.ok(url.startsWith('url("'), type + ' artwork is visible');
+    const image = new URL(url.slice(5, -2));
+    assert.equal(image.origin, new URL(page.url()).origin);
+    assert.ok(image.pathname.includes('atlas-' + type));
+    await tile.evaluate(async (node, src) => {
+      const img = node.ownerDocument.createElement('img');
+      img.src = src;
+      await img.decode();
+    }, image.href);
+  }
+  await page.emulateMedia({ forcedColors: 'active' });
+  assert.equal(await tiles.first().locator('.thumb-tile').evaluate(node => window.getComputedStyle(node, '::after').display), 'none');
+  assert.ok(await tiles.first().locator('.icon').isVisible());
+  await switchView(page, 'pulse');
+  assert.equal(await tiles.count(), 0);
 }
 
 async function images(page, media) {
@@ -162,7 +215,10 @@ async function images(page, media) {
     await render(page);
     assert.equal(await tile.locator('.thumb-tile').count(), 2);
     assert.equal(await page.locator('.jobs img').count(), 0);
-    assert.equal(await tile.locator('.gallery-ext').textContent(), 'zip');
+    assert.equal(await tile.locator('.gallery-ext').count(), 0, 'avoid a second archive extension');
+    const suffix = page.locator('[data-queue-id=file] .name-suffix');
+    assert.equal(await suffix.innerText(), '.zip');
+    assert.ok(await suffix.isVisible());
   }
   await page.locator('.toast-thumb .thumb-tile').waitFor();
   assert.equal(await page.locator('.toast img').count(), 0);
@@ -179,8 +235,29 @@ export async function gallery(test) {
   const media = job('media', 'downloading');
   for (const language of ['en', 'ar']) {
     const check = (name, list, run) => test({ name, language, width: language === 'en' ? 1150 : 706, snapshot: snapshot(list) }, run);
+    for (const [width, height] of [[720, 480], [1120, 650]]) {
+      const list = [
+        job('paused', 'paused', { bytesTotal: 500, bytesDone: 124 }),
+        job('saved', 'done', { fileName: 'movie.mp4', bytesTotal: 500, finalBytes: 82 * 1048576 }),
+      ];
+      await test({ name: 'Measured output size and aligned gallery actions ' + width, language, width, height, snapshot: snapshot(list) }, async page => {
+        const size = page.locator('[data-queue-id="saved"] .job-size');
+        // The URL bar is ready before Chromium paints content-visibility rows.
+        await size.waitFor({ state: 'visible' });
+        await page.evaluate(() => document.fonts.ready);
+        await render(page);
+        assert.equal(await size.innerText(), '82 MB', 'Pulse shows the measured size');
+        assert.equal(await size.getAttribute('title'), null);
+        await switchView(page, 'atlas');
+        await page.evaluate(() => document.fonts.ready);
+        await render(page);
+        assert.equal(await size.innerText(), '82 MB', 'Atlas shows the measured size');
+        const tops = await page.locator('.job .job-actions').evaluateAll(nodes => nodes.map(n => n.getBoundingClientRect().top));
+        assert.ok(Math.abs(tops[0] - tops[1]) <= 1, 'Open and Resume should align');
+      });
+    }
     await check('twenty view switches', jobs, page => toggleQueue(page, jobs));
-    if (language === 'en') await check('scroll anchor after layout change', jobs, anchor);
+    await check('scroll anchor after layout change', jobs, anchor);
     await test({ name: 'Constrained playlist header', language, width: 1040, height: 700, snapshot: snapshot(members) }, async page => {
       await switchView(page, 'atlas');
       await render(page);
@@ -190,6 +267,9 @@ export async function gallery(test) {
     });
     await check('playlist, collapse and filter identity', members, page => playlist(page, language));
     await check('double-click shortcut boundaries', [job('complete', 'done')], shortcuts);
+    await check('local archive, audio, video and document artwork',
+      ['ملفات.ZIP', 'Studio.wav', 'فيديو.mp4', 'Readme.pdf'].map((fileName, i) =>
+        job('file-' + i, 'downloading', { kind: 'file', quality: null, fileName })), localArtwork);
     await check('image fallback, replacement and URL reuse', [media], page => images(page, media));
   }
 }

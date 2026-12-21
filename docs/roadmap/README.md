@@ -4,7 +4,7 @@ Living backlog · Drafts for discussion · No release commitment
 
 [Interactive preview](prototypes/index.html) · [Design critique](prototypes/critique.md) · [Implementation plan](../plans/2026-12-20-smart-paste-dock.md)
 
-Start with [Smart Paste](smart-paste.md) so [Fetchly Dock](fetchly-dock.md) can reuse its link review flow. Dock window recovery and keyboard prototypes can run independently once the design is agreed. These two drafts are the only ideas in planning. The others describe outcomes to explore.
+[Smart Paste](smart-paste.md) and [Fetchly Dock](fetchly-dock.md) share a link review flow in the local implementation. See [verification and remaining hardware checks](../manual-checklist-smart-paste-dock.md). The other ideas remain open for discussion.
 
 | Idea | First useful experience | Decision to test |
 | --- | --- | --- |

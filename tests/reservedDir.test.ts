@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { dirKey } from '../src/main/naming';
 import {
   creationPath,
+  directoryKeys,
   isReservedDir,
   isSpelledAsIs,
   makeDownloadDir,
@@ -9,6 +10,7 @@ import {
   MAX_MISSING_PARTS,
   STORE_NAMES,
   touchesAppData,
+  touchesToolDir,
   type DirFs,
   type DirStat,
   type MakeFs,
@@ -70,6 +72,29 @@ const dir = (real: string, ino: bigint, dev = 7n): Entry => ({ kind: 'dir', real
 /** C:\data exists; the reserved folder C:\data\tmp is missing unless a case adds it. */
 const DATA = { 'C:\\': dir('C:\\', 5n), 'C:\\data': dir('C:\\data', 10n) };
 const RESERVED = 'C:\\data\\tmp';
+
+describe('directoryKeys', () => {
+  it('matches missing paths by real spelling or volume and file ID, caching only within a scan', () => {
+    const { fs, calls } = fakeFs({
+      'C:\\real': dir('C:\\real', 10n),
+      'C:\\alias': { kind: 'link', real: 'C:\\real', dev: 7n, ino: 10n },
+      'D:\\mapped': dir('D:\\mapped', 10n),
+      'E:\\other': dir('E:\\other', 10n, 8n),
+      'E:\\offline': { kind: 'denied' },
+    });
+    const keys = directoryKeys(fs);
+    const here = keys('C:\\real\\Missing\\Album');
+    const count = calls.lstat;
+    expect(keys('C:\\real\\Missing\\Album')).toEqual(here);
+    expect(calls.lstat).toBe(count);
+    expect(keys('C:\\alias\\missing\\album')).toContain(dirKey('C:\\real\\missing\\album'));
+    const matches = (path: string) => keys(path).some((k) => here.includes(k));
+    expect(matches('D:\\mapped\\missing\\ALBUM')).toBe(true);
+    expect(matches('D:\\mapped\\Album')).toBe(false);
+    expect(matches('E:\\other\\missing\\Album')).toBe(false);
+    expect(keys('E:\\offline')).toContain(dirKey('E:\\offline'));
+  });
+});
 
 describe('isReservedDir', () => {
   describe('refuses (true)', () => {
@@ -194,6 +219,32 @@ describe('isReservedDir', () => {
       const deep = `C:\\data\\${Array.from({ length: MAX_MISSING_PARTS }, (_, i) => `d${i}`).join('\\')}`;
       expect(isReservedDir(deep, RESERVED, fs)).toBe(false);
     });
+  });
+});
+
+describe('touchesToolDir', () => {
+  const bin = 'C:\\data\\bin';
+  const alias = 'D:\\alias';
+  const entries = { ...DATA, [bin]: dir(bin, 22n), [alias]: dir(alias, 22n) };
+
+  it('identifies the tools by volume and id, including existing children with another final spelling', () => {
+    const child = alias + '\\stage';
+    const { fs } = fakeFs({ ...entries, [child]: dir(child, 25n) });
+    for (const path of [alias, child, child + '\\new', 'c:/DATA/BIN/new']) {
+      expect(touchesToolDir(path, bin, fs)).toBe(true);
+    }
+  });
+
+  it('checks the missing suffix below an alias of the data folder and preserves literal stored names', () => {
+    const { fs } = fakeFs({ ...DATA, [alias]: dir(alias, 10n) });
+    expect(touchesToolDir(alias + '\\BIN\\part', bin, fs)).toBe(true);
+    expect(touchesToolDir(alias + '\\bin2', bin, fs)).toBe(false);
+    expect(touchesToolDir('C:\\data\\$old%\\bin', bin, fs)).toBe(false);
+  });
+
+  it('refuses an uncertain identity on either side', () => {
+    expect(touchesToolDir(alias, bin, fakeFs({ ...entries, [alias]: { kind: 'denied' } }).fs)).toBe(true);
+    expect(touchesToolDir('C:\\downloads', bin, fakeFs({ ...DATA, [bin]: { kind: 'denied' } }).fs)).toBe(true);
   });
 });
 

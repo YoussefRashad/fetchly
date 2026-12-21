@@ -1,5 +1,5 @@
-import type { ErrorInfo, GroupVerb, JobVerb, Result } from '../../shared/types';
-import { S } from './strings';
+import type { GroupVerb, JobVerb, Result } from '../../shared/types';
+import type { QueueError } from './errors';
 
 type QueueCommand = { id: string; jobIds: readonly string[] } & (
   | { kind: 'job'; verb: JobVerb | 'openFile' | 'openFolder' }
@@ -22,7 +22,7 @@ export function observeQueueCommands(observer: (event: CommandEvent) => void): (
 export async function runQueueCommand(
   subject: QueueCommand,
   invoke: () => Promise<Result<null>>,
-  onError: (info: ErrorInfo) => void,
+  onError: (info: QueueError) => void,
 ): Promise<void> {
   const command = { ...subject };
   const notify = (phase: CommandEvent['phase']) => {
@@ -37,7 +37,7 @@ export async function runQueueCommand(
     result = await invoke();
   } catch {
     notify('failed');
-    onError({ error: S.commandFailed });
+    onError({ local: 'commandFailed' });
     return;
   }
   notify(result.ok ? 'accepted' : 'failed');

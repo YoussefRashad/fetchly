@@ -2,7 +2,8 @@ import { S } from './strings';
 import { matchesFilter, type Filter, type GroupView } from './format';
 import { sameRow } from './model/rowEqual';
 import type { BarView, LaneRow } from './model/laneView';
-import type { ErrorInfo, Group, Job, JobLive, Snapshot } from '../../shared/types';
+import type { Group, Job, JobLive, Snapshot } from '../../shared/types';
+import type { QueueError } from './errors';
 
 /**
  * Pure rules of the list's rows, with text: what the list shows, the words of a lane, the playlist status, the day
@@ -117,7 +118,7 @@ export interface RowProps {
   thumbSrc?: string | null;
   live: JobLive | undefined;
   today: number;
-  onError(info: ErrorInfo): void;
+  onError(info: QueueError): void;
 }
 
 /** Compare the resolved image, so changing one session entry only invalidates rows using that image. */

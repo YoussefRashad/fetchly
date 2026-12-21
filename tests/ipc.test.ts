@@ -4,12 +4,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { toolReason } from '../src/main/appReason';
+import { classifyAdd } from '../src/renderer/src/model/pasteBatch';
 import type { Engine } from '../src/main/engines/engine';
 import { createHandlers, type Handlers, type HandlerDeps } from '../src/main/ipc';
 import { Queue } from '../src/main/jobs/queue';
 import { ACTIVE } from '../src/main/jobs/state';
 import { Store } from '../src/main/jobs/store';
 import { InvalidUrl, ProbeError, validateUrl as realValidateUrl } from '../src/main/probe';
+import { settingsWriter } from '../src/main/settingsWriter';
 import { parseProbe } from '../src/main/ytdlp/parse';
 import type { AddRequest, EngineStatus, GroupVerb, Job, JobVerb, ProbeResult, Quality, Result, Settings, Snapshot } from '../src/shared/types';
 import { appText, makeJob, makeSettings } from './helpers';
@@ -166,6 +168,161 @@ beforeEach(() => {
   afterInstallImpl = async () => undefined;
 });
 
+describe('Dock speed presets', () => {
+  it('requires a folder before saving settings or a speed preset when startup could not resolve Downloads', async () => {
+    settings = { ...settings, downloadDir: '' };
+    const h = createHandlers(deps());
+    expect(await h.setDockSpeed(2048)).toMatchObject({ ok: false, code: 'chooseFolder' });
+    expect(await h.setSettings(settings)).toMatchObject({ ok: false, code: 'chooseFolder' });
+    expect(await h.add(request({ dir: '' }))).toMatchObject({ ok: false, code: 'chooseFolder' });
+    expect(savedSettings).toEqual([]);
+    expect(queueSettings).toEqual([]);
+    expect(await h.setSettings({ ...settings, downloadDir: dir })).toMatchObject({ ok: true });
+    expect(await h.setDockSpeed(2048)).toMatchObject({ ok: true, value: { downloadDir: dir, speedLimitKbps: 2048 } });
+  });
+
+  it('checks exact arguments and accepts only numeric presets', async () => {
+    const h = createHandlers(deps());
+    for (const args of [[], [null], [false], [1], [-1], [2048.1], ['2048'], [NaN], [Infinity], [2048, undefined]]) {
+      expect(await h.setDockSpeed(...args)).toMatchObject({ ok: false, code: 'badRequest' });
+    }
+    expect(savedSettings).toEqual([]);
+    expect(queueSettings).toEqual([]);
+  });
+
+  it('uses live settings and writes each changed speed once without calling pairing or ensure', async () => {
+    const d = deps();
+    const pairing = [vi.spyOn(d.pairing, 'list'), vi.spyOn(d.pairing, 'clear'), vi.spyOn(d.pairing, 'cancel')];
+    const h = createHandlers(d);
+    settings = { ...settings, speedLimitKbps: 987, language: 'ar', theme: 'dark' };
+    const expected = [2048, 5120, 10240, 0].map(speedLimitKbps => ({ ...settings, speedLimitKbps }));
+    for (const next of expected) {
+      expect(await h.setDockSpeed(next.speedLimitKbps)).toEqual({ ok: true, value: next });
+      expect(await h.setDockSpeed(next.speedLimitKbps)).toEqual({ ok: true, value: next });
+    }
+    expect(savedSettings).toEqual(expected);
+    expect(queueSettings).toEqual(expected);
+    for (const spy of pairing) expect(spy).not.toHaveBeenCalled();
+    expect(ipcServer.log).toEqual([]);
+  });
+
+  it('shares the busy guard with normal saves in both directions', async () => {
+    const h = createHandlers(deps());
+    const normal = h.setSettings(settings);
+    expect(await h.setDockSpeed(2048)).toMatchObject({ ok: false, code: 'settingsBusy' });
+    await normal;
+    const speed = h.setDockSpeed(2048);
+    const overlap = h.setDockSpeed(5120);
+    const other = h.setSettings(settings);
+    expect(await overlap).toMatchObject({ ok: false, code: 'settingsBusy' });
+    expect(await other).toMatchObject({ ok: false, code: 'settingsBusy' });
+    expect(await speed).toMatchObject({ ok: true });
+    expect(settings.speedLimitKbps).toBe(2048);
+  });
+
+  it('publishes only after writing, retaining the old folder and port after a failed normal save', async () => {
+    const old = settings;
+    const write = vi.fn((s: Settings) => { savedSettings.push(s); });
+    write.mockImplementationOnce(() => { throw new Error('write'); });
+    const refresh = vi.fn();
+    const saveSettings = settingsWriter(write, s => { settings = s; }, refresh);
+    const h = createHandlers({ ...deps(), saveSettings });
+    expect(await h.setSettings({ ...old, downloadDir: join(dir, 'other'), serverPort: 40100 })).toMatchObject({ ok: false });
+    expect(settings).toEqual(old);
+    write.mockImplementationOnce(() => { throw new Error('private path'); });
+    const failed = await h.setDockSpeed(2048);
+    expect(failed).toMatchObject({ ok: false });
+    expect(JSON.stringify(failed)).not.toContain('private path');
+    expect(settings).toEqual(old);
+    expect(queueSettings).toEqual([]);
+    expect(await h.setDockSpeed(2048)).toMatchObject({ ok: true });
+    expect(savedSettings).toEqual([{ ...old, speedLimitKbps: 2048 }]);
+    expect(settings).toEqual(savedSettings[0]);
+    expect(refresh).not.toHaveBeenCalled();
+    expect(await h.setSettings(settings)).toMatchObject({ ok: true });
+    expect(refresh).toHaveBeenCalledOnce();
+  });
+
+  it('reports a saved-but-not-applied warning without exposing errors or replaying the change', async () => {
+    const d = deps();
+    const q = d.queue()!;
+    q.setSettings = vi.fn(() => { throw new Error('private detail'); });
+    const h = createHandlers({ ...d, queue: () => q });
+    const result = await h.setDockSpeed(5120);
+    expect(result).toMatchObject({ ok: true, value: { speedLimitKbps: 5120 }, warning: { code: 'savedNotApplied' } });
+    expect(JSON.stringify(result)).not.toContain('private detail');
+    expect(savedSettings).toEqual([settings]);
+    expect(q.setSettings).toHaveBeenCalledOnce();
+  });
+});
+
+describe('Window link checks', () => {
+  const link = 'https://www.youtube.com/watch?v=AbC0123_X-y';
+  it('reuses only successful media metadata, then expires it', async () => {
+    const time = vi.spyOn(Date, 'now').mockReturnValue(1000);
+    try {
+      const api = createHandlers(deps());
+      await api.probe(link, 1);
+      await api.probe(link, 2);
+      expect(probed).toEqual([link]);
+      time.mockReturnValue(62000);
+      await api.probe(link, 3);
+      expect(probed).toEqual([link, link]);
+    } finally { time.mockRestore(); }
+  });
+
+  it.each([link + '&list=example', link + '&token=example', link.replace('www.youtube.com', 'example.invalid'),
+    link.replace('https://', 'https://user@'), link + '#example', link.replace('https:', 'http:')])(
+    'does not reuse other links %s', async url => {
+      const api = createHandlers(deps());
+      await api.probe(url, 1);
+      await api.probe(url, 2);
+      expect(probed).toEqual([url, url]);
+    },
+  );
+
+  it('never caches failures, file or playlist results', async () => {
+    const api = createHandlers(deps());
+    probeImpl = vi.fn().mockRejectedValueOnce(new ProbeError(appText('private')))
+      .mockResolvedValueOnce(list).mockResolvedValueOnce({ kind: 'file', fileName: 'a', resumable: false, size: 1 })
+      .mockResolvedValueOnce(media);
+    for (let i = 1; i <= 4; i++) await api.probe(link, i);
+    expect(probed).toHaveLength(4);
+  });
+
+  it('a late cancel cannot stop a newer request or seed the cache', async () => {
+    const signals: AbortSignal[] = [];
+    const replies: ((r: ProbeResult) => void)[] = [];
+    const api = createHandlers({ ...deps(), probe: (_url, signal) => {
+      signals.push(signal!);
+      return new Promise(resolve => replies.push(resolve));
+    } });
+    const old = api.probe(link, 4);
+    const next = api.probe(link, 5);
+    await api.cancelProbe(4);
+    expect(signals[0]?.aborted).toBe(true);
+    expect(signals[1]?.aborted).toBe(false);
+    await api.cancelProbe(5);
+    replies.forEach(resolve => resolve(media));
+    expect((await old).ok).toBe(false);
+    expect((await next).ok).toBe(false);
+    const retry = api.probe(link, 6);
+    expect(replies).toHaveLength(3);
+    replies[2]!(media);
+    expect((await retry).ok).toBe(true);
+  });
+
+  it('rejects invalid identifiers before any work', async () => {
+    const api = createHandlers(deps());
+    for (const id of [0, -1, 1.2, NaN, Infinity, '3' as unknown as number]) {
+      expect((await api.probe(link, id)).ok).toBe(false);
+      expect((await api.cancelProbe(id)).ok).toBe(false);
+      expect(await api.previewProbe(id)).toBeNull();
+    }
+    expect(probed).toHaveLength(0);
+  });
+});
+
 describe('probe', () => {
   it('returns the probe result', async () => {
     expect(await createHandlers(deps()).probe(' https://example.com/v ')).toEqual({ ok: true, value: media });
@@ -244,6 +401,38 @@ describe('probe', () => {
 });
 
 describe('add', () => {
+  it('keeps the renderer validation exceptions before the queue mutation', async () => {
+    writeFileSync(join(dir, 'blocker'), 'a file');
+    const h = createHandlers(deps());
+    const cases: [string, Partial<AddRequest>][] = [
+      ['badRequest', { quality: null }],
+      ['invalidLink', { url: 'invalid' }],
+      ['chooseFolder', { dir: 'relative' }],
+      ['subtitleLangs', { subtitleLangs: ['-x'] }],
+      ['selectOne', { probe: list, selectedIndexes: [] }],
+      ['cannotWriteFolder', { dir: join(dir, 'blocker', 'sub') }],
+    ];
+    for (const [code, change] of cases) {
+      const result = await h.add(request(change));
+      expect(result).toMatchObject({ ok: false, code });
+      expect(classifyAdd(result)).toBe('validation');
+      expect(added).toHaveLength(0);
+    }
+    queueReady = false;
+    expect(classifyAdd(await h.add(request()))).toBe('uncertain');
+    queueReady = true;
+    const queue = deps().queue()!;
+    const lost = createHandlers({ ...deps(), queue: () => ({
+      ...queue,
+      add(value) {
+        queue.add(value);
+        throw new Error('synthetic failure after insertion');
+      },
+    }) });
+    expect(classifyAdd(await lost.add(request()))).toBe('uncertain');
+    expect(added).toHaveLength(1);
+  });
+
   it('queues a valid request', async () => {
     expect(await createHandlers(deps()).add(request())).toEqual({ ok: true, value: null });
     expect(added).toHaveLength(1);
@@ -1123,6 +1312,33 @@ describe('download tools', () => {
     expect(res).not.toHaveProperty('code');
     expect(res).not.toHaveProperty('detail');
     expect(installed).toBe(0);
+  });
+
+  it('serializes all update actions and returns guarded envelopes even on concurrent calls', async () => {
+    const h = createHandlers({ ...deps(), updates: {
+      checkUpdates: async () => ({ portable: { state: 'empty' }, installed: '0.1.0', video: 'current' }),
+      downloadPortable: async () => 'unavailable',
+      updateComponents: async () => 'busy',
+    } });
+    const pending = h.updateYtDlp();
+    expect(await h.checkUpdates()).toMatchObject({ ok: false, code: 'updateBusy' });
+    await pending;
+    expect(await h.checkUpdates()).toMatchObject({ ok: true, value: { video: 'current' } });
+    expect(await h.downloadPortable()).toEqual({ ok: true, value: 'unavailable' });
+    expect(await h.updateComponents()).toEqual({ ok: true, value: 'busy' });
+    expect(await createHandlers(deps()).checkUpdates()).toMatchObject({ ok: false });
+  });
+
+  it('reports a tool in use and a failed download without exposing private diagnostics', async () => {
+    const { MaintenanceBusy } = await import('../src/main/binaries');
+    const d = deps();
+    const h = createHandlers(d);
+    d.binaries.updateYtDlp = async () => { throw new MaintenanceBusy(); };
+    expect(await h.updateYtDlp()).toMatchObject({ ok: false, code: 'updateBusy' });
+    d.binaries.updateYtDlp = async () => { throw new Error('private diagnostic'); };
+    const result = await h.updateYtDlp();
+    expect(result).toMatchObject({ ok: false, code: 'updateFailed' });
+    expect(JSON.stringify(result)).not.toContain('private');
   });
 
   it('updates yt-dlp and returns the version', async () => {
@@ -2255,7 +2471,7 @@ describe('add with a handoffId (A3, M2)', () => {
         expect(added).toEqual([]);
       });
 
-      it.each(['.', 'settings.json.tmp/x'])('refuses a media download to %s under the data folder', async relative => {
+      it.each(['.', 'settings.json.tmp/x', 'bin', 'bin/downloads'])('refuses a media download to %s under the data folder', async relative => {
         const handlers = handlersFor(dir);
         vi.mocked(mkdirSync).mockClear();
         expect(await handlers.add(request({ dir: join(dir, relative) }))).toEqual(chooseFolder);
@@ -2281,6 +2497,15 @@ describe('add with a handoffId (A3, M2)', () => {
       expect(await handlers.add(req)).toEqual(failure('Choose a download folder', 'chooseFolder'));
       expect(existsSync(reservedDir)).toBe(false);
       expect(added).toEqual([]);
+    });
+
+    it('does not create a playlist directory over a queued filename', async () => {
+      const d = deps();
+      const queue = d.queue()!;
+      const handlers = createHandlers({ ...d, reservedDir: join(dir, 'tmp'),
+        queue: () => ({ ...queue, reservesPath: (p: string) => p === join(dir, 'Course') }) });
+      expect(await handlers.add(request({ probe: list }))).toMatchObject({ ok: false, code: 'chooseFolder' });
+      expect(existsSync(join(dir, 'Course'))).toBe(false);
     });
 
     it('returns cannotWriteFolder if the effective playlist folder cannot be created', async () => {

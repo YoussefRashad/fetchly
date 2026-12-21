@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 328 118">
+  <defs>
+    <linearGradient id="spectrum">
+      <stop stop-color="#627eff" stop-opacity=".3"/>
+      <stop offset=".21" stop-color="#779efa"/><stop offset=".52" stop-color="#62f1ce"/>
+      <stop offset=".79" stop-color="#40d7dd"/><stop offset="1" stop-color="#229aae" stop-opacity=".3"/>
+    </linearGradient>
+    <path id="bars" d="M8 59v-1m6 1v-3m6 3v-1m6 1v-5m6 5v-8m6 8v-3m6 3v-6m6 6v-14m6 14v-10m6 10v-6m6 6v-12m6 12v-21m6 21v-15m6 15v-7m6 7v-20m6 20v-30m6 30v-18m6 18v-10m6 10v-16m6 16v-7m6 7v-2m6 2v-10m6 10v-16m6 16v-31m6 31v-42m6 42v-26m6 26v-33m6 33v-14m6 14v-21m6 21v-10m6 10v-5m6 5v-9m6 9v-16m6 16v-25m6 25v-11m6 11v-14m6 14v-23m6 23v-18m6 18v-34m6 34v-25m6 25v-14m6 14v-6m6 6v-11m6 11v-6m6 6v-4m6 4v-8m6 8v-13m6 13v-5m6 5v-3m6 3v-6m6 6v-1m6 1v-2m6 2v-1"/>
+  </defs>
+  <g fill="none" stroke="#63d8d4" opacity=".12">
+    <circle cx="164" cy="59" r="46"/><circle cx="164" cy="59" r="57"/>
+    <circle cx="164" cy="59" r="70"/><circle cx="164" cy="59" r="85"/>
+  </g>
+  <g stroke="url(#spectrum)" stroke-linecap="round" stroke-width="3.5">
+    <use href="#bars"/><use href="#bars" transform="translate(0 118) scale(1 -1)" opacity=".77"/>
+  </g>
+</svg>

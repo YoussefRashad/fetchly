@@ -1,5 +1,6 @@
 import { useContext } from 'react';
-import type { ErrorInfo, Snapshot } from '../../../shared/types';
+import type { Snapshot } from '../../../shared/types';
+import type { QueueError } from '../errors';
 import type { Filter } from '../format';
 import { gallerySource } from '../model/thumbTile';
 import { dayStamp, listItems } from '../rows';
@@ -13,7 +14,7 @@ import { ShowAllContext } from './showAllContext';
 interface Props {
   snapshot: Snapshot;
   filter: Filter;
-  onError(info: ErrorInfo): void;
+  onError(info: QueueError): void;
 }
 
 export function JobList(props: Props) {

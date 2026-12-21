@@ -1,5 +1,5 @@
 import { existsSync, readFileSync, renameSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, win32 } from 'node:path';
 import { DEFAULT_SERVER_PORT } from '../../shared/protocol';
 import type { Job, Settings, Snapshot } from '../../shared/types';
 import { writeAtomic } from '../atomicFile';
@@ -9,11 +9,26 @@ import { normalizeSettings, parseSettings, parseSnapshotFile } from './validate'
 // Defined next to the settings parser; still exported here for the existing callers.
 export { normalizeSettings };
 
-export function DEFAULT_SETTINGS(downloadsDir: string): Settings {
+type Downloads = string | (() => string);
+
+/** A missing known folder must never redirect downloads to the working directory or another drive. */
+function defaultDownloadDir(downloads: Downloads): string {
+  if (typeof downloads === 'string') return join(downloads, 'Fetchly');
+  try {
+    const path = downloads();
+    // A lone leading slash is absolute to win32, but depends on the current drive.
+    if (win32.isAbsolute(path) && win32.parse(path).root.length > 1) return join(path, 'Fetchly');
+  } catch {
+    // Electron can throw when Windows cannot resolve the Downloads known folder.
+  }
+  return '';
+}
+
+export function DEFAULT_SETTINGS(downloadsDir: string | null): Settings {
   return {
     language: 'system',
     theme: 'system',
-    downloadDir: join(downloadsDir, 'Fetchly'),
+    downloadDir: downloadsDir === null ? '' : defaultDownloadDir(downloadsDir),
     askEveryTime: false,
     maxConcurrent: 3,
     speedLimitKbps: 0,
@@ -38,7 +53,7 @@ export class Store {
 
   constructor(
     private readonly dataDir: string,
-    private readonly downloadsDir: string,
+    private readonly downloadsDir: Downloads,
   ) {
     this.jobsPath = join(dataDir, 'jobs.json');
     this.settingsPath = join(dataDir, 'settings.json');
@@ -54,6 +69,8 @@ export class Store {
   }
 
   saveSettings(s: Settings): void {
+    // The empty folder is a prompt for a choice, never a persisted setting.
+    if (!s.downloadDir) throw new Error('Missing download folder');
     writeAtomic(this.dataDir, this.settingsPath, JSON.stringify(normalizeSettings(s), null, 2));
   }
 
@@ -77,12 +94,17 @@ export class Store {
   }
 
   private loadSettings(): Settings {
-    const defaults = DEFAULT_SETTINGS(this.downloadsDir);
-    if (!existsSync(this.settingsPath)) return defaults;
-    try {
-      return parseSettings(JSON.parse(readFileSync(this.settingsPath, 'utf8')), defaults);
-    } catch {
-      return defaults;
+    let raw: unknown;
+    if (existsSync(this.settingsPath)) {
+      try {
+        raw = JSON.parse(readFileSync(this.settingsPath, 'utf8'));
+      } catch {
+        // Unreadable settings use the same defaults as an empty profile.
+      }
     }
+    // Resolve the Windows default only when no saved folder passed validation.
+    const settings = parseSettings(raw, DEFAULT_SETTINGS(null));
+    if (!settings.downloadDir) settings.downloadDir = defaultDownloadDir(this.downloadsDir);
+    return settings;
   }
 }

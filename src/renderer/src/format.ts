@@ -194,8 +194,14 @@ export function sizeParts(job: Job): SizeParts | null {
       return job.bytesDone > 0 ? progress() : null;
     case 'queued':
     case 'probing':
-    case 'done':
       return totalOnly();
+    case 'done': {
+      if (!media) return totalOnly();
+      const bytes = job.finalBytes;
+      if (bytes === undefined || !Number.isSafeInteger(bytes) || bytes <= 0) return null;
+      const unit = unitOf(bytes);
+      return { done: null, total: totalInUnit(bytes, unit), unit: UNITS[unit], approx: false };
+    }
     case 'merging':
     case 'skipped':
       return null;
@@ -242,8 +248,8 @@ export function allowedVerbs(job: Job): JobVerb[] {
     case 'merging':
       return ['cancel'];
     case 'paused':
-      // A cut-off job is refused resume until the check succeeds or is confirmed.
-      return job.interrupted ? ['cancel'] : ['resume', 'cancel'];
+      // An old process might still be writing. Neither resume nor discard is safe yet.
+      return job.interrupted ? [] : ['resume', 'cancel'];
     case 'failed':
       return ['retry', 'remove'];
     case 'skipped':
