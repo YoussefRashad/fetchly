@@ -1,7 +1,7 @@
 // appText checks with isAppReason from appReason.ts itself (amendment 5, AM5-1), not through probe.ts's re-export. Every
 // spec that imports this file loads appReason.ts, which imports nothing from the project; it does not load probe.ts.
 import { isAppReason, type AppReason } from '../src/main/appReason';
-import type { Job, Settings } from '../src/shared/types';
+import type { Job, JobLive, Settings } from '../src/shared/types';
 
 let seq = 0;
 
@@ -36,6 +36,11 @@ export function makeJob(over: Partial<Job> = {}): Job {
     oneShotLogin: false,
     ...over,
   };
+}
+
+/** A live entry with every field "not known" (null); `over` sets the fields a test cares about. */
+export function makeLive(over: Partial<JobLive> = {}): JobLive {
+  return { stream: null, segments: null, connections: null, ...over };
 }
 
 /**

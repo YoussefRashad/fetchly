@@ -14,6 +14,60 @@
 - `src/renderer/src/components/UrlBar.tsx`, `submit()`: if `window.fetchly.probe(value)` rejects (not an `{ ok: false }`
   result), `setBusy(false)` and `onProbeEnd(token)` are skipped, so for the latest paste `pastedProbe` stays true and the
   bar refuses another submission. Predates A3. Fix: a `finally` around the await, with a rejected-promise test.
+- Lanes C5 review NB (amendment 1): a slow pasted-link probe reads the dialog opener when the sheet opens, so if focus
+  moved meanwhile (for example to a rail filter) focus returns there, not to the link field. Fix: pass the link field as
+  the opener for UrlBar-started sheets.
+- Lanes C5 review NB: the focus specs prove source structure only, not the rendered lifecycle (focus after a language
+  Save, StrictMode replay, a hand-off sheet closing over a focused drawer field). Covered by manual checks 3-6 of the C5
+  plan until a rendered check exists.
+- Lanes C5 review NB: the install text check would still pass if every lane were drawn before the first progress event
+  (the `progress[name] !== undefined` guard in `InstallScreen.tsx`). Add a pure "which lanes are drawn" helper with a
+  first-event-0% row if this regresses.
+- Lanes C5 review pass 3 (rated BLOCKING by Codex, classed pre-existing by the orchestrator after the two fix loops):
+  `SettingsDialog.tsx` `save()`: if `window.fetchly.setSettings` rejects (not a failure result), the drawer re-enables
+  Save and Close but shows no error, and the rejection escapes `void save()`. Predates C5 (no catch before either); the
+  main handler answers with result objects. Fix: catch, show a generic save error, with a rejected-promise test.
+- Lanes C5 review pass 3 NB: edits typed in the drawer while a Save is pending are not in that request and are lost when
+  it succeeds and the drawer closes. Fix: make the fields read-only while saving, or keep the drawer open if the draft
+  changed.
+- Lanes C5 review pass 3 NB: a keyboard Save that fails leaves focus on the body (the Save button was disabled while
+  saving), against the plan's "focus unchanged". Esc still closes. Fix: guard re-entry with the saving ref instead of
+  `disabled` on Save, or return focus to Save after a failure.
+- Lanes C6 review NON-BLOCKING (Codex, `1031e1c`). A rejected group-cancel IPC call escapes `void act('cancel')`
+  (`src/renderer/src/components/GroupRow.tsx:76`). This predates C6 and plan 4.4 keeps that behavior. Catch the
+  rejection at the UI boundary and pass a localized error through `onError`.
+- Lanes C6 review NON-BLOCKING (Codex, `1031e1c`). The timer at `src/renderer/src/App.tsx:261` uses the time
+  left at the reducer step. A slow render can keep a toast past 6 s by the time it takes the effect to commit.
+  When arming the timer, subtract `performance.now() - toasts.since` from the delay and clamp the result at 0.
+- Lanes C6 review NON-BLOCKING (Codex, `1031e1c`). The live region at `src/renderer/src/App.tsx:332` sits outside
+  both aria-modal dialogs. Run manual check 8.13 with Windows Narrator. Trigger one finish with Settings open,
+  then another with the Add sheet open, and verify that each new toast is announced once.
+- Lanes C6 review NON-BLOCKING (Codex, `1031e1c`). The source checks in `tests/renderer/toastSources.test.ts:93`
+  and lines 108, 127 and 145 pass with a single `broken` boolean in Thumb, swapped hover callbacks, a missing
+  `toastsRef.current = next`, or `if (res.ok)` in place of `if (!res.ok)` in `cancelGroup`.
+  Add behavioral render tests for a new thumbnail after a failed image, hover entry and exit, two snapshots
+  before a render, and group-cancel success and failure.
+- Lanes C6 review NON-BLOCKING (Codex, `1031e1c`). The fallback at `src/renderer/src/model/thumbTile.ts:16`
+  gives every future probe kind the file tile. Handle `file` explicitly and use a `never` exhaustiveness check.
+- Lanes C6 review NON-BLOCKING (Codex, `1031e1c`). The window uses the default session
+  (`src/main/index.ts:55`), so Chromium's disk HTTP cache can retain a cacheable thumbnail. Amendment 2 A3
+  accepts this provisionally. The owner can opt for an in-memory session partition for the window. Probe that
+  main-process change before adopting it. The Add sheet loads a media probe's thumbnail before the user chooses
+  Download, so the owner's cache decision should also cover images retained after the user closes a probe
+  without adding a job.
+- Lanes C6 closure review NON-BLOCKING (fresh Codex session, `a981d7d`), finding 1. Accepted PROVISIONAL pending
+  the owner's decision. If a user tabs to a toast's Dismiss button while a slow pasted-link probe is pending,
+  Dismiss holds focus when the Add sheet opens. Amendment 2 A2 (`disabled={toasts.dialog}` in
+  `src/renderer/src/components/Toasts.tsx`) keeps Dismiss disabled during the sheet's focus-return cleanup
+  because the dialog-pause effect in `src/renderer/src/App.tsx` clears `toasts.dialog` in a passive effect.
+  `pickReturnTarget` in `src/renderer/src/components/useDialogFocus.ts` skips the `:disabled` opener and
+  returns focus to the URL field. C5 amendment 1 requires focus to return to the control focused when the
+  slow probe opens the sheet. For this rare case, the owner can (a) replace `disabled` with
+  `tabIndex={toasts.dialog ? -1 : undefined}` since the backdrop already blocks clicks, with an amendment 3
+  and a change to `tests/renderer/toastAmendment2.test.ts`, or (b) keep the current behavior.
+- Lanes C6 review NON-BLOCKING (`96de71f`). The `receive` case in `tests/renderer/toastAmendment2.test.ts:142`
+  still passes when the pending-hide check is nested under the events-count guard. Add a behavioural test
+  that receives a hidden snapshot with no new finish and verifies that its one waiting toast is held.
 
 - A4 review #8 (R1). The add dialog shows the title or file name, so a previous video with the new page's title
   is indistinguishable. Show the resolved address the dialog already receives (`src/renderer/src/components/AddDialog.tsx:94`).
@@ -284,6 +338,11 @@
 - **A5 fixed texts (amendment 5, section 4; PROVISIONAL).** A5 adds its fixed texts as values of `TEXTS` (each under its own key) in
   `src/main/appReason.ts` and exports them from there; `src/main/logins/safeReason.ts` imports them. Decided by the
   orchestrator on 2026-11-29, not confirmed by the owner.
+- **Lanes list design (PROVISIONAL, owner question).** The named list columns (speed, time left, date added; PR #8,
+  `feat/list-columns`) are already on `main` and under `feat/lanes-redesign`, whose C4 lane rows replace that table.
+  PR #13 (`claude/extension-pair-docs`) is documentation only and does not touch the list. Default until the owner
+  answers: the Lanes rows win and keep speed, time left and date added as row fields (C4 plan,
+  `docs/plans/2026-11-24-lanes-c4-rows.md`). Decided by the orchestrator on 2026-11-29, not confirmed by the owner.
 - **A5 base (PROVISIONAL).** A5 started on A4's final head before PR #15 merged (orchestrator, 2026-11-29); main is
   merged in after it lands. The frozen A5 plan's "neither the tests lane nor the implementation starts before A4
   merges" is replaced by this; its A4-symbols table was re-checked against that head and matched.

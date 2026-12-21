@@ -19,7 +19,7 @@ Invoke-RestMethod -Method Post -Uri http://127.0.0.1:<port>/v1/pair -ContentType
 
 | # | Do | Expected |
 | --- | --- | --- |
-| 1 | Start a program that holds `127.0.0.1:38917` (for example `python -m http.server 38917 --bind 127.0.0.1`), then start Fetchly. | A banner "port 38917 is in use; change it in Settings", with no button. Settings → Browser says the port is in use and **Pair a browser** is disabled. No other port is used. |
+| 1 | Start a program that holds `127.0.0.1:38917` (for example `python -m http.server 38917 --bind 127.0.0.1`), then start Fetchly. | A banner "port 38917 is in use; change it in Settings", with an **Open settings** button. The button opens Settings scrolled to **Browser**, which says the port is in use, and **Pair a browser** is disabled. No other port is used. |
 | 2 | With the port still held, set another free port in Settings and save. | The banner goes away. Settings → Browser says it listens on the new port and **Pair a browser** is enabled. |
 | 3 | In Settings, type a port without saving. | **Pair a browser** is disabled with "Save the new port first, then pair." until Save. |
 | 4 | Press **Pair a browser**. | A `<port>-<code>` string with a 5-minute countdown and **Cancel**. The port is the one Fetchly listens on. |

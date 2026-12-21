@@ -79,7 +79,7 @@ describe('date-added column', () => {
 
 describe('column headings', () => {
   it('name every column in both languages', () => {
-    expect(Object.keys(S.columns)).toEqual(['name', 'quality', 'size', 'status', 'speed', 'timeLeft', 'added']);
+    expect(Object.keys(S.columns)).toEqual(['name', 'quality', 'size', 'speed', 'timeLeft', 'added']);
     expect(EN.columns.name).toBe('File name');
     setLanguage('ar');
     expect(S.columns.name).toBe('اسم الملف');

@@ -1,38 +1,43 @@
-import { useState } from 'react';
-import type { ErrorInfo, Group, GroupVerb, Job } from '../../../shared/types';
-import { addedText, addedTitle, formatSpeed, groupSummary } from '../format';
+import { Fragment, useContext, useId, useState, type CSSProperties } from 'react';
+import type { ErrorInfo, Group, GroupVerb, Job, JobLive } from '../../../shared/types';
+import { addedText, addedTitle, formatSpeed, groupView } from '../format';
+import { groupStatusParts } from '../rows';
 import { S } from '../strings';
+import { Icon } from './Icon';
+import { GroupCancelContext } from './groupCancelContext';
 import { JobRow } from './JobRow';
 
 interface Props {
   group: Group;
-  /** every job of the group, for the summary */
+  /** every job of the group, for the head */
   members: Job[];
   /** the members that pass the current filter */
   visible: Job[];
+  /** The snapshot's live map, passed on unchanged; a member's entry is live?.[job.id]. */
+  live: Record<string, JobLive> | undefined;
+  today: number;
   onError(info: ErrorInfo): void;
 }
 
-export function GroupRow({ group, members, visible, onError }: Props) {
+export function GroupRow({ group, members, visible, live, today, onError }: Props) {
   const [open, setOpen] = useState(true);
-  const summary = groupSummary(members);
-  // The playlist's speed is the sum of its items that are downloading now.
-  const groupSpeed = formatSpeed(members.reduce((sum, j) => sum + (j.state === 'downloading' ? j.speed : 0), 0));
-  const canPause = members.some((j) => j.state === 'queued' || j.state === 'probing' || j.state === 'downloading');
-  const canResume = members.some((j) => j.state === 'paused');
-  const unfinished = members.some((j) => j.state !== 'done' && j.state !== 'skipped' && j.state !== 'failed');
+  const id = useId();
+  const cancelGroup = useContext(GroupCancelContext);
+  const view = groupView(members);
+  const speed = formatSpeed(view.speed);
 
   async function act(verb: GroupVerb) {
     if (verb === 'cancel' && !window.confirm(S.confirmCancelGroup(group.title))) return;
-    const res = await window.fetchly.group(group.id, verb);
+    const res = verb === 'cancel' ? await cancelGroup(group.id) : await window.fetchly.group(group.id, verb);
     if (!res.ok) onError(res);
   }
 
   return (
-    <li className="group">
+    <li className="group" data-open={open ? '' : undefined}>
+      {/* The head sticks to the top of the list while its members scroll under it; its lane stays in view with it. */}
       <div className="group-head">
-        <button type="button" className="twisty" onClick={() => setOpen(!open)} aria-expanded={open} aria-label={group.title}>
-          {open ? '▾' : '▸'}
+        <button type="button" className="twisty" onClick={() => setOpen(!open)} aria-expanded={open} aria-controls={open ? id : undefined} aria-label={group.title}>
+          {open ? <Icon name="chevronDown" /> : <Icon name="chevronEnd" />}
         </button>
         <span className="job-name" title={group.title}>
           <bdi dir="auto" className="job-name-text">
@@ -40,43 +45,57 @@ export function GroupRow({ group, members, visible, onError }: Props) {
           </bdi>
         </span>
         <span className="job-quality">
-          <bdi dir="ltr">{S.items(summary.done, summary.total)}</bdi>
+          <bdi dir="ltr">{S.items(view.done, view.total)}</bdi>
         </span>
-        <span className="job-size" />
-        <span className="job-status">{summary.percent}%</span>
-        <span className="job-speed">{groupSpeed !== '' && <bdi dir="ltr">{groupSpeed}</bdi>}</span>
-        <span className="job-eta" />
+        <span className="job-status">
+          {groupStatusParts(view).map((part, i) => (
+            <Fragment key={i}>
+              {i > 0 && ' · '}
+              <bdi>{part}</bdi>
+            </Fragment>
+          ))}
+        </span>
+        <span className="job-speed">{speed !== '' && <bdi dir="ltr">{speed}</bdi>}</span>
         <span className="job-added" title={addedTitle(group.createdAt)}>
           <bdi>{addedText(group.createdAt)}</bdi>
         </span>
         <span className="job-actions">
-          {canPause && (
-            <button type="button" onClick={() => void act('pause')} title={S.groupVerbs.pause} aria-label={S.groupVerbs.pause}>
-              ❚❚
+          {view.canPause && (
+            <button type="button" className="icon-btn" onClick={() => void act('pause')} title={S.groupVerbs.pause} aria-label={S.groupVerbs.pause}>
+              <Icon name="pause" />
             </button>
           )}
-          {canResume && (
-            <button type="button" onClick={() => void act('resume')} title={S.groupVerbs.resume} aria-label={S.groupVerbs.resume}>
-              ▶
+          {view.canResume && (
+            <button type="button" className="icon-btn" onClick={() => void act('resume')} title={S.groupVerbs.resume} aria-label={S.groupVerbs.resume}>
+              <Icon name="play" />
             </button>
           )}
           <button
             type="button"
+            className="icon-btn"
             onClick={() => void act('cancel')}
-            title={unfinished ? S.groupVerbs.cancel : S.verbs.remove}
-            aria-label={unfinished ? S.groupVerbs.cancel : S.verbs.remove}
+            title={view.unfinished ? S.groupVerbs.cancel : S.verbs.remove}
+            aria-label={view.unfinished ? S.groupVerbs.cancel : S.verbs.remove}
           >
-            ✕
+            <Icon name="close" />
           </button>
         </span>
-      </div>
-      <div className="bar" aria-hidden="true">
-        <div className="fill" style={{ width: `${summary.percent}%` }} />
+        <div
+          className="group-lane"
+          role="progressbar"
+          aria-label={S.group.progress}
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={view.percent}
+          aria-valuetext={S.group.progressText(view.done, view.total)}
+        >
+          <i className="lane-fill" style={{ '--f': view.percent / 100 } as CSSProperties} />
+        </div>
       </div>
       {open && (
-        <ul>
+        <ul className="group-members" id={id}>
           {visible.map((job) => (
-            <JobRow key={job.id} job={job} onError={onError} />
+            <JobRow key={job.id} job={job} live={live?.[job.id]} today={today} onError={onError} />
           ))}
         </ul>
       )}

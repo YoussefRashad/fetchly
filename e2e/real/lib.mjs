@@ -405,7 +405,7 @@ export async function jobButton(page, job, label) {
 }
 
 export async function openSettings(page) {
-  await page.locator('header.urlbar button[aria-label=Settings]').click();
+  await page.locator('nav.rail button[aria-label=Settings]').click();
   await page.waitForSelector('.dialog');
 }
 

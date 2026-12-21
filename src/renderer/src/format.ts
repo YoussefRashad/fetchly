@@ -1,4 +1,5 @@
 import type { Job, JobVerb } from '../../shared/types';
+import type { Summary } from './model/summary';
 import { S, type Strings } from './strings';
 
 const UNITS = ['B', 'KB', 'MB', 'GB'] as const;
@@ -103,6 +104,7 @@ export function statusParts(job: Job): string[] {
       const parts = [pct === null ? t.paused : t.pausedAt(pct)];
       // A cut-off job cannot resume until its old processes are known to be gone.
       if (job.interrupted) parts.push(t.waitingForCheck);
+      if (!job.resumable) parts.push(t.cannotResume);
       return parts;
     }
     case 'merging':
@@ -205,6 +207,19 @@ export function matchesFilter(job: Job, f: Filter): boolean {
   }
 }
 
+/** The number of jobs each filter shows, by matchesFilter, counted in one traversal of the jobs; a playlist member counts once. */
+export function filterCounts(jobs: Job[]): Record<Filter, number> {
+  const counts: Record<Filter, number> = { all: 0, downloading: 0, paused: 0, done: 0, failed: 0 };
+  for (const job of jobs) {
+    counts.all += 1;
+    if (matchesFilter(job, 'downloading')) counts.downloading += 1;
+    if (matchesFilter(job, 'paused')) counts.paused += 1;
+    if (matchesFilter(job, 'done')) counts.done += 1;
+    if (matchesFilter(job, 'failed')) counts.failed += 1;
+  }
+  return counts;
+}
+
 /** The actions offered for a job, in the order the buttons are shown. */
 export function allowedVerbs(job: Job): JobVerb[] {
   switch (job.state) {
@@ -232,6 +247,77 @@ export function groupSummary(jobs: Job[]): { done: number; total: number; percen
   const done = countable.filter((j) => j.state === 'done').length;
   const total = countable.length;
   return { done, total, percent: total === 0 ? 0 : Math.round((done / total) * 100) };
+}
+
+export interface GroupView {
+  /** done, total and percent are groupSummary's. */
+  done: number;
+  total: number;
+  skipped: number;
+  percent: number;
+  /** Sum over downloading members of a speed that is finite and in 0..Number.MAX_SAFE_INTEGER. */
+  speed: number;
+  /** A member is queued, probing or downloading. */
+  canPause: boolean;
+  /** A member is paused. */
+  canResume: boolean;
+  /** A member is not done, skipped or failed. */
+  unfinished: boolean;
+}
+
+/** What a playlist row shows and offers, from its members; a speed above Number.MAX_SAFE_INTEGER adds 0. */
+export function groupView(members: Job[]): GroupView {
+  const { done, total, percent } = groupSummary(members);
+  let skipped = 0;
+  let speed = 0;
+  let canPause = false;
+  let canResume = false;
+  let unfinished = false;
+  for (const job of members) {
+    const state = job.state;
+    if (state === 'skipped') skipped += 1;
+    const jobSpeed = job.speed;
+    if (state === 'downloading' && Number.isFinite(jobSpeed) && jobSpeed >= 0 && jobSpeed <= Number.MAX_SAFE_INTEGER) speed += jobSpeed;
+    if (state === 'queued' || state === 'probing' || state === 'downloading') canPause = true;
+    if (state === 'paused') canResume = true;
+    if (state !== 'done' && state !== 'skipped' && state !== 'failed') unfinished = true;
+  }
+  return { done, total, skipped, percent, speed, canPause, canResume, unfinished };
+}
+
+export interface StripFigure {
+  /** The figure without its marker; null when it is not known. */
+  value: string | null;
+  /** True when the figure is an estimate. Always false when value is null. */
+  approx: boolean;
+  /** What the strip shows: "~" before an estimate, "—" when not known. */
+  text: string;
+}
+
+export interface StripFigures {
+  speed: StripFigure;
+  active: StripFigure;
+  remaining: StripFigure;
+  eta: StripFigure;
+}
+
+function stripFigure(value: string | null, approx: boolean): StripFigure {
+  const estimate = value !== null && approx;
+  return { value, approx: estimate, text: (estimate ? '~' : '') + (value ?? '—') };
+}
+
+/**
+ * The four figures of the summary strip. The speed is never an estimate; at 0 it reads "0 B/s" while something is
+ * active (a stall shows) and is not known otherwise. The figures are the same in every language.
+ */
+export function stripFigures(s: Summary): StripFigures {
+  const speed = s.speed > 0 ? formatSpeed(s.speed) : s.active > 0 ? '0 B/s' : null;
+  return {
+    speed: stripFigure(speed, false),
+    active: stripFigure(String(s.active), false),
+    remaining: s.remaining === null ? stripFigure(null, false) : stripFigure(formatBytes(s.remaining.bytes), s.remaining.approx),
+    eta: s.eta === null ? stripFigure(null, false) : stripFigure(formatEta(s.eta.seconds), s.eta.approx),
+  };
 }
 
 /** The quality column; empty for a file, whose size has its own column. */
