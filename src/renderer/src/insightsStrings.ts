@@ -1,0 +1,33 @@
+export const insightsEN = {
+  title: 'Download insights',
+  now: 'Now',
+  minute: '60 seconds ago',
+  peak: 'Peak in the last minute',
+  trend: 'Peak speeds in 10-second intervals, oldest first',
+  clear: 'Clear speed history',
+  empty: 'Start a download to see its speed here.',
+  history: 'Each bar shows the highest total speed in one second. Fetchly keeps the last minute in memory only.',
+  queue: 'Current queue',
+  transferred: 'Transferred so far',
+  partial: (count: number) => `The transfer total is partial. It excludes downloads with unreadable progress (${count}).`,
+  storage: 'Estimated space for completed files',
+  excluded: (count: number) => `The estimate excludes completed files with unknown sizes (${count}).`,
+  scope: 'Transferred bytes reflect current progress across the whole queue. Media may show only the latest stream. Space is estimated from recorded sizes without scanning your disk.',
+};
+
+export const insightsAR: typeof insightsEN = {
+  title: 'إحصاءات التنزيل',
+  now: 'الآن',
+  minute: 'قبل 60 ثانية',
+  peak: 'أعلى سرعة في آخر دقيقة',
+  trend: 'أعلى سرعة لكل 10 ثوانٍ من الأقدم إلى الأحدث',
+  clear: 'مسح سجل السرعة',
+  empty: 'ابدأ تنزيلًا لعرض سرعته هنا.',
+  history: 'يعرض كل عمود أعلى سرعة إجمالية خلال ثانية واحدة. يحتفظ Fetchly بآخر دقيقة في الذاكرة فقط.',
+  queue: 'قائمة التنزيلات الحالية',
+  transferred: 'البيانات المنقولة حتى الآن',
+  partial: (count: number) => `مجموع البيانات المنقولة جزئي. لا يشمل التنزيلات التي تعذّر تحديد تقدّمها (${count}).`,
+  storage: 'المساحة التقديرية للملفات المكتملة',
+  excluded: (count: number) => `يستبعد التقدير الملفات المكتملة مجهولة الحجم (${count}).`,
+  scope: 'تعكس البيانات المنقولة التقدّم الحالي لكل التنزيلات في القائمة. قد يقتصر تقدّم الوسائط على آخر مسار. يعتمد تقدير المساحة على الأحجام المسجّلة دون فحص القرص.',
+};

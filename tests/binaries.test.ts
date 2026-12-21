@@ -2,12 +2,12 @@ import { createWorkFolder } from '../src/main/workFolder';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import type { createWriteStream as CreateWriteStream, rmSync as RmSync } from 'node:fs';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { Writable } from 'node:stream';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { ARIA2_ZIP_SHA256, Binaries, ChecksumMismatch, InstallVerificationError, SOURCES } from '../src/main/binaries';
+import { ARIA2_ZIP_SHA256, Binaries, ChecksumMismatch, installFailure, InstallVerificationError, SOURCES } from '../src/main/binaries';
 import type { BinName } from '../src/shared/types';
 import { sleep, waitFor } from './wait';
 import { makeZip } from './zip';
@@ -722,9 +722,9 @@ describe('Binaries: failures while writing and downloading', () => {
   });
 
   it('names the binary in a first-time write failure', async () => {
-    await expect(make({ createWrite: failingWrite('ENOSPC') }).ensureAll(() => undefined)).rejects.toThrow(
-      'could not install yt-dlp: disk full',
-    );
+    const install = make({ createWrite: failingWrite('ENOSPC') }).ensureAll(() => undefined);
+    await expect(install).rejects.toThrow('could not install yt-dlp: disk full');
+    await expect(install.catch(installFailure)).resolves.toBe('installSpace');
     expect(existsSync(join(binDir, 'yt-dlp.exe'))).toBe(false);
     expect(leftovers()).toEqual([]);
   });
@@ -771,7 +771,9 @@ describe('Binaries: failures while writing and downloading', () => {
   it.each(['ENOSPC', 'EACCES', 'EPERM'])('reports %s while taking a file out of an archive', async (code) => {
     archiveFault.code = code;
     const text = code === 'ENOSPC' ? 'disk full' : 'cannot write to folder';
-    await expect(make().ensureAll(() => undefined)).rejects.toThrow(`could not install ffmpeg: ${text}`);
+    const install = make().ensureAll(() => undefined);
+    await expect(install).rejects.toThrow(`could not install ffmpeg: ${text}`);
+    await expect(install.catch(installFailure)).resolves.toBe(code === 'ENOSPC' ? 'installSpace' : 'installAccess');
     expect(existsSync(join(binDir, 'ffmpeg.exe'))).toBe(false);
     expect(leftovers()).toEqual([]);
   });
@@ -844,12 +846,59 @@ describe('Binaries: manual component maintenance', () => {
     }
   });
 
+  it.each([
+    ['Mon, 16 Nov 2026 01:00:00 GMT', [], false],
+    ['Tue, 17 Nov 2026 01:00:00 GMT', ['ffmpeg'], false],
+    ['invalid', [], true],
+  ] as const)('uses metadata only for the rolling build (%s)', async (date, names, incomplete) => {
+    await make().ensureAll(() => undefined);
+    const bins = new Binaries(binDir, {
+      versionOf: async name => versions[name],
+      fetchImpl: async (url, init) => {
+        expect(init?.method).toBe('HEAD');
+        return url === latest ? new Response(null, { status: 302, headers: { location: tag + versions['yt-dlp'] } })
+          : new Response(null, { headers: { 'last-modified': date } });
+      },
+    });
+    expect(await bins.checkSupport()).toEqual({ names, incomplete });
+  });
+
+  it('detects missing files and an outdated pin even when the release service is offline', async () => {
+    await make().ensureAll(() => undefined);
+    const bins = new Binaries(binDir, {
+      versionOf: async name => name === 'aria2c' ? 'aria2 version 1.36.0' : versions[name],
+      fetchImpl: async () => { throw Error('offline'); },
+    });
+    unlinkSync(bins.path('ffmpeg'));
+    expect(await bins.checkSupport()).toEqual({ names: ['ffmpeg', 'aria2c'], incomplete: true });
+    await maintenance().updateComponents(() => true, ['ffmpeg']);
+    expect(existsSync(bins.path('ffmpeg'))).toBe(true);
+  });
+
   function maintenance(local = versions, candidate: Record<BinName, string | null> = versions) {
     return new Binaries(binDir, {
       aria2Sha256: sha(ARIA_ZIP), fetchImpl: fetchStub,
       versionOf: async (name, path) => path === join(binDir, name + '.exe') ? local[name] : candidate[name],
     });
   }
+
+  it('counts only promoted components, including missing files but skipping equal or older candidates', async () => {
+    const bins = maintenance();
+    await expect(bins.updateComponents()).resolves.toBe(3);
+    await expect(bins.updateComponents()).resolves.toBe(0);
+    const mixed = maintenance({ ...versions, 'yt-dlp': '2026.09.08', ffmpeg: 'ffmpeg version N-130001-gabc' });
+    await expect(mixed.updateComponents()).resolves.toBe(1);
+    await expect(mixed.updateComponents(() => true, ['ffmpeg'])).resolves.toBe(0);
+  });
+
+  it('limits progress to the requested tools, ending after the last verified replacement', async () => {
+    const readings: number[] = [];
+    await maintenance().updateComponents(() => true, ['yt-dlp', 'ffmpeg'], (_, pct) => readings.push(pct));
+    expect(readings).toContain(50);
+    expect(readings.at(-1)).toBe(100);
+    expect(readings.every((x, i) => x >= 0 && x > (readings[i - 1] ?? -1))).toBe(true);
+    expect(existsSync(join(binDir, 'aria2c.exe'))).toBe(false);
+  });
 
   it('installs missing components, upgrades older ones and never replaces the running pinned version', async () => {
     const bins = maintenance({ 'yt-dlp': '2026.09.08', ffmpeg: 'ffmpeg version N-99000-gabc', aria2c: 'aria2 version 1.36.0' });

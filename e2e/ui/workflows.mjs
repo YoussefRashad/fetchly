@@ -48,8 +48,8 @@ export async function workflows(check) {
       });
       const choices = drawer.locator('select');
       await choices.nth(0).selectOption(ar ? 'en' : 'ar');
-      await choices.nth(1).selectOption('dark');
-      await choices.nth(2).selectOption('max:720');
+      await drawer.locator('[data-theme=dark]').click();
+      await choices.nth(1).selectOption('max:720');
       await limits.first().fill('4');
       await drawer.locator('.limit-presets button').nth(1).click();
       await drawer.locator('input[type=text]').last().fill('en, ar');
@@ -69,10 +69,9 @@ export async function workflows(check) {
       assert.deepEqual(saved.defaultQuality, { kind: 'max', height: 720 });
       await page.locator(ar ? 'html[lang=en][dir=ltr]' : 'html[lang=ar][dir=rtl]').waitFor();
     });
-    await run('Browser pairing, cancel, unpair and tool version refresh', async page => {
+    await run('Browser pairing, cancel, unpair and one-click update', async page => {
       await page.evaluate(() => {
         const view = { pairings: [{ id: 'example', label: 'QA Browser', pairedAt: 1700000000000 }], codeOpen: false, unsaved: false };
-        let version = 'QA-old';
         Object.assign(window.fetchly, {
           pairings: async () => ({ ...view }),
           pairingStart: async () => {
@@ -84,8 +83,8 @@ export async function workflows(check) {
             view.pairings = view.pairings.filter(p => p.id !== id);
             return { ok: true };
           },
-          updateYtDlp: async () => ({ ok: true, value: (version = 'QA-new') }),
-          binaries: async () => [{ name: 'yt-dlp', installed: true, version }],
+          checkUpdates: async () => ({ ok: true, value: { portable: { state: 'current' }, support: true, incomplete: false } }),
+          updateComponents: async () => ({ ok: true, value: 'updated' }),
         });
       });
       const drawer = await settings(page);
@@ -98,10 +97,8 @@ export async function workflows(check) {
       assert.equal(await page.evaluate(async () => (await window.fetchly.pairings()).codeOpen), false);
       await button(ar ? 'إلغاء الربط' : 'Unpair').click();
       await drawer.getByText('QA Browser').waitFor({ state: 'detached' });
-      await drawer.locator('.update-details summary').click();
-      await drawer.locator('.tools').getByText('QA-old').waitFor();
-      await button(ar ? 'تحديث دعم الفيديو' : 'Update video support').click();
-      await drawer.locator('.tools').getByText('QA-new').waitFor();
+      await drawer.locator('[data-update-action]').click();
+      await drawer.locator('.update-results').getByText(ar ? 'اكتمل التحديث.' : 'Update complete.').waitFor();
     });
     await run('Single video quality, subtitles and custom destination', async page => {
       const sheet = await inspect(page, { kind: 'media', title: 'Film', heights: [720, 360], thumbnail: null });

@@ -143,6 +143,7 @@ reaches the app through the worker's `fetchly:handoff`, `fetchly:preview` and `f
   Additional query parameters, fragments and credentials disable this path.
 - `previewTheme(theme)` changes the window appearance without a settings write.
   Passing null restores the currently saved theme.
+- `installBinaries()` requires the current main frame and zero arguments. Setup returns fixed error codes for localized recovery.
 - `checkUpdates()`, `downloadPortable()`, `updateComponents()` and `updateYtDlp()`
   require the current window's main frame and zero arguments. Main owns the
   release offer, asset URL, version, checksum and native folder selection.
@@ -151,8 +152,44 @@ reaches the app through the worker's `fetchly:handoff`, `fetchly:preview` and `f
   Unhandled update errors map to `updateFailed` without forwarding tool diagnostics.
 - Pattern for a new channel: `.ai/context/code-patterns.md`, "IPC channel".
 
+### Local video playback
+
+`fetchly:dockPlayback(jobId | null)` requires the live window's main frame. Main
+checks the single argument. A job ID can open a source only in the expanded
+Dock. Null revokes the current source, including after a window restore. The
+handler uses `Result<string | null>` and returns a fixed failure on rejection.
+
+The renderer passes a job ID. Main looks up a completed video, validates its
+local folder, file identity and bounded container metadata, and creates a
+temporary `fetchly-video://local/` URL for the video element. Never persist or
+log this URL. The HTML media policy permits only this scheme. Its [Electron
+protocol registration](https://www.electronjs.org/docs/latest/api/protocol)
+enables streaming and leaves CSP bypass, service workers and Fetch API access
+disabled. No browser extension permission or loopback server route is involved.
+
+The handler accepts GET and HEAD for that one URL, supports one byte range
+per request and disables caching. Reads use a checked file descriptor and
+bounded chunks. Revoking the source aborts pending reads. A second selection
+supersedes the first. Leaving expanded mode, closing the player, hiding the
+window through Close or quitting releases the source.
+
+### Library media operations
+
+`fetchly:mediaTask` uses the normal handler registration and `Result<MediaReply>` envelope. Only the current main frame can send one strictly shaped request. Preload unwraps success and maps a rejected sender to a fixed failure. A renderer supplies an operation ID, a link, selected indexes or a completed job ID. It cannot choose a writable file path or pass encoder flags. Progress is best effort and carries the operation ID and an integer percentage.
+
+One operation runs at a time. Cancel aborts matching work. Forget also clears the matching selection, inspected identity and reveal target. Reset aborts the operation and drops all three. Saving a clip requires the same operation, source and inspected identity. Local identity covers volume, file ID, size and modification and change times. Remote identity covers final URL, size, validator when available and the first 16 KiB. A server without a reliable validator can change later bytes without detection. The identity stays in main-process memory.
+
+Remote inspection and saving each reserve a temporary queue slot after schedule checks. The folder dialog holds no slot. A full queue returns `capacity` without starting another transfer. The relay serializes pacing across concurrent seeks and resamples the current slot allowance during long waits. Success, cancellation and failure release the slot. This is admission and byte pacing, not a wire-level traffic guarantee.
+
 ### Destination and clock contracts
 
 `previewFolder({url,probe,handoffId})` returns the saved destination, match, index, confirmation policy and playlist child without filesystem writes. A browser request uses the acknowledged main-process offer. It never consumes the offer or exposes request headers. `add` requires `folderChoice: {mode,confirmed}`. Main validates the current selection, checks the current confirmation policy and recomputes suggestions. Manual overrides still go through the usual reserved-folder and collision checks. New enabled rule targets and matched output directories use a temporary exclusive write test. Filesystem retargeting after the last check remains possible.
+
+The local preview carries an optional `channelId` on media and playlist probes from supported HTTPS YouTube
+hosts. Use the top-level channel identity only. The file variant never accepts that field. A valid ID starts
+with `UC` followed by 22 ASCII letters, digits, hyphens or underscores. It is an exact, case-sensitive
+suggestion key, never authority to create or open a directory. The saved rule order resolves competing
+matches. An acknowledged browser offer uses main's stored probe, regardless of the renderer copy.
+The renderer writes the ID to the clipboard only on an explicit click. There is no channel lookup request.
 
 `status().schedule` describes the current limit and admission state. Clock updates use the status channel. Save requests may omit the three new fields to preserve current values. An explicit empty list or null clears the corresponding policy.

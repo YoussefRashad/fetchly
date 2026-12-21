@@ -50,6 +50,13 @@ describe.each([
   });
 });
 
+it('names only the unsupported path sequence in each language', () => {
+  for (const message of [EN.destination.unsupported, AR.destination.unsupported]) {
+    expect(message).toContain('${');
+    expect(message).not.toContain('%');
+  }
+});
+
 describe('the Arabic text', () => {
   const all = [...leaves(AR).values(), ...leaves(SHELL_STRINGS.ar).values()].map((l) => String(text(l)));
 

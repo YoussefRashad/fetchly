@@ -22,9 +22,9 @@ export function resetFolder(state: Choice): Choice {
   return state.preview ? receiveFolder(initialFolder(), state.preview) : initialFolder();
 }
 
-/** New destinations cannot contain shell variable markers. Restored jobs keep their original paths. */
+/** aria2 expands a dollar followed by an opening brace. Main checks the full path. */
 export function unsupportedFolder(dir: string): boolean {
-  return /[%$]/u.test(dir);
+  return dir.includes('${');
 }
 
 export function choiceReady(state: Choice, ask: boolean): boolean {

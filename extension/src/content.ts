@@ -22,6 +22,8 @@ import { dirOf, resolveLang } from '../../src/shared/i18n';
 import {
   ackFor,
   buttonPlace,
+  markBounds, markFraction, markPlace,
+  type Placement, type MarkBounds,
   chooseVideo,
   clickAction,
   createClickGate,
@@ -64,10 +66,13 @@ button {
   font: 600 14px/1.3 system-ui, "Segoe UI", sans-serif;
   white-space: nowrap;
   cursor: pointer;
+  touch-action: none;
+  user-select: none;
   box-shadow: 0 3px 14px #050c2955;
   transition: background-color 140ms ease;
 }
 button[data-side="left"] { left: 0; right: auto; }
+button[data-side="right"]:dir(ltr) svg, button[data-side="left"]:dir(rtl) svg { order: 1; }
 svg { display: block; width: 34px; height: 34px; }
 span { display: block; overflow: hidden; max-width: 0; opacity: 0;
   transition: max-width 180ms ease, opacity 130ms ease, margin 180ms ease; }
@@ -75,6 +80,8 @@ button:is(:hover,:focus-visible,:disabled):not([data-tight="yes"]) span {
   margin-inline: 7px 10px; max-width: 112px; opacity: 1;
 }
 button:hover { background: #142967; }
+button[data-moving="yes"] { cursor: grabbing; }
+button[data-moving="yes"] span { display: none; }
 button:focus-visible { outline: 3px solid #66ffe0; outline-offset: 2px; }
 button:disabled { cursor: progress; border-color: #60e4cf; }
 @media (prefers-reduced-motion: reduce) { button, span { transition: none; } }
@@ -284,6 +291,97 @@ let frameRequest: number | null = null;
 /** The click gate's one timer, if armed, so that teardown can clear it. */
 let clickTimer: ReturnType<typeof setTimeout> | null = null;
 
+// Coordinates live only for this document. A preview and a full player have
+// independent placements, so moving one does not put the other over subtitles.
+type MarkKind = 'player' | 'preview';
+type Fraction = { x: number; y: number };
+type Layout = { kind: MarkKind; at: Placement; bounds: MarkBounds; width: number; origin: Fraction };
+const positions: Record<MarkKind, Fraction | null> = { player: null, preview: null };
+let layout: Layout | null = null;
+let drag: { id: number; el: HTMLButtonElement; startX: number; startY: number; at: Placement;
+  next: Fraction | null } | null = null;
+let suppressRelease = false;
+
+function cancelDrag(): void {
+  const active = drag;
+  if (!active) return;
+  drag = null;
+  suppressRelease = true;
+  active.el.setAttribute('data-moving', 'no');
+  try { active.el.releasePointerCapture(active.id); } catch { /* Detached or already released. */ }
+  scheduleFrame();
+}
+
+function startDrag(e: PointerEvent): void {
+  if (!e.isTrusted || !e.isPrimary || e.button !== 0 || drag || !button || !layout ||
+      clickGate.busy || settleTimer !== null || !canHoldPosition()) return;
+  e.stopPropagation();
+  suppressRelease = false;
+  try { button.el.setPointerCapture(e.pointerId); } catch { return; }
+  const { at, width } = layout;
+  // If the press landed on the extended text, bring the compact mark under
+  // the pointer when that text folds away. Preserve the grab offset on the icon.
+  const left = e.clientX < at.left || e.clientX > at.left + width ? e.clientX - width / 2 : at.left;
+  drag = { id: e.pointerId, el: button.el, startX: e.clientX, startY: e.clientY, at: { left, top: at.top }, next: null };
+}
+
+function moveDrag(e: PointerEvent): void {
+  if (!e.isTrusted || !drag || drag.id !== e.pointerId || !layout) return;
+  e.stopPropagation();
+  const dx = e.clientX - drag.startX, dy = e.clientY - drag.startY;
+  if (!drag.next && Math.hypot(dx, dy) < 5) return;
+  drag.next = markFraction(layout.bounds, drag.at.left + dx, drag.at.top + dy, layout.origin);
+  drag.el.setAttribute('data-moving', 'yes');
+  scheduleFrame();
+}
+
+function finishDrag(e: PointerEvent): void {
+  if (!e.isTrusted || !drag || drag.id !== e.pointerId || !layout) return;
+  moveDrag(e);
+  if (drag.next) positions[layout.kind] = drag.next;
+  suppressRelease = !!drag.next;
+  drag.el.setAttribute('data-moving', 'no');
+  drag = null;
+  // Native pointerup implicitly releases capture and may still dispatch click.
+}
+
+function interruptDrag(e: PointerEvent): void {
+  if (e.isTrusted && drag?.id === e.pointerId) cancelDrag();
+}
+
+function moveByKey(e: KeyboardEvent): void {
+  if (!e.isTrusted || !layout || drag || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey ||
+      e.isComposing || clickGate.busy || settleTimer !== null) return;
+  const { at, bounds, kind } = layout;
+  const from = positions[kind];
+  const current = from ? markPlace(bounds, from) : at;
+  let { left, top } = current;
+  switch (e.key) {
+    case 'ArrowUp': top -= 12; break;
+    case 'ArrowDown': top += 12; break;
+    case 'ArrowLeft': left -= 12; break;
+    case 'ArrowRight': left += 12; break;
+    case 'Home': break;
+    default: return;
+  }
+  e.preventDefault();
+  e.stopPropagation();
+  positions[kind] = e.key === 'Home' ? null : markFraction(bounds, left, top, from ?? layout.origin);
+  scheduleFrame();
+}
+
+function removeMark(ui: ButtonUi): void {
+  cancelDrag();
+  layout = null;
+  ui.el.removeEventListener('pointerdown', startDrag);
+  ui.el.removeEventListener('pointermove', moveDrag);
+  ui.el.removeEventListener('pointerup', finishDrag);
+  ui.el.removeEventListener('pointercancel', interruptDrag);
+  ui.el.removeEventListener('lostpointercapture', interruptDrag);
+  ui.el.removeEventListener('keydown', moveByKey);
+  discard(ui, ui.el, onButtonClick);
+}
+
 function ensureButton(card?: HTMLElement): ButtonUi | null {
   // G2, H3: the cached host is reused only where it was put: connected, in this document, under the element it was
   // mounted under. A page can replace its documentElement, or move the host elsewhere (another document, another
@@ -291,7 +389,7 @@ function ensureButton(card?: HTMLElement): ButtonUi | null {
   if (button !== null && !(button.host.isConnected && button.host.ownerDocument === document &&
     button.host.parentNode === button.parent && layerIntact(button) &&
     (button.svgRoot ?? button.parent) === (card ?? document.documentElement))) {
-    discard(button, button.el, onButtonClick);
+    removeMark(button);
     button = null;
   }
   if (button !== null || buttonFailed) return button;
@@ -318,6 +416,13 @@ function ensureButton(card?: HTMLElement): ButtonUi | null {
   if (mounted === 'sheet') buttonFailed = true;
   if (mounted === null || mounted === 'sheet') return null;
   // The listener goes on only once the host is in the page, so a failed mount leaves no live control anywhere.
+  el.setAttribute('aria-description', S.moveMark);
+  el.addEventListener('pointerdown', startDrag);
+  el.addEventListener('pointermove', moveDrag);
+  el.addEventListener('pointerup', finishDrag);
+  el.addEventListener('pointercancel', interruptDrag);
+  el.addEventListener('lostpointercapture', interruptDrag);
+  el.addEventListener('keydown', moveByKey);
   el.addEventListener('click', onButtonClick);
   button = { ...mounted, el, label };
   if (clickGate.busy) syncButtonState();
@@ -325,6 +430,8 @@ function ensureButton(card?: HTMLElement): ButtonUi | null {
 }
 
 function hideButton(): void {
+  cancelDrag();
+  layout = null;
   cancelSettle();
   anchoredVideo = null;
   activePreview = null;
@@ -377,6 +484,7 @@ function onButtonClick(event: MouseEvent): void {
   if (!event.isTrusted || dead) return;
   event.preventDefault();
   event.stopPropagation();
+  if (event.detail !== 0 && (suppressRelease || drag)) return;
   if (settleTimer !== null || anchoredVideo === null) return;
   if (activePreview) {
     const current = previewOf(anchoredVideo);
@@ -538,6 +646,7 @@ function placeButton(): void {
       (previous.left >= viewport.width || previous.top >= viewport.height ||
         previous.left + previous.width <= 0 || previous.top + previous.height <= 0);
     if (!scrolledOut) {
+      cancelDrag();
       settleTimer ??= setTimeout(() => {
         settleTimer = null;
         anchoredVideo = null;
@@ -557,26 +666,34 @@ function placeButton(): void {
   setHostStyle(b.host, 'display', 'block');
   const size = { width: b.host.offsetWidth, height: b.host.offsetHeight };
   const direction = getComputedStyle(video).direction === 'rtl' ? 'rtl' : 'ltr';
-  const side = direction === 'rtl' ? 'left' : 'right';
-  if (b.el.getAttribute('data-side') !== side) b.el.setAttribute('data-side', side);
-  const visible = Math.min(box.left + box.width, viewport.width) - Math.max(box.left, 0);
-  const tight = preview || visible < 190 ? 'yes' : 'no';
-  if (b.el.getAttribute('data-tight') !== tight) b.el.setAttribute('data-tight', tight);
-  const at = buttonPlace(box, viewport, size, direction);
-  if (at === null) {
+  const corner = buttonPlace(box, viewport, size, direction);
+  if (corner === null) {
     hideButton();
     return;
   }
+  if (anchoredVideo !== video || activePreview?.videoId !== preview?.videoId) cancelDrag();
   anchoredVideo = video;
   activePreview = preview;
+  const kind = preview ? 'preview' : 'player';
+  const bounds = markBounds(box, viewport, size);
+  const fraction = drag?.next ?? positions[kind];
+  const at = fraction ? markPlace(bounds, fraction) : preview
+    ? { left: corner.left, top: bounds.top + bounds.travelY / 2 } : corner;
+  const origin = fraction ?? { x: direction === 'rtl' ? 0 : 1, y: preview ? 0.5 : 0 };
+  layout = { kind, at, bounds, width: size.width, origin };
+  // Expand toward the larger free side so the hover text stays over the video.
+  const left = at.left - Math.max(box.left, 0);
+  const right = Math.min(viewport.width, box.left + box.width) - at.left - size.width;
+  const side = fraction ? (left > right ? 'right' : 'left') : direction === 'rtl' ? 'left' : 'right';
+  const tight = preview || Math.max(left, right) + size.width < 182 ? 'yes' : 'no';
+  if (b.el.getAttribute('data-side') !== side) b.el.setAttribute('data-side', side);
+  if (b.el.getAttribute('data-tight') !== tight) b.el.setAttribute('data-tight', tight);
   if (preview) {
     // A child of the card stays inside YouTube's hover boundary. Keep clear of
     // mute and caption controls at the top, and of the scrubber at the bottom.
     setHostStyle(b.host, 'position', 'absolute');
     setHostStyle(b.host, 'pointer-events', 'auto');
-    const top = Math.max(0, box.top);
-    const bottom = Math.min(viewport.height, box.top + box.height);
-    setHostStyle(b.host, 'top', `${Math.round((top + bottom - size.height) / 2 - box.top)}px`);
+    setHostStyle(b.host, 'top', `${Math.round(at.top - box.top)}px`);
     setHostStyle(b.host, 'left', `${Math.round(at.left - box.left)}px`);
     setHostStyle(b.host, 'right', 'auto');
     return;
@@ -747,6 +864,7 @@ function onWorkerMessage(message: unknown, sender: chrome.runtime.MessageSender,
 /** X15: leaving the page stops polling; nothing resumes from the back/forward cache. NB-c: a page's synthetic event is ignored. */
 function onPageHide(event: Event): void {
   if (!event.isTrusted) return;
+  cancelDrag();
   pollLoop.pagehide();
   toastState.close();
 }
@@ -785,7 +903,7 @@ function teardown(): void {
   }
   // H2: both cached hosts are discarded wherever they are now, detached ones included.
   if (button !== null) {
-    discard(button, button.el, onButtonClick);
+    removeMark(button);
     button = null;
   }
   if (toastUi !== null) {

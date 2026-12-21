@@ -61,10 +61,33 @@ describe('settings before and after organization rules', () => {
       const next = parse({ ...windows.valid, folderRules: folders.valid, downloadDir: 'C:\\Downloads' });
       store.saveSettings(next);
       expect(store.load().settings).toEqual(next);
+      const folderRules = [folders.valid[0], folders.channel, folders.valid[1]];
+      const withChannel = parse({ ...next, folderRules });
+      expect(withChannel.folderRules).toStrictEqual(folderRules);
+      store.saveSettings(withChannel);
+      expect(store.load().settings).toStrictEqual(withChannel);
       store.saveSettings({ ...next, ...windows.disabled, folderRules: [] });
       expect(store.load()).toMatchObject({ settings: { ...windows.disabled, folderRules: [] }, snapshot: { jobs: [] } });
     } finally {
       rmSync(scratch, { recursive: true, force: true });
+    }
+  });
+
+  it('preserves an enabled pre-channel rule with a literal path when adding a channel page', () => {
+    const legacy = { ...folders.valid[0], dir: 'D:\\100%\\$Archive' };
+    const before = parse({ folderRules: [legacy] });
+    expect(before.folderRules).toStrictEqual([legacy]);
+    const page = { ...folders.channel, value: 'https://youtube.com/channel/' + folders.channel.value + '/' };
+    expect(parse({ ...before, folderRules: [...before.folderRules, page] }).folderRules).toStrictEqual([legacy, folders.channel]);
+  });
+
+  it('keeps disabled channels at the 32-rule boundary and isolates a broken list from other fields', () => {
+    const group = Array.from({ length: 31 }, () => ({ ...folders.channel, enabled: false }));
+    const folderRules = [...group, folders.channel];
+    expect(parse({ folderRules }).folderRules).toStrictEqual(folderRules);
+    for (const bad of [[...folderRules, folders.channel], [...folders.valid, { ...folders.channel, value: '@handle' }]]) {
+      expect(parse({ ...windows.valid, theme: 'light', folderRules: bad }))
+        .toMatchObject({ ...windows.valid, theme: 'light', folderRules: [] });
     }
   });
 });

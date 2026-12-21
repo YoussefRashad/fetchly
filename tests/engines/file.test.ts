@@ -129,6 +129,20 @@ describe('FileEngine', () => {
       } finally { await engine.stop(job.id); }
     },
   );
+  it.each([true, false])('only uses parallel connections when the range probe succeeded (%s)', async resumable => {
+    writeFileSync(join(dir, 'x.zip'), 'finished');
+    rpc.script(complete(100));
+    engine.start(fileJob({ resumable }), { ...ctx, rateLimitBytes: 307200 });
+    await waitFor(ended);
+    expect(rpc.calls[0]).toEqual({
+      method: 'aria2.addUri',
+      params: [['https://example.com/x.zip'], {
+        dir, out: 'x.zip', 'max-download-limit': '307200',
+        ...(resumable ? {} : { split: '1', 'max-connection-per-server': '1' }),
+      }],
+    });
+  });
+
   it('adds the download into the job folder under the job file name', async () => {
     writeFileSync(join(dir, 'x.zip'), 'finished');
     rpc.script(complete(100));
@@ -1807,6 +1821,10 @@ describe('FakeAria2 (test support)', () => {
 
 describe('aria2 daemon command line', () => {
   const args = aria2DaemonArgs(6800, 'abc');
+
+  it('identifies Fetchly on direct transfers when there is no per-job browser user agent', () => {
+    expect(args.filter(arg => arg.startsWith('--user-agent='))).toEqual(['--user-agent=Fetchly/0.1']);
+  });
 
   it.each([
     '--follow-torrent=false',

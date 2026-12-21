@@ -22,6 +22,11 @@ every 500 ms; after 5 unanswered polls the job shows as stalled.
 Download options: `--continue=true --auto-save-interval=1`, 8 connections and 8 splits (1M minimum split),
 `--auto-file-renaming=false --allow-overwrite=false --max-tries=3 --retry-wait=5`.
 
+The eight-way split is an upper bound. When the direct file probe did not get HTTP 206,
+Fetchly sends `split=1` and `max-connection-per-server=1` for that job. This avoids
+parallel full-body requests to servers that ignored the range. Other transfers retain their
+own limits. The number of simultaneous files is a separate queue setting.
+
 `aria2.addUri` receives `win32.resolve(job.dir)` as `dir` and the stored file name as `out`
 (`src/main/engines/file.ts`). Resolving first keeps aria2 from creating a folder that a later `..` removes.
 The start check rejects `${` in the folder before aria2 can substitute it. The call adds `referer` and

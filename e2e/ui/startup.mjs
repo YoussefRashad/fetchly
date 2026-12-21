@@ -71,6 +71,27 @@ export async function startup(test) {
       await setup.getByRole('alert').waitFor();
     });
 
+    await test({ name: 'setup translates known causes and never shows diagnostics', language, startup: 'afterInstall', snapshot: queue }, async page => {
+      const setup = page.locator('.install');
+      const retry = setup.locator('button');
+      await retry.waitFor();
+      for (const [code, en, ar] of [
+        ['installVerification', /verify the installation files/, /التحقّق من ملفات التثبيت/],
+        ['installSpace', /disk space/, /المساحة على القرص/],
+        ['installAccess', /folder permissions/, /أذونات المجلد/],
+        ['installEngine', /Restart Fetchly/, /أعد تشغيل Fetchly/],
+        ['unexpected', /finish setup/, /إكمال الإعداد/],
+      ]) {
+        await page.evaluate(code => {
+          window.fetchly.installBinaries = async () => ({ ok: false, code, error: 'private diagnostic', detail: 'private path' });
+        }, code);
+        await retry.click();
+        await setup.getByRole('alert').filter({ hasText: language === 'ar' ? ar : en }).waitFor();
+        assert.doesNotMatch(await setup.innerText(), /private|yt-dlp|ffmpeg|aria2c/);
+        assert.ok(await retry.isEnabled());
+      }
+    });
+
     await test({ name: 'a lost installation reply unlocks only manual retry', language, startup: 'afterInstall', snapshot: queue }, async page => {
       const install = page.locator('.install button');
       await install.waitFor();

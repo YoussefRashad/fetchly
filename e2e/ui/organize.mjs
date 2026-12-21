@@ -34,35 +34,41 @@ export async function organize(check) {
       name: 'Organize / ' + name, language, snapshot: snapshot(), ...options,
     }, task);
 
-    await run('folder spelling guidance, correction and unchanged settings', async page => {
-      await page.evaluate(paths => { window.fetchly.pickFolder = async () => paths.shift(); }, ['D:\\100%', first.dir]);
+    await run('literal default and rule paths, marker guidance, correction and save', async page => {
+      const literal = { ...first, dir: 'D:\\100%\\$أرشيف' };
+      await page.evaluate(paths => { window.fetchly.pickFolder = async () => paths.shift(); }, ['D:\\${name}', literal.dir]);
       await open(page);
       const field = page.locator('.drawer input[type=text]').first();
       const initial = await field.inputValue();
-      await field.fill('D:\\cost$5');
+      await field.fill('D:\\cost${5}');
       await invalid(page, field);
       const warn = page.locator('.drawer .folder-warning');
       assert.match(await warn.innerText(), language === 'ar' ? /اختر/ : /Choose/);
       assert.equal(await field.getAttribute('aria-describedby'), await warn.getAttribute('id'));
       assert.equal((await saved(page)).downloadDir, initial);
-      await field.fill(initial);
+      await field.fill('D:\\cost$5\\%TEMP%');
       assert.equal(await warn.count(), 0);
       await page.locator('.sf-add').press('Enter');
       await page.locator('.sf-value').fill(first.value);
       const browse = page.locator('.sf-browse');
       await browse.press('Enter');
       await invalid(page, browse);
-      assert.match(await warn.innerText(), /%/);
+      assert.ok((await warn.innerText()).includes('${'));
+      await page.locator('.sf-rule input[type=checkbox]').press('Space');
+      await invalid(page, browse);
+      await page.locator('.sf-rule input[type=checkbox]').press('Space');
       await browse.press('Enter');
       assert.equal(await warn.count(), 0);
       await commit(page);
-      assert.deepEqual((await saved(page)).folderRules, [first]);
+      assert.equal((await saved(page)).downloadDir, 'D:\\cost$5\\%TEMP%');
+      assert.deepEqual((await saved(page)).folderRules, [literal]);
     }, { width: 720, height: 480 });
 
-    await run('an existing restricted folder never prevents an unrelated save', async page => {
+    await run('existing literal folders never prevent an unrelated save', async page => {
       await open(page);
       const field = page.locator('.drawer input[type=text]').first();
       assert.equal(await field.inputValue(), 'D:\\100%');
+      assert.equal(await page.locator('.drawer .folder-warning').count(), 0);
       assert.equal(await field.getAttribute('aria-invalid'), 'false');
       await page.locator('.drawer input[type=checkbox]').first().press('Space');
       await commit(page);
@@ -73,8 +79,8 @@ export async function organize(check) {
     }, { preferences: { downloadDir: 'D:\\100%', askEveryTime: false, folderRules: [{ ...first, dir: 'D:\\Old$' }] } });
 
     const legacy = { ...first, dir: 'D:\\Old$' };
-    await run('a duplicate restricted rule gets focus while the original can move', async page => {
-      await page.evaluate(dir => { window.fetchly.pickFolder = async () => dir; }, legacy.dir);
+    await run('a new unsafe rule gets focus while a literal rule can move', async page => {
+      await page.evaluate(() => { window.fetchly.pickFolder = async () => 'D:\\Old${'; });
       await open(page);
       const rules = page.locator('.sf-rule');
       await rules.first().locator('[data-rule=down]').press('Enter');
@@ -91,6 +97,37 @@ export async function organize(check) {
       await commit(page);
       assert.deepEqual((await saved(page)).folderRules, [second, legacy]);
     }, { preferences: { folderRules: [legacy, second] } });
+
+    await run('YouTube channel validation, first match priority and saved destination', async page => {
+      const channelId = 'UCaBCdEFgh1ijklmNOP-5_67';
+      const channel = { enabled: true, kind: 'channel', value: 'https://www.youtube.com/channel/' + channelId, dir: 'D:\\100%\\$Shows' };
+      await page.evaluate(dir => { window.fetchly.pickFolder = async () => dir; }, channel.dir);
+      await open(page);
+      await page.locator('.sf-add').press('Enter');
+      const rules = page.locator('.sf-rule');
+      const row = rules.nth(1);
+      await row.locator('select').selectOption('channel');
+      const input = row.locator('.sf-value');
+      assert.equal(await input.getAttribute('aria-label'), language === 'ar' ? 'قناة YouTube' : 'YouTube channel');
+      await input.fill('@creator');
+      await invalid(page, input);
+      const warning = row.getByRole('alert');
+      assert.match(await warning.innerText(), /UC/);
+      assert.equal(await input.getAttribute('aria-describedby'), await warning.getAttribute('id'));
+      await input.fill(channel.value);
+      await invalid(page, row.locator('.sf-browse'));
+      await row.locator('.sf-browse').press('Enter');
+      await row.locator('.sf-destination bdi').waitFor();
+      await row.locator('[data-rule=up]').press('Enter');
+      assert.equal(await rules.first().locator('.sf-value').inputValue(), channel.value);
+      assert.ok(await fits(page.locator('.smart-folders')));
+      await commit(page);
+      assert.deepEqual((await saved(page)).folderRules, [channel, { ...first, value: 'www.youtube.com' }]);
+      await open(page);
+      assert.equal(await rules.first().locator('select').inputValue(), 'channel');
+      assert.equal(await rules.first().locator('.sf-destination bdi').innerText(), channel.dir);
+      await page.keyboard.press('Escape');
+    }, { width: 720, height: 480, preferences: { folderRules: [{ ...first, value: 'www.youtube.com' }] } });
 
     await run('keyboard rule edits, Browse cancellation, priority, disabling and removal', async page => {
       await page.evaluate(paths => {

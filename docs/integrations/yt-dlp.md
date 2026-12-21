@@ -54,8 +54,10 @@ so it can never start an option; a refused value adds nothing.
 A fixed download folder starts at a drive root or a complete UNC share with exactly two leading separators.
 `isFixedDir` (`src/main/reservedDir.ts`) rejects device prefixes, paths over 32,767 UTF-16 units, NUL, `${`
 and surrounding whitespace. Named components cannot contain `<>:"|?*` or end in a dot or whitespace (including
-U+0085). `.` and `..` are allowed below the root. Stored folders may contain literal `$`, `%` and `~` within
-those rules. Add also applies its stricter spelling check, which excludes `$` and `%`.
+U+0085). `.` and `..` are allowed below the root. New and stored folders may contain literal `$`, `%` and `~` within
+those rules. The complete output template escapes the folder and name. The cookie file argument
+still requires a stricter path without `$` or `%`. Playlist titles retain both symbols and replace
+any aria2 substitution opener `${` with `_{` before folder selection.
 
 Add checks the selected folder before joining a playlist title, then checks the resulting folder. Add and
 Settings save return `chooseFolder` for a folder that fails `isFixedDir`. Older settings and jobs still load.
@@ -182,4 +184,4 @@ window.
 
 ## Updating
 
-Settings → "Update yt-dlp" replaces the binary through `src/main/binaries.ts` (see `tool-downloads.md`).
+Settings → Update checks the stable release tag and replaces an older binary through `src/main/binaries.ts` (see `tool-downloads.md`).

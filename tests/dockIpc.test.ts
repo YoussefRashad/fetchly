@@ -16,7 +16,7 @@ type DockCalls = {
     ? ReturnType<FetchlyApi[K]> extends Promise<unknown> ? K : never
     : never]: Parameters<FetchlyApi[K]>
 };
-const dockCalls: DockCalls = { getDock: [], setDock: ['compact', 5], setDockSpeed: [5120] };
+const dockCalls: DockCalls = { dockPlayback: ['item'], getDock: [], setDock: ['compact', 5], setDockSpeed: [5120] };
 
 describe.each(Object.keys(dockCalls))('%s registration', (name) => {
   it('requires the live window and main frame at invocation, before passing any arguments', async () => {
@@ -78,6 +78,28 @@ it('preload exposes typed calls, strips the event and unsubscribes the same list
   } finally {
     vi.doUnmock('electron');
   }
+});
+
+it('plays by job id only while expanded and allows cleanup after restore', async () => {
+  let mode: DockMode = 'full';
+  const playback = { open: vi.fn(async () => 'fetchly-video://local/fixture'), clear: vi.fn() };
+  const dock = { state: () => ({ mode, revision: 7 }) };
+  const h = createHandlers({ dock, playback, getSettings: () => makeSettings() } as unknown as HandlerDeps);
+  const rejected = { ok: false, code: 'badRequest' };
+  expect(await h.dockPlayback('job-1')).toMatchObject(rejected);
+  mode = 'expanded';
+  for (const args of [[], [''], [undefined], [1], [false], [{}], ['a/b'], ['file:///fake'], ['id', null], ['x'.repeat(129)]]) {
+    expect(await h.dockPlayback(...args)).toMatchObject(rejected);
+  }
+  expect(playback.open).not.toHaveBeenCalled();
+  expect(await h.dockPlayback('job-1')).toEqual({ ok: true, value: 'fetchly-video://local/fixture' });
+  expect(playback.open).toHaveBeenCalledExactlyOnceWith('job-1');
+  playback.open.mockRejectedValueOnce(new Error('private fixture'));
+  expect(await h.dockPlayback('job-2')).toMatchObject(rejected);
+  mode = 'compact';
+  expect(await h.dockPlayback(null)).toEqual({ ok: true, value: null });
+  expect(playback.clear).toHaveBeenCalledTimes(1);
+  expect(await h.dockPlayback('job-1')).toMatchObject(rejected);
 });
 
 it('leaves existing handler signatures alone', async () => {

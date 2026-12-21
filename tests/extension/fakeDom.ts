@@ -62,8 +62,9 @@ export class FakeTarget {
     return total;
   }
   /** Runs the listeners of `type`. A real input event is trusted; what a page dispatches or click()s is not. */
-  fire(type: string, isTrusted = true): FakeEvent {
+  fire(type: string, isTrusted = true, fields: Record<string, unknown> = {}): FakeEvent {
     const event: FakeEvent = {
+      ...fields,
       type,
       isTrusted,
       defaultPrevented: false,
@@ -224,6 +225,9 @@ export class FakeElement extends FakeNode {
     return this.preview && selectors.includes('ytd-video-preview') ? this : null;
   }
   /** A spec sets this on a video. */
+  captured: number | null = null;
+  setPointerCapture(id: number) { this.captured = id; }
+  releasePointerCapture(id: number) { if (id === this.captured) this.captured = null; }
   rect = { left: 0, top: 0, width: 0, height: 0 };
   shadow: FakeShadowRoot | null = null;
   private readonly attributes = new Map<string, string>();

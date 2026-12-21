@@ -176,9 +176,10 @@ that is not a wire reply. See `critical-modules.md`, section 1.
   The deletion preflight refusal below supplies its own localized detail.
   `guarded()` in `src/main/ipc.ts` turns anything thrown into `{ ok: false }` (`describe`: `invalidLink`,
   `linkProblem` with the probe reason, else `unexpected` with the message as detail). Text without a code is still
-  possible: install and yt-dlp update errors (`installBinaries`, `updateYtDlp`) stay English by design, an engine
+  possible for some engine and pairing failures. An engine
   error status may carry none, and an unknown pairing-store refusal would be passed on as it is (`pairingRefusal`;
   `open()` has only the two refusals it maps today).
+- Setup returns localized fixed codes for verification, space, write access, engine startup or a general setup failure. The update commands use `updateBusy`, `updateFailed` and `installVerification`. The renderer does not display native tool diagnostics for these commands.
 - Codes live in `src/shared/errors.ts`: `ERROR_CODES` gives each code a kind (`fixed`, `detail`, `port`,
   `reason`) and `ERROR_TEXT` the English text of every code that is not a `reason` (a `reason` code's `error` is
   the reason token), from which main builds those failures. Engine and server error statuses carry the same

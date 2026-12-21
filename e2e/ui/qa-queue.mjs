@@ -45,8 +45,14 @@ async function filterMatrix(page) {
   })) assert.deepEqual(await actions(row(page, id)), verbs, id);
   await filter(page, 'paused').click();
   await action(row(page, 'blocked'), 'more').click();
-  assert.deepEqual(await page.locator('[data-menu-action]').evaluateAll(nodes => nodes.map(n => n.dataset.menuAction)), ['openFolder']);
-  await page.keyboard.press('Escape');
+  assert.deepEqual(await page.locator('[data-menu-action]').evaluateAll(nodes => nodes.map(n => n.dataset.menuAction)), ['openFolder', 'follow']);
+  // An interrupted item can be observed but cannot be resumed or discarded.
+  await page.locator('[data-menu-action=follow]').press('Enter');
+  await page.locator('.fd-shell[data-following=true]').waitFor();
+  assert.equal(await page.locator('.fd-action').count(), 0);
+  assert.equal(await page.locator('.fd-focus-percent').count(), 0);
+  await page.locator('.fd-open').press('Enter');
+  await action(row(page, 'blocked'), 'more').waitFor();
   await publish(page, [job('active', 'downloading')]);
   await page.locator('.empty-filter button').press('Enter');
   assert.ok(await focused(filter(page, 'all')));

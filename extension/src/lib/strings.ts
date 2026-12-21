@@ -45,6 +45,7 @@ export const EN = {
   unpair: 'Unpair',
   // A3 hand-off (plan 2026-11-24-phase2-a3-handoff.md section 10): the button, the menu item and the toast.
   sendWithFetchly: 'Download with Fetchly',
+  moveMark: 'Drag or use the arrow keys to move. Home resets the position.',
   sending: 'Sending to Fetchly…',
   working: 'Fetchly is reading the link…',
   opened: 'Opened in Fetchly',
@@ -104,6 +105,7 @@ export const AR: Strings = {
   unpair: 'إلغاء الربط',
   // A3 hand-off, all PROVISIONAL for the owner (plan section 10).
   sendWithFetchly: 'تنزيل بـ Fetchly',
+  moveMark: 'اسحب الزر أو استخدم الأسهم لتحريكه. اضغط Home لإعادته لمكانه.',
   sending: 'جارٍ الإرسال إلى Fetchly…',
   working: 'Fetchly يقرأ الرابط…',
   opened: 'فُتح في Fetchly',

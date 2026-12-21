@@ -1,4 +1,7 @@
 export const dockEN = {
+  video: 'Video', audio: 'Audio', mixed: 'A/V', part: 'Part',
+  follow: 'Follow in Dock', following: 'Following', stop: 'Stop following',
+  missing: 'Transfer unavailable', transfer: 'Selected download', allSpeed: 'Speed limit · All downloads',
   enter: 'Open Fetchly Dock',
   failed: 'Couldn’t change the window. Try again.',
   open: 'Open Fetchly',
@@ -24,6 +27,9 @@ export const dockEN = {
 };
 
 export const dockAR: typeof dockEN = {
+  video: 'فيديو', audio: 'صوت', mixed: 'مدمج', part: 'مسار',
+  follow: 'متابعة في النافذة المصغّرة', following: 'متابعة', stop: 'إيقاف المتابعة',
+  missing: 'التنزيل غير متاح', transfer: 'التنزيل المحدد', allSpeed: 'حد السرعة لكل التنزيلات',
   enter: 'فتح نافذة Fetchly المصغّرة',
   failed: 'تعذّر تغيير النافذة. حاول مرة أخرى.',
   open: 'فتح Fetchly',

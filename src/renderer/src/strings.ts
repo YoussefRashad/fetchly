@@ -1,8 +1,13 @@
+import { studioEn } from './studioStrings';
+import { playlistSyncEn } from './playlistSyncStrings';
+import { insightsEN } from './insightsStrings';
+import { mediaEN } from './mediaStrings';
 import { ERROR_TEXT, SAVE_FAILED_PREFIX } from '../../shared/errors';
 import { fsi, type Lang } from '../../shared/i18n';
 import type { BinName, EntryReason, GroupVerb, JobVerb } from '../../shared/types';
 import type { GroupImpact } from './model/queueInteraction';
 import type { Filter } from './format';
+import { playerEN } from './miniPlayerStrings';
 import { dockEN } from './dockStrings';
 import { pasteEN } from './pasteStrings';
 import { AR } from './strings.ar';
@@ -16,7 +21,12 @@ type ToolLine = readonly [BinName, string];
  */
 export const EN = {
   appName: 'Fetchly',
-  dock: dockEN, paste: pasteEN,
+  ...playlistSyncEn,
+  studio: studioEn,
+  insights: insightsEN,
+  commands: { title: 'Commands', search: 'Search for an action', empty: 'No actions found', move: 'Navigate', link: 'Enter a link' },
+  mediaTools: mediaEN,
+  player: playerEN, dock: dockEN, paste: pasteEN,
   dockSaveBusy: 'Settings are being saved. Try again shortly.',
   dockSaveFailed: 'The speed limit could not be saved.',
   dockApplyFailed: 'Saved the limit. Some downloads may still use the previous speed.',
@@ -188,11 +198,13 @@ export const EN = {
 
   addTitle: 'Add download',
   destination: {
-    unsupported: 'Choose a folder without $ or % anywhere in its path.',
+    unsupported: 'Choose a folder without the sequence ${ in its path.',
     changed: 'The suggestion changed. Choose a folder again.',
     checking: 'Checking destination…', failed: 'Couldn’t check the destination.', refresh: 'Check again',
     default: 'Default folder', custom: 'Your choice', reset: 'Use suggestion', confirm: 'Use this folder',
     confirmed: 'Folder confirmed', host: 'Site', extension: 'File type', child: 'Playlist folder',
+    channel: 'YouTube channel', channelId: 'YouTube channel ID', channelCopy: 'Copy channel ID',
+    channelCopied: 'Channel ID copied', channelCopyFailed: 'Select the channel ID and copy it manually.',
     waiting: 'Waiting for', starts: 'New downloads will wait until',
   },
   quality: 'Quality',
@@ -216,10 +228,6 @@ export const EN = {
   saveUnchecked: 'Couldn’t verify the save. Check the stored settings before saving again.',
   saveMatches: 'The save reply was lost. Your current settings match these values.',
   saveDiffers: 'The stored settings differ from this draft. Review your changes before saving again.',
-  updateUnchecked: 'Couldn’t confirm the update. Check the installed version before trying again.',
-  refreshVersions: 'Refresh versions',
-  versionsUnavailable: 'Couldn’t refresh tool versions.',
-  versionUnreadable: 'Couldn’t read the version. Check the tool and refresh the list.',
   browserSource: 'Source',
   browserCloseFailed: 'Couldn’t confirm the browser request. Close this window and send the link again.',
   browserUnavailable: 'Couldn’t refresh browser connections. Checking again…',
@@ -249,6 +257,8 @@ export const EN = {
     kind: 'Match by',
     host: 'Exact host',
     extension: 'File extension',
+    channel: 'YouTube channel',
+    channelHint: 'Paste a channel ID starting with UC from Add download, or a youtube.com/channel/ link.',
     hostHint: 'Enter a public host such as files.example.com, without a URL or wildcard.',
     extensionHint: 'Use 1–16 letters (A–Z) or digits, such as zip. Only direct files match.',
     destination: 'Choose a folder for this rule.',
@@ -291,7 +301,7 @@ export const EN = {
   serverPort: 'Browser connection port',
   serverPortHint: 'Changing the port removes every paired browser; pair them again afterwards.',
   browserTitle: 'Browser',
-  serverListening: (port: number) => `Listening for the browser extension on port ${port}.`,
+  serverListening: 'Ready to connect to your browser.',
   serverPortBusy: (port: number) => `Port ${port} is in use by another program. Choose another port and save.`,
   serverChecking: 'Checking the browser connection…',
   pairBrowser: 'Pair a browser',
@@ -305,31 +315,21 @@ export const EN = {
   unpair: 'Unpair',
   pairingsUnsaved: 'Pairing changes are not saved to disk yet',
   tools: 'Updates',
+  settingsNav: { speed: 'Speed & limits', schedule: 'Schedule', media: 'Video & audio', connection: 'Change connection' },
   updates: {
-    check: 'Check for updates', checking: 'Checking…', badge: 'Updates available',
-    scope: 'Check Fetchly and video support on GitHub. Nothing is installed automatically.',
-    current: 'Fetchly is up to date.', empty: 'No stable release yet.', unknown: 'Couldn’t verify the latest Fetchly release.',
-    available: (v: string) => 'Fetchly ' + v + ' is available.',
-    save: 'Save new Portable…', saving: 'Downloading and verifying…',
-    saved: 'Verified and saved. Quit Fetchly before opening the new copy.',
-    cancelled: 'No file saved.', exists: 'That file already exists. Choose another folder.',
-    unavailable: 'Check again before downloading.', failed: 'Couldn’t verify or save the update. Your copy is unchanged.',
-    video: { current: 'Video support is up to date.', available: 'Video support update available.', unknown: 'Couldn’t check video support.' },
-    components: 'Update all components', working: 'Updating components…',
-    hint: 'For playback or download problems. May download large files. Wait for transfers to finish.',
-    maintenance: { updated: 'Component checks finished.', busy: 'Wait for active downloads or updates to finish.',
-      failed: 'Some components couldn’t be updated. Check technical details before trying again.' },
+    action: 'Update', checking: 'Checking…', updating: 'Updating…', saving: 'Saving…', badge: 'Updates available',
+    current: 'No updates available.', updated: 'Update complete.',
+    unknown: 'Couldn’t check everything. Try again later.',
+    partial: 'Updates applied. Some checks couldn’t finish.',
+    busy: 'Wait for downloads to finish, then try again.',
+    saved: 'New copy saved. Quit Fetchly and open the new copy.',
+    cancelled: 'New copy not saved.', exists: 'File already exists. Choose another folder.',
+    unavailable: 'This update is no longer available. Check again.',
+    failed: 'Couldn’t finish updating. Try again later.',
   },
-  videoUpdateHint: 'If video links stop working, install the latest video support files.',
-  missingComponents: 'Some download components are missing. See technical details.',
-  technicalDetails: 'Technical details',
-  notInstalled: 'not installed',
-  updateVideo: 'Update video support',
-  updating: 'Updating…',
-  videoUpdated: 'Video support is ready.',
 
   installTitle: 'Set up Fetchly',
-  installBody: 'A one-time download adds support for videos and files.',
+  installBody: 'One quick setup before your first download.',
   installTools: [
     ['yt-dlp', 'Video downloads'],
     ['ffmpeg', 'Audio and video merging'],

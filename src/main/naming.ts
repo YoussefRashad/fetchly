@@ -43,12 +43,9 @@ export function sanitizeName(raw: string): string {
   return name;
 }
 
-/**
- * The folder name of a playlist: `sanitizeName` of its title, with the characters yt-dlp expands or strips in its `-P`
- * folder (`%`, `$`, U+0085, a leading `~`) taken out first, so the folder passes `isSpelledAsIs` (A5 final review).
- */
+/** Playlist folders are literal destinations. Neutralize the aria2 substitution opener. */
 export function folderName(title: string): string {
-  return sanitizeName(title.replace(/[%$\u0085]/gu, ' ')).replace(/^~/u, '_');
+  return sanitizeName(title.replaceAll('\u0085', ' ')).replace(/^~/u, '_').replaceAll('${', '_{');
 }
 
 /** `NN - title` inside a playlist, the bare title outside one. */

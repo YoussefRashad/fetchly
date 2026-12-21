@@ -28,7 +28,208 @@ const drop = (page, text) => page.locator('.fd-shell').evaluate((el, text) => {
   return el.dispatchEvent(new DragEvent('drop', { dataTransfer, bubbles: true, cancelable: true }));
 }, text);
 
+async function follow(page) {
+  const trigger = page.locator('[data-queue-id=chosen] [data-action=more]');
+  await trigger.press('Shift+F10');
+  await page.locator('[data-menu-action=follow]').press('Enter');
+  await page.locator('.fd-shell[data-following=true]').waitFor();
+  await page.setViewportSize({ width: 320, height: 94 });
+  await frame(page);
+}
+
+const chosen = job('chosen', 'downloading', {
+  speed: 2097152, bytesDone: 72, bytesTotal: 100, title: 'Private القاهرة '.repeat(16),
+});
+const selectedQueue = snapshot([...sample.jobs, chosen]);
+const publish = (page, jobs) => page.evaluate(next => window.fixture.publish(next), snapshot(jobs));
+const pause = page => page.locator('.fd-head .fd-action');
+const dockFit = page => page.locator('.fd-shell').evaluate(shell => {
+  const controls = [...shell.querySelectorAll('.fd-head button, .fd-focus-meter, .fd-stop, .fd-cap, .fd-pin')];
+  const boxes = controls.filter(el => el.offsetWidth > 0).map(el => el.getBoundingClientRect());
+  return boxes.every((a, i) => a.left >= 0 && a.right <= window.innerWidth && a.bottom <= window.innerHeight &&
+    boxes.every((b, j) => i === j || a.right <= b.left || a.left >= b.right || a.bottom <= b.top || a.top >= b.bottom)) &&
+    [...shell.querySelectorAll('.fd-focus-meter > *')].every(el => el.scrollWidth <= el.clientWidth + 1);
+});
+
 export async function dock(check) {
+  await check({ name: 'follow survives a lost resize reply and ends on authoritative restore', language: 'en', snapshot: selectedQueue }, async page => {
+    await page.evaluate(() => {
+      const move = window.fetchly.setDock;
+      window.fetchly.setDock = async (...args) => { await move(...args); throw new Error('lost'); };
+    });
+    await follow(page);
+    await page.evaluate(() => window.fixture.forceMode('full'));
+    await enter(page).waitFor();
+    await page.setViewportSize({ width: 1100, height: 680 });
+    await open(page);
+    assert.equal(await page.locator('.fd-shell').getAttribute('data-following'), 'false');
+    assert.deepEqual(await page.evaluate(() => window.fixture.commands), []);
+  });
+  await check({ name: 'rejected follow cannot leak into a later Dock entry', language: 'en', snapshot: selectedQueue }, async page => {
+    await page.evaluate(() => { window.fixture.refuseDock = true; });
+    await page.locator('[data-queue-id=chosen] [data-action=more]').click();
+    await page.locator('[data-menu-action=follow]').click();
+    await page.locator('.dock-feedback').waitFor();
+    await page.evaluate(() => { window.fixture.refuseDock = false; });
+    await open(page);
+    assert.equal(await page.locator('.fd-shell').getAttribute('data-following'), 'false');
+  });
+  await check({ name: 'Library shows a rejected Follow and can retry', language: 'en', snapshot: selectedQueue }, async page => {
+    await page.locator('[data-control=library]').click();
+    await page.evaluate(() => { window.fixture.refuseDock = true; });
+    await page.locator('[data-queue-id=chosen] [data-action=more]').click();
+    await page.locator('[data-menu-action=follow]').click();
+    await page.locator('.dock-feedback button').click();
+    await page.evaluate(() => { window.fixture.refuseDock = false; });
+    await follow(page);
+  });
+  await check({ name: 'expanded Dock stays open when hovering Pause', language: 'en', snapshot: selectedQueue }, async page => {
+    await follow(page);
+    await page.locator('.fd-toggle').click();
+    await page.setViewportSize({ width: 424, height: 416 });
+    await pause(page).hover();
+    await page.waitForTimeout(1750);
+    assert.equal(await page.locator('.fd-shell').getAttribute('data-expanded'), 'true');
+  });
+  await check({ name: 'a delayed browser offer blocks compact entry until resolved', language: 'en', snapshot: selectedQueue }, async page => {
+    await page.evaluate(() => {
+      window.fetchly.handoffTake = () => new Promise(resolve => { window.fixture.releaseOffer = resolve; });
+      window.fixture.forceMode('full');
+      window.fixture.offer(null);
+    });
+    await frame(page);
+    assert.ok(await enter(page).isDisabled());
+    await page.locator('[data-queue-id=chosen] [data-action=more]').click();
+    assert.equal(await page.locator('[data-menu-action=follow]').count(), 0);
+    await page.keyboard.press('Escape');
+    await page.evaluate(() => window.fixture.releaseOffer(null));
+    await frame(page);
+    assert.ok(await enter(page).isEnabled());
+  });
+  await check({ name: 'Space release after an external pause cannot resume', language: 'en', snapshot: selectedQueue }, async page => {
+    await follow(page);
+    await pause(page).focus();
+    await page.keyboard.down('Space');
+    await publish(page, [{ ...chosen, state: 'paused' }]);
+    await frame(page);
+    await page.keyboard.up('Space');
+    assert.deepEqual(await page.evaluate(() => window.fixture.commands), []);
+  });
+  await check({ name: 'fast pause, double click and Enter repeat cannot resume or retarget', language: 'en', snapshot: selectedQueue }, async page => {
+    await follow(page);
+    await pause(page).evaluate(button => button.click());
+    await publish(page, [{ ...chosen, state: 'paused' }]);
+    await frame(page);
+    await pause(page).evaluate(button => {
+      button.dispatchEvent(new window.MouseEvent('click', { detail: 2, bubbles: true }));
+      const repeat = new window.KeyboardEvent('keydown', { key: 'Enter', repeat: true, bubbles: true, cancelable: true });
+      button.dispatchEvent(repeat);
+      if (!repeat.defaultPrevented) button.click();
+    });
+    assert.deepEqual(await page.evaluate(() => window.fixture.commands), [['job', 'chosen', 'pause']]);
+    await page.evaluate(() => { window.fixture.outcome = 'reject'; });
+    await pause(page).press('Enter');
+    await page.locator('.fd-notice').waitFor();
+    assert.deepEqual(await page.evaluate(() => window.fixture.commands), [['job', 'chosen', 'pause'], ['job', 'chosen', 'resume']]);
+    await publish(page, [{ ...chosen, state: 'merging' }]);
+    await frame(page);
+    assert.equal(await pause(page).count(), 0);
+    await page.evaluate(() => window.fixture.forceMode('full'));
+    await page.setViewportSize({width:1100,height:680});
+    await frame(page);
+    assert.match(await page.locator('body').innerText(), /Couldn’t complete this action/);
+  });
+  for (const language of ['en', 'ar']) {
+    await check({ name: 'queued follow, scheduler and global cap are independent', language,
+      schedule: { startsAllowed: false, startMinute: 455, active: true, effectiveKbps: 1024 },
+      snapshot: snapshot([{ ...chosen, state: 'queued' }]) }, async page => {
+      await follow(page);
+      assert.equal(await pause(page).count(), 0);
+      await page.locator('.fd-toggle').press('Enter');
+      await page.setViewportSize({ width: 424, height: 416 });
+      await page.locator('.fd-stop').waitFor();
+      assert.match(await page.locator('.fd-schedule').innerText(), /07:35/);
+      await frame(page);
+      await page.locator('.fd-panel').evaluate(panel => Promise.all(panel.getAnimations().map(anim => anim.finished)));
+      assert.ok(await dockFit(page));
+      await page.locator('.fd-cap').selectOption('2048');
+      await page.locator('.fd-warning').waitFor();
+      await page.keyboard.press('Escape');
+      assert.equal(await page.locator('.fd-shell').getAttribute('data-following'), 'true');
+      assert.deepEqual(await page.evaluate(() => window.fixture.commands), []);
+    });
+    await check({ name: 'unknown size and very high speed fit in compact mode', language, snapshot: selectedQueue }, async page => {
+      await follow(page);
+      await page.evaluate(next => window.fixture.publish(next), {
+        ...snapshot([{ ...chosen, bytesTotal: null }]), live: { chosen: { stream: 'audio' } },
+      });
+      await frame(page);
+      assert.doesNotMatch(await page.locator('.fd-shell').innerText(), /%/);
+      assert.match(await page.locator('.fd-focus-meter').innerText(), /Audio|صوت/);
+      await page.evaluate(next => window.fixture.publish(next), {
+        ...snapshot([{ ...chosen, speed: 1023.9 * 1024 ** 3, bytesDone: 100 }]), live: { chosen: { stream: 'video' } },
+      });
+      await frame(page);
+      assert.ok(await dockFit(page), 'longest speed with stream label');
+      await publish(page, [{ ...chosen, speed: 1024 ** 4, bytesDone: 100 }]);
+      await frame(page);
+      assert.ok(await dockFit(page), 'large speed');
+    });
+    await check({ name: 'follow owns one action through reorder, removal and restore', language, snapshot: selectedQueue }, async page => {
+      await follow(page);
+      const shell = page.locator('.fd-shell');
+      assert.equal(await pause(page).count(), 1);
+      assert.doesNotMatch(await shell.innerHTML(), /Private|example.invalid|chosen/);
+      assert.match(await shell.innerText(), /2.0 MB\/s/);
+      assert.ok(await dockFit(page), 'compact controls fit');
+      await pause(page).hover();
+      await page.waitForTimeout(370);
+      assert.equal(await shell.getAttribute('data-expanded'), 'false');
+      await page.evaluate(() => {
+        const job = window.fetchly.job;
+        window.fetchly.job = (...args) => {
+          const result = job(...args);
+          return new Promise(resolve => { window.fixture.finishJob = () => resolve(result); });
+        };
+      });
+      await pause(page).evaluate(button => { button.focus(); button.click(); button.click(); });
+      await publish(page, [chosen, ...sample.jobs]);
+      await publish(page, sample.jobs);
+      await page.evaluate(() => window.fixture.finishJob());
+      await frame(page);
+      assert.equal(await pause(page).count(), 0);
+      assert.match(await shell.innerText(), /unavailable|غير متاح/);
+      assert.deepEqual(await page.evaluate(() => window.fixture.commands), [['job', 'chosen', 'pause']]);
+      assert.ok(await page.locator('.fd-toggle').evaluate(el => el === document.activeElement));
+      await page.locator('.fd-open').press('Enter');
+      await enter(page).waitFor();
+      assert.ok(await enter(page).evaluate(el => el === document.activeElement));
+    });
+    await check({ name: 'following separates global cap, stream, keep expanded and exit', language, snapshot: selectedQueue }, async page => {
+      await page.emulateMedia({ reducedMotion: 'reduce' });
+      await follow(page);
+      await page.locator('.fd-toggle').press('Enter');
+      await page.setViewportSize({ width: 424, height: 416 });
+      await page.locator('.fd-stop').waitFor();
+      await frame(page);
+      assert.ok(await dockFit(page), 'expanded controls fit');
+      assert.equal(await page.locator('.fd-focus-name bdi').getAttribute('title'), chosen.title.trim());
+      await page.locator('.fd-pin').press('Space');
+      await publish(page, [{ ...chosen, title: 'C:/Private/hidden.mp4', state: 'paused', interrupted: true }]);
+      await frame(page);
+      assert.doesNotMatch(await page.locator('.fd-shell').innerHTML(), /Private|72%/);
+      assert.equal(await pause(page).count(), 0);
+      await publish(page, [{ ...chosen, state: 'done' }]);
+      await frame(page);
+      assert.equal(await page.locator('.fd-completion').innerText(), '');
+      assert.equal(await page.locator('.fd-focus-detail .fd-track').count(), 0);
+      await page.locator('.fd-stop').press('Enter');
+      assert.equal(await page.locator('.fd-pin').getAttribute('aria-pressed'), 'true');
+      assert.equal(await page.locator('.fd-shell').getAttribute('data-following'), 'false');
+      assert.deepEqual(await page.evaluate(() => window.fixture.commands), []);
+    });
+  }
+
   for (const language of ['en','ar']) {
     const run = (name, task) => check({ name, language, snapshot: sample }, task);
     await check({ name: 'expanded Dock reserves the title line for the file', language,
@@ -257,7 +458,8 @@ export async function dock(check) {
     await page.keyboard.press('Escape');
     await page.locator('.fd-shell[data-expanded=false]').waitFor();
   });
-  await check({ name: 'speed readback failure locks presets until read retry', language: 'en', snapshot: sample, stacked: true }, async page => {
+  for (const library of [true, false]) await check({ name: (library ? 'Library ' : '') + 'speed readback failure locks presets until read retry', language: 'en', snapshot: sample, stacked: true }, async page => {
+    if (library) await page.locator('[data-control=library]').click();
     await expand(page);
     await page.evaluate(() => {
       window.fixture.loseSpeedReply = true;

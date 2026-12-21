@@ -20,7 +20,7 @@ export class MaintenanceBusy extends Error {
   constructor() { super('Download tools are busy'); }
 }
 
-export class ChecksumMismatch extends Error {
+export class ChecksumMismatch extends InstallVerificationError {
   constructor(name: BinName) {
     super(`the downloaded ${name} does not match its published checksum`);
     this.name = 'ChecksumMismatch';
@@ -95,6 +95,12 @@ function newer(candidate: string, installed: string): boolean {
   return false;
 }
 
+function pinnedVersion(): string {
+  const pin = /^aria2-(\d+\.\d+\.\d+)-/u.exec(SOURCES.aria2c.assetName)?.[1];
+  if (!pin) throw new Error('cannot determine the pinned aria2c version');
+  return pin;
+}
+
 function releaseDate(label: string): string | null {
   const date = /^(\d{4})\.(\d{2})\.(\d{2})(?:\.\d{1,8})?$/u.exec(label);
   if (!date) return null;
@@ -131,6 +137,19 @@ function runVersion(name: BinName, path: string, getWorkFolder?: () => string): 
 function errorCode(err: unknown): string | undefined {
   const code = (err as { code?: unknown } | null)?.code;
   return typeof code === 'string' ? code : undefined;
+}
+
+/** Only fixed, localizable causes may cross the setup IPC boundary. */
+export function installFailure(error: unknown): 'installVerification' | 'installSpace' | 'installAccess' | 'installFailed' {
+  // File writes may be wrapped. Bound the walk in case a cause points back to itself.
+  for (let depth = 0; error && depth < 5; depth++) {
+    if (error instanceof InstallVerificationError) return 'installVerification';
+    const code = errorCode(error);
+    if (code === 'ENOSPC' || code === 'EDQUOT') return 'installSpace';
+    if (code === 'EPERM' || code === 'EACCES' || code === 'EROFS') return 'installAccess';
+    error = error instanceof Error ? error.cause : undefined;
+  }
+  return 'installFailed';
 }
 
 /** The text for a write failure that people can act on: disk full, or a folder that refuses writes. */
@@ -430,20 +449,71 @@ export class Binaries {
     }
   }
 
-  /** Manual maintenance. Each verified replacement commits independently, in install order. */
-  updateComponents(idle: () => boolean = () => true): Promise<void> {
+  /** Keep individual names in main. An unavailable feed must not mask other known updates. */
+  async checkSupport() {
+    const checks = await Promise.all(NAMES.map(async name => {
+      const path = this.path(name);
+      if (!existsSync(path)) return 'available';
+      if (name === 'yt-dlp') return this.checkVideoUpdate();
+      const label = await this.readVersion(name, path);
+      const local = versionKey(name, label);
+      if (!local) return 'unknown';
+      if (name === 'aria2c') {
+        const pin = pinnedVersion();
+        return newer(pin, local) ? 'available' : 'current';
+      }
+
+      // The rolling archive has no versioned release tag. Use its UTC publication
+      // day only to shortlist candidates. Promotion still requires a verified,
+      // strictly newer build number, even after a republish or clock discrepancy.
+      const day = /-(\d{4})(\d{2})(\d{2})$/u.exec(label ?? '');
+      const build = day && releaseDate(day.slice(1).join('.'));
+      if (!build) return 'unknown';
+      try {
+        const response = await this.fetchImpl(SOURCES.ffmpeg.url, {
+          method: 'HEAD', redirect: 'follow', credentials: 'omit', cache: 'no-store',
+          signal: AbortSignal.any([this.closing.signal, AbortSignal.timeout(VERSION_TIMEOUT_MS)]),
+        });
+        const modified = response.headers.get('last-modified');
+        const date = new Date(modified ?? '');
+        if (!response.ok || !modified || date.toUTCString() !== modified || !Number.isFinite(date.valueOf())) return 'unknown';
+        const published = date.toISOString().slice(0, 10).replaceAll('-', '.');
+        return newer(published, build) ? 'available' : 'current';
+      } catch {
+        return 'unknown';
+      }
+    }));
+    return { names: NAMES.filter((_, i) => checks[i] === 'available'), incomplete: checks.includes('unknown') };
+  }
+
+  /** Count actual replacements. Each verified replacement commits independently, in install order. */
+  updateComponents(
+    idle: () => boolean = () => true,
+    selected: readonly BinName[] = NAMES,
+    progress?: (name: BinName, percent: number) => void,
+  ): Promise<number> {
     return this.serialized(async () => {
-      for (const name of NAMES) {
+      const targets = NAMES.filter(name => selected.includes(name));
+      let promoted = 0;
+      let last = -1;
+      for (const [index, name] of targets.entries()) {
         if (!idle()) throw new MaintenanceBusy();
         const { local, previousId } = await this.installedVersion(name);
         if (name === 'aria2c' && local) {
           // The pin does not float with the release feed. Never replace the running pinned build.
-          const pin = /^aria2-(\d+\.\d+\.\d+)-/u.exec(SOURCES.aria2c.assetName)?.[1];
-          if (!pin) throw new Error('cannot determine the pinned aria2c version');
-          if (!newer(pin, local)) continue;
+          if (!newer(pinnedVersion(), local)) continue;
         }
-        await this.install(name, () => undefined, { local, previousId, idle });
+        const changed = await this.install(name, (_, pct) => {
+          // One meter for this selection. Send only whole percentage changes over IPC.
+          const percent = Math.floor((100 * index + pct) / targets.length);
+          if (percent > last) {
+            last = percent;
+            progress?.(name, percent);
+          }
+        }, { local, previousId, idle });
+        if (changed) promoted++;
       }
+      return promoted;
     });
   }
 
@@ -451,11 +521,11 @@ export class Binaries {
     name: BinName,
     onProgress: (name: BinName, pct: number) => void,
     maintenance?: { local: string | null; previousId: string | null; idle: () => boolean },
-  ): Promise<void> {
+  ): Promise<boolean> {
     this.closing.signal.throwIfAborted();
     const source = SOURCES[name];
     if (source.checksumsUrl === null && this.aria2Sha256 === '') {
-      throw new Error(`the ${name} checksum is not pinned, so it cannot be verified`);
+      throw new InstallVerificationError(`the ${name} checksum is not pinned, so it cannot be verified`);
     }
     mkdirSync(this.binDir, { recursive: true });
     const destination = this.path(name);
@@ -476,10 +546,11 @@ export class Binaries {
       if (stagedHash.digest('hex') !== actual) throw new ChecksumMismatch(name);
 
       if (source.member && !(await extractMember(name, stage.verified(download), source.member, () => stage.open(staged), this.closing.signal))) {
-        throw new Error(`${source.member} was not found in the ${name} archive`);
+        throw new InstallVerificationError(`${source.member} was not found in the ${name} archive`);
       }
       this.closing.signal.throwIfAborted();
       const ready = source.member ? staged : download;
+      let promoted = false;
       if (maintenance) {
         // Probe only verified bytes, with an .exe suffix. A broken or older build must not
         // displace a working installation. Initial setup is separate from versioned maintenance.
@@ -491,11 +562,14 @@ export class Binaries {
           // A transfer may have started during the network request. No await before the rename.
           if (!maintenance.idle()) throw new MaintenanceBusy();
           stage.promote(candidate, destination, previousId);
+          promoted = true;
         }
       } else {
         stage.promote(ready, destination, previousId);
+        promoted = true;
       }
       onProgress(name, 100);
+      return promoted;
     } finally {
       stage.cleanup();
     }

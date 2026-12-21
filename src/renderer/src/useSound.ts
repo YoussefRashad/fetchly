@@ -4,6 +4,7 @@ import type { FinishedEvent } from './model/finished';
 import { SoundSession } from './model/sound';
 import { observeQueueCommands } from './queueCommand';
 import { soundPlayer } from './soundPlayer';
+import { useStudio } from './useStudio';
 
 const foreground = () => document.visibilityState === 'visible' && document.hasFocus();
 
@@ -11,9 +12,11 @@ const foreground = () => document.visibilityState === 'visible' && document.hasF
 export function useSound() {
   const [status, setStatus] = useState({ enabled: false, failed: false });
   const session = useRef<SoundSession | null>(null);
+  const studio = useStudio(session);
+  const { savedPack } = studio;
 
   useEffect(() => {
-    const sound = new SoundSession(soundPlayer(), foreground, (delay, run) => {
+    const sound = new SoundSession(soundPlayer(savedPack), foreground, (delay, run) => {
       const id = window.setTimeout(run, delay);
       return () => window.clearTimeout(id);
     }, (enabled, failed) => setStatus({ enabled, failed }), () => performance.now());
@@ -30,12 +33,14 @@ export function useSound() {
       session.current = null;
       sound.dispose();
     };
-  }, []);
+  }, [savedPack]);
 
   const toggle = useCallback(() => { void session.current?.toggle(); }, []);
   const receiveSound = useCallback((prev: Snapshot, next: Snapshot, events: readonly FinishedEvent[]) => {
     session.current?.receive(prev, next, events);
   }, []);
 
-  return { ...status, toggle, receiveSound };
+  return { ...status, toggle, receiveSound, studio: { ...studio, ...status, toggle } };
 }
+
+export type StudioControls = ReturnType<typeof useSound>['studio'];

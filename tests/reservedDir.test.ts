@@ -56,7 +56,8 @@ function fakeFs(entries: Record<string, Entry>) {
       const entry = table.get(dirKey(path));
       if (entry === undefined) throw errno('ENOENT');
       if (entry.kind === 'denied') throw errno('EPERM');
-      return { dev: 1n, ino: 1n, isDirectory: () => entry.kind === 'dir' };
+      if (entry.kind === 'dir') return stat(entry);
+      return { dev: 1n, ino: 1n, isDirectory: () => false };
     },
     stat(path) {
       const entry = table.get(dirKey(path));
@@ -365,6 +366,39 @@ function makeFs(entries: Record<string, Entry>, opts: { before?: (path: string, 
 }
 
 describe('makeDownloadDir', () => {
+  it.each(['100%', 'Games$', '$HOME', '%TEMP%', 'موسيقى $9 100%'])('keeps the literal destination %s at creation and reuse', leaf => {
+    const path = 'C:\\data\\' + leaf;
+    const { fs, made } = makeFs(DATA);
+    expect(isSpelledAsIs(path)).toBe(false); // Cookie paths still go to yt-dlp as arguments.
+    expect(creationPath(path, RESERVED, fs)).toBe(path);
+    expect(makeDownloadDir(path, RESERVED, fs)).toBe('made');
+    expect(makeDownloadDir(path, RESERVED, fs, true)).toBe('made');
+    expect(made).toEqual([path]);
+  });
+
+  it('keeps substitution and reserved aliases blocked even in literal folders', () => {
+    const alias = 'C:\\data\\100% $';
+    const { fs, made } = makeFs({ ...DATA, [RESERVED]: dir(RESERVED, 41n), [alias]: dir(RESERVED, 41n) });
+    for (const folder of [alias, 'C:\\data\\${HOME}', 'C:\\data\\${']) {
+      expect(makeDownloadDir(folder, RESERVED, fs)).toBe('refused');
+    }
+    expect(made).toEqual([]);
+  });
+
+  it.each(['existing', 'created', 'raced'])('refuses a case-only leaf switch after %s folder acceptance', mode => {
+    const upper = 'C:\\data\\Film', lower = 'C:\\data\\film';
+    const { fs, table } = makeFs(mode === 'existing' ? { ...DATA, [upper]: dir(upper, 50n) } : DATA, {
+      before(path, disk) { if (mode === 'raced') disk.set(dirKey(path), dir(upper, 50n)); },
+    });
+    const lstat = fs.lstat;
+    let reads = 0;
+    fs.lstat = path => {
+      if (path === upper && ++reads === (mode === 'existing' ? 2 : 3)) table.set(dirKey(path), dir(lower, 51n));
+      return lstat(path);
+    };
+    expect(makeDownloadDir(upper, RESERVED, fs)).toBe('refused');
+  });
+
   it('a playlist may create one child but never recreate the missing rule base', () => {
     const { fs, made } = makeFs({ ...DATA, 'C:\\dl': dir('C:\\dl', 30n) });
     expect(makeDownloadDir('C:\\dl\\offline\\Series', RESERVED, fs, 'childOnly')).toBe('refused');

@@ -135,6 +135,9 @@ function download(name) {
       break;
     case 'nofile':
       break;
+    case 'probe-channel':
+      out(JSON.stringify({ title: 'Talk', channel_id: 'UC' + 'Ab'.repeat(11), extractor: 'youtube' }));
+      break;
     case 'probe-video':
       out(JSON.stringify({ title: 'Talk', thumbnail: null, extractor: 'youtube', formats: [{ height: 1080 }, { height: 720 }] }));
       break;

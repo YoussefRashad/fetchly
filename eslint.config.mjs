@@ -8,6 +8,8 @@ export default tseslint.config(
       'out/**',
       'dist/**',
       'node_modules/**',
+      // Nested Git worktrees have independent ESLint and TypeScript roots.
+      '.claude/worktrees/**',
       '.superpowers/**',
       '.remember/**',
       '.e2e-real/**',

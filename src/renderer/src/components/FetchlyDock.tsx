@@ -1,5 +1,6 @@
+import { followTransfer, safeDockName, type FollowView } from '../model/followTransfer';
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react';
-import type { AppStatus, DockMode, Settings, Snapshot } from '../../../shared/types';
+import type { AppStatus, DockMode, Settings, Snapshot, StreamRole } from '../../../shared/types';
 import { clockText } from '../model/settingsDraft';
 import { allowedVerbs, formatSpeed } from '../format';
 import { canRun, dockDelay, dockDrop, dockRows, presets, speedChange } from '../model/dock';
@@ -14,6 +15,9 @@ import { useDialogFocus } from './useDialogFocus';
 import '../dock.css';
 
 interface Props {
+  followedId: string | null;
+  latest: { readonly current: Snapshot };
+  onStopFollowing(): void;
   mode: Exclude<DockMode, 'full'>;
   snapshot: Snapshot;
   settings: Settings;
@@ -54,13 +58,35 @@ function SpeedWarning({ value, cancel, confirm }: { value: number; cancel(): voi
   );
 }
 
-export function FetchlyDock({ mode, snapshot, settings, schedule, reduced, moving, saving, speedLocked, onMode, onSpeed,
+const streamLabels = {
+  video: ['video', 'videoStream'], audio: ['audio', 'audioStream'], muxed: ['mixed', 'combinedStream'],
+} as const satisfies Record<StreamRole, readonly [keyof typeof S.dock, keyof typeof S.dock]>;
+
+function followStatus(view: FollowView) {
+  if (view.kind === 'missing') return S.dock.missing;
+  if (view.interrupted) return S.status.waitingForCheck;
+  if (view.state === 'probing') return S.status.starting;
+  if (view.state === 'merging') return S.status.finishing;
+  return S.status[view.state];
+}
+
+export function FetchlyDock({ followedId, latest, onStopFollowing, mode, snapshot, settings, schedule, reduced, moving, saving, speedLocked, onMode, onSpeed,
   onDropLinks, completed, notice, onDismissNotice, commandError, onCommandError }: Props) {
   const pending = moving || saving;
   const expanded = mode === 'expanded';
   const { rows, active, speed, more } = dockRows(snapshot, allowedVerbs);
+  const follow = followedId === null ? null : followTransfer(snapshot, followedId, allowedVerbs);
+  const selected = follow?.kind === 'selected' ? follow : null;
+  const job = selected && snapshot.jobs.find(item => item.id === selected.id);
+  const name = expanded && job ? safeDockName(job) ?? S.dock.transfer : S.dock.transfer;
+  const status = follow && followStatus(follow);
+  const percent = selected?.percent;
+  const stream = selected?.role;
+  const scope = job?.kind !== 'media' ? '' : stream ? S.dock[streamLabels[stream][1]] : percent != null ? S.lanes.part : '';
+  const meter = follow ? selected?.speed ?? 0 : speed;
   const [rate, unit] = (formatSpeed(speed) || '0.0 MB/s').split(' ');
   const [pinned, setPinned] = useState(false);
+  const [overControl, setOverControl] = useState(false);
   const [hover, setHover] = useState(false);
   const [focused, setFocused] = useState(false);
   const [dragging, setDragging] = useState(false);
@@ -70,13 +96,15 @@ export function FetchlyDock({ mode, snapshot, settings, schedule, reduced, movin
   const busy = useRef(false);
   const toggle = useRef<HTMLButtonElement>(null);
   const [seen, setSeen] = useState(completed);
-  const flash = completed > seen;
+  const flash = !follow && completed > seen;
   const warning = expanded && next !== null;
   const cap = settings.speedLimitKbps;
   const minute = schedule?.startMinute === undefined ? settings.startWindow?.startMinute : schedule.startMinute;
   const waiting = schedule?.startsAllowed === false && minute != null ? clockText(minute) : '';
   const text = S.dock;
-  const alert = problem ? text[problem] : commandError ? noticeText(commandError) : notice;
+  const alert = problem ? text[problem] : commandError ? (follow || !expanded ? S.commandFailed : noticeText(commandError)) : notice;
+  const verb = selected?.verb;
+  const speedLabel = meter >= 1024 ** 4 ? '≥1 TB/s' : formatSpeed(meter) || '0 B/s';
   const label = expanded ? text.collapse : text.expand;
 
   useEffect(() => {
@@ -96,7 +124,7 @@ export function FetchlyDock({ mode, snapshot, settings, schedule, reduced, movin
   }
 
   const delay = dockDelay(expanded, {
-    hover, pinned, focused, dragging, error: !!alert, pending: pending || !!command || warning,
+    hover: hover && (expanded || !(verb && overControl)), pinned, focused, dragging, error: !!alert, pending: pending || !!command || warning,
   });
   const timedResize = useEffectEvent(() => resize(expanded ? 'compact' : 'expanded'));
   useEffect(() => {
@@ -123,7 +151,7 @@ export function FetchlyDock({ mode, snapshot, settings, schedule, reduced, movin
   }, [focused, snapshot, warning]);
 
   async function run(id: string, verb: 'pause' | 'resume') {
-    if (pending || busy.current || !canRun(snapshot.jobs, id, verb, allowedVerbs)) return;
+    if (pending || busy.current || !canRun(latest.current.jobs, id, verb, allowedVerbs)) return;
     busy.current = true;
     onCommandError(null);
     setCommand(id);
@@ -144,10 +172,10 @@ export function FetchlyDock({ mode, snapshot, settings, schedule, reduced, movin
   );
 
   return (
-    <section className={['fd-shell', !active && 'fd-idle', dragging && 'fd-dropping', flash && 'fd-flash'].filter(Boolean).join(' ')}
-      aria-label={text.enter} data-expanded={expanded} data-reduced={reduced}
+    <section className={['fd-shell', (follow ? selected?.state !== 'downloading' : !active) && 'fd-idle', dragging && 'fd-dropping', flash && 'fd-flash'].filter(Boolean).join(' ')}
+      aria-label={text.enter} data-following={!!follow} data-expanded={expanded} data-reduced={reduced}
       onPointerEnter={event => setHover(event.pointerType === 'mouse')}
-      onPointerLeave={() => setHover(false)}
+      onPointerLeave={() => { setHover(false); setOverControl(false); }}
       onFocus={() => setFocused(true)}
       onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setFocused(false); }}
       onClick={event => {
@@ -178,10 +206,26 @@ export function FetchlyDock({ mode, snapshot, settings, schedule, reduced, movin
       <div inert={warning}>
         <div className="fd-handle" aria-hidden="true" />
         <header className="fd-head">
-          <div className="fd-meter">
+          {follow ? <div className="fd-focus-meter">
+            <span role="status">{selected && !selected.interrupted && <span>{text.following}</span>}{status}</span>
+            <div>
+              {selected?.speed != null && <bdi dir="ltr">{speedLabel}</bdi>}
+              {(percent != null || scope) && <span className="fd-focus-percent">
+                {scope && <span title={scope}>{stream ? text[streamLabels[stream][0]] : text.part}</span>}
+                {percent != null && <bdi dir="ltr">{percent}%</bdi>}
+              </span>}
+            </div>
+          </div> : <div className="fd-meter">
             <span className="fd-rate" dir="ltr"><b>{rate}</b> <small>{unit}</small></span>
             <span className="fd-count">{active ? <>{S.filters.downloading}<b>{active}</b></> : rows.length ? S.filters.paused : text.idle}</span>
-          </div>
+          </div>}
+          {selected && verb && <button key={selected.id + ':' + verb} className="fd-action" type="button"
+            aria-label={S.verbs[verb]} title={S.verbs[verb]} aria-disabled={pending || !!command} aria-busy={command === selected.id}
+            onPointerEnter={() => setOverControl(true)} onPointerLeave={() => setOverControl(false)}
+            onKeyDown={e => { if (e.repeat && (e.key === 'Enter' || e.key === ' ')) e.preventDefault(); }}
+            onClick={e => { if (e.detail < 2) void run(selected.id, verb); }}>
+            <Icon name={verb === 'pause' ? 'pause' : 'play'} size={19} />
+          </button>}
           <button className="fd-toggle" ref={toggle} aria-expanded={expanded} aria-controls="fd-controls"
             aria-label={label} title={label} aria-describedby="fd-hint" onClick={event => {
               resize(expanded ? 'compact' : 'expanded');
@@ -192,22 +236,38 @@ export function FetchlyDock({ mode, snapshot, settings, schedule, reduced, movin
           {open}
         </header>
         <div className="fd-wave">
-          <TransferScene view="pulse" speed={speed} reduced={reduced} modal={warning || dragging} />
+          <TransferScene view="pulse" speed={meter} reduced={reduced} modal={warning || dragging} />
         </div>
         <span className="fd-hint" id="fd-hint">{text.drop}</span>
         <div className="fd-panel" id="fd-controls" hidden={!expanded}>
           {expanded && <>
-            <div className="fd-jobs">
+            {follow ? <div className="fd-focus-detail">
+              {job && <div className="fd-focus-name">
+                <Icon name={kindIcon(job)} size={23} /><bdi title={name}>{name}</bdi>
+              </div>}
+              {percent != null ? <div>
+                <div className="fd-progress">
+                  <span>{scope || status}</span><bdi dir="ltr">{percent}%</bdi>
+                </div>
+                <div className="fd-track" role="progressbar" aria-label={scope || text.transfer}
+                  aria-valuenow={percent}>
+                  <div style={{ width: percent + '%' }} />
+                </div>
+              </div> : <span className="fd-focus-status">{scope || status}</span>}
+              <button className="fd-stop" onClick={() => {
+                toggle.current?.focus({ preventScroll: true });
+                setSeen(completed);
+                onStopFollowing();
+              }}>{text.stop}</button>
+            </div> : <div className="fd-jobs">
               {!rows.length && <p>{text.empty}</p>}
               {rows.map(({ job, progress, role, verb }, index) => {
                 const scope = job.kind !== 'media' || job.quality?.kind === 'audio' || progress === null ? ''
-                  : role === 'video' ? text.videoStream : role === 'audio' ? text.audioStream
-                    : role === 'muxed' ? text.combinedStream : S.lanes.part;
+                  : role ? text[streamLabels[role][1]] : S.lanes.part;
                 const status = job.state === 'probing' ? S.status.starting : job.state === 'merging' ? S.status.finishing
                   : job.interrupted ? S.status.waitingForCheck : job.state === 'paused' ? S.filters.paused
                     : S.filters.downloading;
-                const title = job.fileName || (job.index !== null && job.baseName) || job.title;
-                const name = !title || /https?:\/\//iu.test(title) ? text.row(index + 1) : title;
+                const name = safeDockName(job) ?? text.row(index + 1);
                 return (
                   <div key={job.id} className={job.state === 'paused' ? 'fd-job fd-paused' : 'fd-job'}>
                     <span className="fd-type"><Icon name={kindIcon(job)} size={20} /></span>
@@ -226,7 +286,7 @@ export function FetchlyDock({ mode, snapshot, settings, schedule, reduced, movin
                         <div style={progress === null ? undefined : { width: progress + '%' }} />
                       </div>
                     </div>
-                    {verb && <button className="fd-action" aria-label={S.verbs[verb] + ' ' + text.row(index + 1)}
+                    {verb && <button key={verb} className="fd-action" aria-label={S.verbs[verb] + ' ' + text.row(index + 1)}
                       title={S.verbs[verb]} aria-disabled={pending || !!command} aria-busy={command === job.id}
                       onClick={() => void run(job.id, verb)}>
                       <Icon name={verb === 'pause' ? 'pause' : 'play'} size={20} />
@@ -234,7 +294,7 @@ export function FetchlyDock({ mode, snapshot, settings, schedule, reduced, movin
                   </div>
                 );
               })}
-            </div>
+            </div>}
             {schedule && (schedule.active || waiting) && (
               <div className="fd-schedule" role="status">
                 {schedule.active && <span>{S.scheduler.active} <bdi>{capLabel(schedule.effectiveKbps)}</bdi></span>}
@@ -243,7 +303,7 @@ export function FetchlyDock({ mode, snapshot, settings, schedule, reduced, movin
             )}
             <footer className="fd-footer">
               <label className="fd-limit">
-                <span>{text.capLabel}</span>
+                <span>{follow ? text.allSpeed : text.capLabel}</span>
                 <select className="fd-cap" aria-label={text.cap} title={text.cap} value={cap}
                   disabled={pending || speedLocked || !!command} onChange={event => {
                     const target = Number(event.target.value);
@@ -253,7 +313,7 @@ export function FetchlyDock({ mode, snapshot, settings, schedule, reduced, movin
                   {presets.map(value => <option key={value} value={value}>{capLabel(value)}</option>)}
                 </select>
               </label>
-              {more > 0 && <span>{text.more(more)}</span>}
+              {!follow && more > 0 && <span>{text.more(more)}</span>}
               <button className="fd-pin" aria-label={text.pin} title={text.pin}
                 aria-pressed={pinned} onClick={() => setPinned(!pinned)}>
                 {text.pin}

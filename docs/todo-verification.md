@@ -14,7 +14,7 @@ They confer no release approval. The original plans and persisted formats are un
 | Settings and focus | Save locks edits and restores keyboard focus when a failure leaves the document body active. Delayed probes retain the opener chosen when the sheet mounts. A rejected probe can be tried again. See `settings-recovery.mjs`, `link-checks.mjs` and `qa-settings.mjs`. |
 | Feedback | Toast expiry accounts for render time. Hidden snapshots hold waiting completions. Startup exercises zero progress. Thumbnail selection checks all probe types. See the toast model, gallery, startup and toast action tests. |
 | Restored jobs | An indexed pass detects equal and dot-prefix reservations. A conflicting resume has localized feedback. A stress case runs 2,000 synchronous launch failures before a healthy transfer. An unconfirmed old writer prevents destructive cleanup. |
-| Names and aliases | Tests cover empty output reports, invalid UTF-16, U+0085, superscript device numbers, Greek sigma and aria2 substitution. Restored output and control names are checked before dispatch. New paths still use the frozen dollar and percent rule. |
+| Names and aliases | Tests cover empty output reports, invalid UTF-16, U+0085, superscript device numbers, Greek sigma and aria2 substitution. Restored output and control names are checked before dispatch. The Smart Folders preview now accepts literal dollar and percent signs in new paths. The aria2 substitution opener remains blocked. |
 | Tool isolation | Same-volume shares with unknown ancestry are refused. An alternate root must be a verified ancestor of the tool folder. This can refuse a safe same-volume share whose ancestry Windows does not expose. Directory tests use simulated identities. |
 | Work directories | App metadata identity is independent of the download path spelling restrictions. Startup retains older work directories, including empty ones. A path-based sweep cannot safely remove a swapped junction. See [persistence](persistence.md) for manual cleanup. |
 | Installer | Injected missing device and file IDs at directory creation, file creation and verification leave unverified staged data untouched. Verification failures have English and Arabic messages. A denied folder check cannot call the shell. A refused playlist parent listing keeps a browser offer retryable. |
@@ -39,7 +39,7 @@ without loading the plugin. Both invocations ignored config and default plugin d
 
 ## Packaging and Windows checks
 
-- The packaged app resumed a ZIP and an MP4 in an existing Arabic folder containing dollar and percent signs. Both names and both byte digests matched. A new selection with those characters remained blocked.
+- The packaged app resumed a ZIP and an MP4 in an existing Arabic folder containing dollar and percent signs. Both names and both byte digests matched. That older build blocked new selections. The [Smart Folders checks](manual-checklist-organization.md) cover the newer behavior.
 - A real Windows 8.3 alias was refused without requesting download bytes or changing the long-name file. Browser headers remained in the test profile and were absent from the renderer snapshot.
 - An unreadable list stopped Electron startup before window and tool creation. A test double intercepted the localized error box in English and Arabic. The original sentinel was unchanged.
 - The Portable content check now compares the executable, ASAR and notices inside the NSIS nested x64 payload. The built candidate matched all three. Mismatching the unpacked files one at a time blocked verification. The stable gate refused the beta version.
@@ -49,7 +49,7 @@ without loading the plugin. Both invocations ignored config and default plugin d
 - Real S3 sleep, physical mixed-DPI displays, Narrator speech wording and counts, managed redirected Downloads, additional networks and extended browser sessions. Simulated events, focus and DOM checks do not certify these cases.
 - A real SMB staging-subtree share. Unit tests cover the same-volume root decision. Never create a share of real application data for a test.
 - A timestamped and signed build with a verified publisher, then a genuinely newer stable release. The local preview remains unsigned.
-- Owner policy for newly selected special-character folders, thumbnail disk caching, browser target restrictions and remaining provisional decisions. The app continues to use the accepted defaults.
+- Owner policy for thumbnail disk caching, browser target restrictions and remaining provisional decisions. The app continues to use the accepted defaults.
 - The independent A6 and redirect/proxy work, hard-link and handle-bound Mark-of-the-Web behavior, profile paths expanded by tools, and the unresolved security limits documented in the backlog. The local folder checks cannot eliminate changes made by another process between check and use.
 - Native host permission enforcement, duplicate skill installations and personal configuration remain outside the repository changes. The current host policy was not modified.
 - Long-running load-sensitive timeouts have no confirmed cause. Keep their existing deadlines. The test guard does not replace runtime validation.

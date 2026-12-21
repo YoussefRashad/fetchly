@@ -240,7 +240,7 @@ describe('dialog styles (6.3.9)', () => {
   const styles = css();
   const rules = [...styles.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((m) => ({ selectors: m[1]!.trim().split(/\s*,\s*/), body: m[2]! }));
   it.each([
-    ['.dialog.drawer', /inline-size\s*:\s*min\(\s*470px\s*,\s*100vw - 56px\s*\)/, /margin-inline-start\s*:\s*auto\b/],
+    ['.dialog.drawer', /inline-size\s*:\s*min\(\s*768px\s*,\s*100vw - 32px\s*\)/, /margin-inline-start\s*:\s*auto\b/],
     ['.dialog.sheet', /inline-size\s*:\s*min\(\s*560px\s*,\s*100vw - 56px\s*\)/, /margin-inline-start\s*:\s*auto\b/],
     ['.dialog-body', /overflow-y\s*:\s*auto\b/, /min-block-size\s*:\s*0\b/],
     ['.backdrop', /color-mix\(\s*in srgb\s*,\s*var\(\s*--chrome\s*\)/, /padding\s*:\s*0\b/],

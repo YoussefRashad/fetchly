@@ -13,6 +13,12 @@
       "dir": "D:\\Reports"
     }
   ],
+  "channel": {
+    "enabled": true,
+    "kind": "channel",
+    "value": "UCAbcdefghijklmnopqr_01A",
+    "dir": "D:\\100% $Video"
+  },
   "malformed": {
     "enabled": true,
     "kind": "host",

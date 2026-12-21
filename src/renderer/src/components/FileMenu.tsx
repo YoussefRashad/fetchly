@@ -12,7 +12,7 @@ interface Props {
 }
 
 const icons: Record<string, IconName> = {
-  openFolder: 'folder', openFile: 'open', pause: 'pause', resume: 'play',
+  follow: 'open', play: 'play', clip: 'film', convert: 'retry', openFolder: 'folder', openFile: 'open', pause: 'pause', resume: 'play',
   retry: 'retry', cancel: 'close', remove: 'list', removeWithFile: 'trash',
 };
 
@@ -44,8 +44,19 @@ export function FileMenu({ anchor, point, label, actions, onClose }: Props) {
       const left = x === undefined ? (rtl ? box.left : box.right - width) : (rtl ? x - width : x);
       const below = y ?? box.bottom + 4;
       const top = below + height <= window.innerHeight - 6 ? below : (y ?? box.top - 4) - height;
-      menu.style.left = Math.max(6, Math.min(left, window.innerWidth - width - 6)) + 'px';
-      menu.style.top = Math.max(6, Math.min(top, window.innerHeight - height - 6)) + 'px';
+      const clampedTop = Math.max(6, Math.min(top, window.innerHeight - height - 6));
+      let clampedLeft = Math.max(6, Math.min(left, window.innerWidth - width - 6));
+      // A tall menu may fit neither above nor below. Keep the trigger clear of file actions.
+      if (clampedTop < box.bottom && clampedTop + height > box.top &&
+          clampedLeft < box.right && clampedLeft + width > box.left) {
+        const before = box.left - width - 4;
+        const after = box.right + 4;
+        const side = (rtl ? [after, before] : [before, after])
+          .find(value => value >= 6 && value + width <= window.innerWidth - 6);
+        if (side !== undefined) clampedLeft = side;
+      }
+      menu.style.left = clampedLeft + 'px';
+      menu.style.top = clampedTop + 'px';
     }
     function outside(event: Event) {
       const node = event.target;

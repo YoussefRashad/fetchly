@@ -1,15 +1,38 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { AddRequest, ProbeResult, Quality, Settings } from '../../../shared/types';
+import { channelSource, isChannelId } from '../../../shared/channel';
+import type { AddRequest, Job, ProbeResult, Quality, Settings } from '../../../shared/types';
 import { errorText } from '../errors';
 import { formatBytes } from '../format';
 import { type PriorFolder, choiceReady, unsupportedFolder, editFolder, initialFolder, receiveFolder, resetFolder } from '../model/folderChoice';
 import { probeThumb } from '../model/thumbTile';
 import { classifyAdd, type Outcome } from '../model/pasteBatch';
 import { browserSource, type PlaylistChoices } from '../model/smartPaste';
+import { maxVideos, playlistId, playlistLink, syncReview } from '../model/playlistSync';
+import { SavePlaylist, savedPlaylists } from './PlaylistSync';
 import { S } from '../strings';
 import { decodeQuality, encodeQuality, parseLangs, qualityOptions } from './quality';
 import { Thumb } from './Thumb';
 import { useDialogFocus } from './useDialogFocus';
+
+function CopyChannel({ id }: { id: string }) {
+  const [result, setResult] = useState<'copied' | 'failed' | null>(null);
+  const text = S.destination;
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(id);
+      setResult('copied');
+    } catch {
+      setResult('failed');
+    }
+  }
+  return <>
+    <button type="button" className="channel-copy" onClick={() => void copy()}>{text.channelCopy}</button>
+    <small role="status">
+      {result === 'copied' && text.channelCopied}
+      {result === 'failed' && <>{text.channelCopyFailed} {text.channelId} <bdi className="channel-value" dir="ltr">{id}</bdi></>}
+    </small>
+  </>;
+}
 
 export interface BatchDialog {
   playlist?: PlaylistChoices;
@@ -21,6 +44,7 @@ export interface BatchDialog {
 }
 
 interface Props {
+  jobs: readonly Job[];
   waiting: string | null;
   toolsStarting: boolean;
   batch?: BatchDialog;
@@ -33,6 +57,7 @@ interface Props {
   handoffId: string | null;
   settings: Settings;
   /** The add succeeded (called just before onClose): App remembers the probe's thumbnail for the toast. */
+  onClip?(): void;
   onAdded(): void;
   onClose(): void;
 }
@@ -43,7 +68,7 @@ interface Props {
  */
 const ADD_RETURN_FOCUS: readonly string[] = ['.dialog.drawer h2', 'header.urlbar input'];
 
-export function AddDialog({ waiting, toolsStarting, requestedQuality, url, probe, handoffId, settings, onAdded, onClose, batch, retry, onUncertain }: Props) {
+export function AddDialog({ jobs, waiting, toolsStarting, requestedQuality, url, probe, handoffId, settings, onClip, onAdded, onClose, batch, retry, onUncertain }: Props) {
   const root = useRef<HTMLDivElement>(null);
   const submitting = useRef(false);
   // Esc calls close(), so on a hand-off sheet it tells main exactly as the Close button does.
@@ -117,9 +142,25 @@ export function AddDialog({ waiting, toolsStarting, requestedQuality, url, probe
   const ready = !toolsStarting && !uncertain && !checking && !previewFailed && !picking && choiceReady(folder, ask);
   const destination = S.destination;
   const [langs, setLangs] = useState((retry?.subtitleLangs ?? settings.subtitleLangs).join(', '));
-  const available = probe.kind === 'playlist' ? probe.entries.filter((e) => !e.unavailable) : [];
+  // The first save takes a baseline without changing the choices in this sheet. Browser
+  // offers and batch rows retain their existing, independent confirmation workflows.
+  const listId = handoffId === null && !batch && probe.kind === 'playlist' ? playlistId(url) : null;
+  const [saved] = useState(() => listId ? savedPlaylists.review(probe) : undefined);
+  const sourceUrl = saved ? playlistLink(saved.id) : url;
+  // The folder depends on the playlist title. Keep the sanitized preview stable
+  // as jobs progress so it cannot reset a folder confirmation during review.
+  const sourceProbe = useMemo(() => saved && probe.kind === 'playlist'
+    ? { ...probe, entries: syncReview(probe.entries, saved.seen, []) } : probe, [probe, saved]);
+  const entries = useMemo(() => {
+    if (sourceProbe.kind !== 'playlist') return [];
+    return saved ? syncReview(sourceProbe.entries, [], jobs) : sourceProbe.entries;
+  }, [sourceProbe, jobs, saved]);
+  const available = entries.filter(e => !e.unavailable);
   const [localSelection, setLocalSelection] = useState<Set<number>>(() => new Set(retry?.selectedIndexes ?? available.map((e) => e.index)));
-  const selected = batch?.playlist?.selected ?? localSelection;
+  // A newer queue snapshot can make a previously ticked item ineligible during review.
+  const selected = saved ? new Set(entries.filter(e => localSelection.has(e.index)).map(e => e.index))
+    : batch?.playlist?.selected ?? localSelection;
+  const overflow = !!saved && selected.size + saved.seen.length > maxVideos;
   const setSelected = batch?.select ?? setLocalSelection;
   const [sending, setBusy] = useState(false);
   const busy = closePending || sending || !!batch?.pending;
@@ -136,7 +177,7 @@ export function AddDialog({ waiting, toolsStarting, requestedQuality, url, probe
     let active = true;
     async function check() {
       try {
-        const result = await window.fetchly.previewFolder({ url, probe, handoffId });
+        const result = await window.fetchly.previewFolder({ url: sourceUrl, probe: sourceProbe, handoffId });
         if (!active) return;
         if (result.ok) setFolder(last => receiveFolder(last, result.value));
         else setPreviewFailed(true);
@@ -148,7 +189,7 @@ export function AddDialog({ waiting, toolsStarting, requestedQuality, url, probe
     }
     void check();
     return () => { active = false; };
-  }, [acknowledged, handoffId, probe, url, revision]);
+  }, [acknowledged, handoffId, sourceProbe, sourceUrl, revision]);
 
   function refresh() {
     setChecking(true);
@@ -180,13 +221,14 @@ export function AddDialog({ waiting, toolsStarting, requestedQuality, url, probe
   }
 
   async function submit() {
-    if (busy || closing.current || submitting.current || nothingSelected || !ready || (batch && !batch.start())) return;
+    if (busy || closing.current || submitting.current || nothingSelected || overflow || !ready || (batch && !batch.start())) return;
     submitting.current = true;
     setBusy(true);
     setError(null);
     const request: AddRequest = {
-      url,
-      probe,
+      url: sourceUrl,
+      // Queue.add includes skipped placeholders regardless of selection. A sync has none.
+      probe: saved && probe.kind === 'playlist' ? { ...probe, entries } : probe,
       quality: probe.kind === 'file' ? null : decodeQuality(quality),
       subtitleLangs: probe.kind === 'file' ? [] : parseLangs(langs),
       dir,
@@ -201,8 +243,10 @@ export function AddDialog({ waiting, toolsStarting, requestedQuality, url, probe
       res = null;
     }
     const outcome = classifyAdd(res);
+    if (saved && outcome === 'added') savedPlaylists.record(saved, entries, selected);
     // Only main can resolve a browser hand-off through its original, single-use slot.
     if (handoffId === null && outcome === 'uncertain') {
+      if (saved) savedPlaylists.check(sourceUrl, request.probe);
       onClose();
       if (batch) batch.finish(outcome, { dir, mode });
       else onUncertain(request);
@@ -240,6 +284,8 @@ export function AddDialog({ waiting, toolsStarting, requestedQuality, url, probe
               <p>
                 {S.fileSize}: <bdi dir="ltr">{formatBytes(probe.size)}</bdi>
               </p>
+              {onClip && probe.resumable && /\.mp4$/iu.test(probe.fileName) &&
+                <button type="button" disabled={busy} onClick={onClip}>{S.mediaTools.remote}</button>}
               {!probe.resumable && <p className="note">{S.cannotResume}</p>}
             </>
           ) : (
@@ -262,6 +308,12 @@ export function AddDialog({ waiting, toolsStarting, requestedQuality, url, probe
             </>
           )}
 
+          {listId && !saved && !retry && probe.kind === 'playlist' &&
+            <SavePlaylist id={listId} entries={probe.entries} />}
+          {saved && <div role="status">
+            <strong>{S.playlistSync.review}</strong>
+            <p className="note">{entries.length ? S.playlistSync.summary : S.playlistSync.empty}</p>
+          </div>}
           {probe.kind === 'playlist' && (
             <fieldset className="entries">
               <legend>{S.selected(selected.size, available.length)}</legend>
@@ -275,7 +327,7 @@ export function AddDialog({ waiting, toolsStarting, requestedQuality, url, probe
                 </button>
               </div>
               <ul>
-                {probe.entries.map((entry) => (
+                {entries.map((entry) => (
                   <li key={entry.index} className={entry.unavailable ? 'muted' : undefined}>
                     <label>
                       <input
@@ -313,6 +365,8 @@ export function AddDialog({ waiting, toolsStarting, requestedQuality, url, probe
             {blockedPath && <small className="folder-warning" role="alert" id="add-dir-warning">{destination.unsupported}</small>}
             {preview?.child && <small className="dest-child">{destination.child} · <bdi>{preview.child}</bdi></small>}
             <div className="dest-actions">
+              {probe.kind !== 'file' && isChannelId(probe.channelId) && channelSource(sourceUrl) &&
+                <CopyChannel key={probe.channelId} id={probe.channelId} />}
               {previewFailed && <button type="button" onClick={refresh}>{destination.refresh}</button>}
               {(changed || mode === 'manual') && preview && !previewFailed && (
                 <button type="button" disabled={checking || picking}
@@ -329,16 +383,16 @@ export function AddDialog({ waiting, toolsStarting, requestedQuality, url, probe
         </div>
 
         {toolsStarting && !uncertain && !error && <p className="note" role="status">{S.errors.toolsStarting}</p>}
-        {(uncertain || error) && (
+        {(uncertain || error || overflow) && (
           <p className="error" role="alert">
-            {uncertain ? S.browserCloseFailed : error}
+            {uncertain ? S.browserCloseFailed : overflow ? S.playlistSync.tooMany : error}
           </p>
         )}
         <div className="dialog-actions">
           <button type="button" disabled={busy} onClick={close}>
             {S.close}
           </button>
-          <button type="button" className="primary" disabled={busy || nothingSelected || !ready} onClick={() => void submit()}>
+          <button type="button" className="primary" disabled={busy || nothingSelected || overflow || !ready} onClick={() => void submit()}>
             {S.download}
           </button>
         </div>

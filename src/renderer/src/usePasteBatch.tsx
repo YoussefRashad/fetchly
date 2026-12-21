@@ -3,10 +3,12 @@ import type { AddRequest, ProbeResult, Snapshot } from '../../shared/types';
 import type { BatchDialog } from './components/AddDialog';
 import { PasteReview } from './components/PasteReview';
 import { begin, finishAdd, park, reconcile, settleProbe, startAdd, updateRow, type Batch } from './model/pasteBatch';
-import { parsePaste, type ParsedPaste } from './model/smartPaste';
+import { parsePaste, pasteKey, type ParsedPaste } from './model/smartPaste';
+import { checkFiles, queueFiles } from './model/directBatch';
 
 interface Props {
   snapshot: { readonly current: Snapshot };
+  toolsStarting: boolean;
   onProbeStart(): number;
   onProbeEnd(token: number): boolean;
   invalidateProbe(): void;
@@ -33,7 +35,7 @@ function useInspection(read: Props['onInspect']) {
   return { state, inspect, reset };
 }
 
-export function usePasteBatch({ snapshot, onProbeStart, onProbeEnd, invalidateProbe, openAdding, onInspect }: Props) {
+export function usePasteBatch({ snapshot, toolsStarting, onProbeStart, onProbeEnd, invalidateProbe, openAdding, onInspect }: Props) {
   const generation = useRef(0);
   const current = useRef<Batch | null>(null);
   const [batch, setBatch] = useState<Batch | null>(null);
@@ -45,7 +47,7 @@ export function usePasteBatch({ snapshot, onProbeStart, onProbeEnd, invalidatePr
   // A single link can be added while another review is parked. Keep their choices separate.
   const [singles, setSingles] = useState<AddRequest[]>([]);
   const single = singles[0];
-  const held = new Set(singles.map(request => request.url));
+  const held = new Set(singles.map(request => pasteKey(request.url)));
   const ordinary = useInspection(onInspect);
   const inspection = useInspection(onInspect);
   const [discard, setDiscard] = useState(false);
@@ -59,7 +61,7 @@ export function usePasteBatch({ snapshot, onProbeStart, onProbeEnd, invalidatePr
   const preempt = useCallback(() => {
     const state = current.current;
     if (!state || state.phase === 'adding' || state.phase === 'pending') return;
-    if (state.phase === 'probing') invalidateProbe();
+    if (state.phase === 'probing' || state.files?.phase === 'checking') invalidateProbe();
     setEditing(false);
     setReplacement(undefined);
     setDiscard(false);
@@ -79,7 +81,19 @@ export function usePasteBatch({ snapshot, onProbeStart, onProbeEnd, invalidatePr
     invalidateProbe();
     setRevision((n) => n + 1);
     setIssue(undefined);
+    if (!state.rows.length) setEditing(true);
     save({ ...state, phase: 'review' });
+  }
+
+  function openLinks() {
+    if (current.current) return false;
+    invalidateProbe();
+    setRevision(n => n + 1);
+    setEdit('');
+    setEditing(true);
+    setIssue(undefined);
+    save({ text: '', rows: [], phase: 'review', active: null, added: new Set() });
+    return true;
   }
 
   function replace(parsed: Parsed) {
@@ -92,7 +106,7 @@ export function usePasteBatch({ snapshot, onProbeStart, onProbeEnd, invalidatePr
 
   function acceptDrop(text: string, uriList = false) {
     const state = current.current;
-    if (state && state.phase !== 'parked') return false;
+    if (state && (state.phase !== 'parked' || state.files?.phase === 'adding')) return false;
     const parsed = parsePaste(text, snapshot.current, [], uriList);
     if (!parsed.ok) {
       setIssue(parsed.reason);
@@ -108,6 +122,57 @@ export function usePasteBatch({ snapshot, onProbeStart, onProbeEnd, invalidatePr
       replace(parsed);
     }
     return true;
+  }
+
+  async function checkSelected() {
+    const state = current.current;
+    if (!state || state.phase !== 'review' || state.files || state.rows.some(r => r.status === 'uncertain')) return;
+    let owner = state;
+    const files = await checkFiles(state, held, snapshot.current, {
+      stopped: () => owner !== current.current,
+      progress(line, index, total) {
+        owner = { ...state, files: { phase: 'checking', line, index, total } };
+        save(owner);
+      },
+      async probe(url) {
+        const token = onProbeStart();
+        const result = await window.fetchly.probe(url, token).catch(() => null);
+        if (!onProbeEnd(token) && owner === current.current) preempt();
+        return result?.ok ? result.value : null;
+      },
+      previewFolder: input => window.fetchly.previewFolder(input),
+    });
+    if (owner === current.current && files.length) save({ ...state, files: { phase: 'confirm', files } });
+  }
+
+  function backToLinks() {
+    const state = current.current;
+    if (!state?.files || state.files.phase === 'adding') return;
+    if (state.files.phase === 'checking') invalidateProbe();
+    save({ ...state, files: undefined });
+  }
+
+  async function queueSelected() {
+    if (toolsStarting) return;
+    const state = current.current;
+    if (state?.phase !== 'review' || state.files?.phase !== 'confirm') return;
+    const result = await queueFiles(state, state.files.files, {
+      stopped: () => current.current?.phase !== 'review' ||
+        (current.current.files?.phase === 'adding' && !!current.current.files.stopping),
+      progress: (line, index, total) => save({ ...state, files: { phase: 'adding', line, index, total } }),
+      snapshot: () => window.fetchly.snapshot(),
+      add: request => window.fetchly.add(request),
+    });
+    const live = current.current;
+    if (live?.files?.phase !== 'adding') return;
+    if (result.rows.every(row => ['added', 'repeat', 'invalid'].includes(row.status))) {
+      setEdit(undefined);
+      inspection.reset();
+      return save(null);
+    }
+    const uncertain = result.rows.some(row => row.status === 'uncertain');
+    if (uncertain) inspection.reset();
+    save({ ...result, phase: uncertain ? 'parked' : live.phase, files: undefined });
   }
 
   async function prepare() {
@@ -191,6 +256,7 @@ export function usePasteBatch({ snapshot, onProbeStart, onProbeEnd, invalidatePr
   const uncertain = batch?.rows.find((row) => row.status === 'uncertain');
   const review = visible && (
     <PasteReview
+      toolsStarting={toolsStarting}
       batch={batch}
       held={held}
       inspection={inspection.state}
@@ -204,7 +270,16 @@ export function usePasteBatch({ snapshot, onProbeStart, onProbeEnd, invalidatePr
         setEdit(edit ?? batch.text);
         setEditing(true);
       }}
-      onPark={preempt}
+      onPark={() => {
+        if (!batch.rows.length && !edit && !replacement) {
+          setEditing(false);
+          setIssue(undefined);
+          save(null);
+        } else preempt();
+      }}
+      onCheckFiles={() => void checkSelected()}
+      onQueueFiles={() => void queueSelected()}
+      onBackToLinks={backToLinks}
       onPrepare={() => void prepare()}
       onChange={next => {
         // Restoring a skipped, unconfirmed Add must never reuse another row's queue check.
@@ -216,7 +291,13 @@ export function usePasteBatch({ snapshot, onProbeStart, onProbeEnd, invalidatePr
         setReplacement(undefined);
         setDiscard(false);
         setIssue(undefined);
-        if (!replacement && !discard) setEditing(false);
+        if (!replacement && !discard) {
+          setEditing(false);
+          if (!batch.rows.length) {
+            setEdit(undefined);
+            save(null);
+          }
+        }
       }}
       onConfirm={() => {
         if (replacement) replace(replacement);
@@ -259,12 +340,14 @@ export function usePasteBatch({ snapshot, onProbeStart, onProbeEnd, invalidatePr
   };
   function parkSingle(request: AddRequest) {
     ordinary.reset();
-    setSingles(previous => [request, ...previous.filter(item => item.url !== request.url)]);
+    const key = pasteKey(request.url);
+    setSingles(previous => [request, ...previous.filter(item => pasteKey(item.url) !== key)]);
   }
   function clearSingle() {
     if (!single) return;
     ordinary.reset();
     setSingles(previous => previous.filter(item => item !== single));
   }
-  return { visible, review, urlProps, addProps, preempt, interruptInspection, acceptDrop, parkSingle, clearSingle };
+  return { visible, review, urlProps, addProps, preempt, interruptInspection, acceptDrop, parkSingle, clearSingle,
+    openLinks, canStart: !batch };
 }

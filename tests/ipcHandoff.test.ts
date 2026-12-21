@@ -1051,7 +1051,9 @@ it.each(['absent','stale file','mkdir failure','work folder launches'])('C29 sta
   });
   const factory = vi.fn<(deps: Parameters<typeof createResolver>[0]) => typeof resolveHandoff>(() => resolveHandoff);
   const setAppUserModelId = vi.fn();
+  const protocol = { registerSchemesAsPrivileged: vi.fn(), handle: vi.fn() };
   vi.doMock('electron', () => ({
+    protocol,
     app: {
       setAppUserModelId,
       requestSingleInstanceLock: () => true, on: () => {}, getPath: () => dir, getVersion: () => '1',
@@ -1085,7 +1087,14 @@ it.each(['absent','stale file','mkdir failure','work folder launches'])('C29 sta
       expect(setAppUserModelId).not.toHaveBeenCalled();
     }
     if (!boot) throw new Error('main was not registered');
+    expect(protocol.registerSchemesAsPrivileged).toHaveBeenCalledExactlyOnceWith([{
+      scheme: 'fetchly-video', privileges: { standard: true, secure: true, stream: true },
+    }]);
+    expect(protocol.handle).not.toHaveBeenCalled();
     await expect(boot()).rejects.toBe(stop);
+    expect(protocol.handle).toHaveBeenCalledExactlyOnceWith('fetchly-video', expect.any(Function));
+    const serve = protocol.handle.mock.calls[0]![1];
+    expect((await serve(new Request('fetchly-video://local/no-window'))).status).toBe(404);
     if (!ipc) throw new Error('main did not wire IPC');
     expect(await ipc.probe('https://pasted.example/')).toStrictEqual({ ok: true, value: MEDIA });
     expect(direct).toHaveBeenCalledTimes(1);

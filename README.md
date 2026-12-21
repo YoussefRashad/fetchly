@@ -6,6 +6,8 @@ Review a batch of links, choose video or audio quality and keep track of your do
 
 **Source version · 0.1.0-beta.2**
 
+The [workspace preview](docs/releases/workspace-preview.md) adds Playlist Sync, Download insights, Themes Studio, sound packs and keyboard commands. The Library, batch review, video tools and redesigned Settings described here are local preview features. An earlier Beta 2 package can have a different feature set. See the [Library test guide](docs/manual-checklist-library.md) for supported inputs and limits and [P0 verification](docs/releases/library-p0.md) for test results.
+
 Only published builds are available for download. If Beta 2 is not listed yet, use the files and checksums from the same published release.
 
 [Find builds on GitHub Releases](https://github.com/YoussefRashad/fetchly/releases) · [Beta 2 setup, checksums and limitations](docs/releases/v0.1.0-beta.2.md) · [Report a problem](https://github.com/YoussefRashad/fetchly/issues/new?template=beta-feedback.md)
@@ -37,7 +39,9 @@ and lists such items as `skipped: protected`.
 
 ### Smart Folders and Download Scheduler
 
-- In **Settings → Downloads**, add an exact site or file extension and choose an existing folder. Fetchly uses the first enabled match. Move a rule up to give it priority. Check the destination in Add, or use Browse to override it for just that item. **Ask where to save every time** requires confirmation for each item.
+- In **Settings → Smart folders**, add an exact site or file extension and choose an existing folder. Fetchly uses the first enabled match. Move a rule up to give it priority. Check the destination in Add, or use Browse to override it for just that item. **Ask where to save every time** requires confirmation for each item.
+- The [local preview](docs/releases/smart-folders-preview.md) includes YouTube channel rules. Open a YouTube video in Add, choose **Copy channel ID**, then create a channel rule in **Smart folders**. Paste the ID or an HTTPS `youtube.com/channel/UC…` page. Put this rule above a general YouTube site rule. Fetchly uses a playlist's owner when available. A missing ID leaves other rules in effect.
+- This preview accepts literal dollar and percent signs in destinations and playlist folders. Avoid the sequence `${`, which the direct-file engine interprets specially. [Compatibility and rollback](docs/persistence.md#smart-folders-and-scheduler-settings).
 - Set one daily speed window and an optional window for starting queued downloads. Windows use the PC's local time and can cross midnight. A lower manual speed limit still applies. Dock shows the current limit separately.
 - Outside the start window, new work waits. Active transfers may finish and paused jobs stay paused. Keep Fetchly running for the scheduler to work. It cannot wake a sleeping PC. Disabling this window can release waiting jobs immediately.
 
@@ -73,6 +77,37 @@ These options are off by default and available starting with Beta 2.
 - **Completion notifications.** Select an in-app notification to focus its
   row or expand its playlist. For individual items, use Open or Open folder.
   The close button dismisses the notification.
+- **[Commands](docs/manual-checklist-command-palette.md).** Press Ctrl+Shift+K in any main view. Ctrl+K
+  also works in Pulse and Atlas. Search actions in English or Arabic, then press Enter to open their usual controls.
+- **[Download insights](docs/manual-checklist-insights.md).** Select the bar chart in the top bar
+  to see live speed, the last minute of peak speeds and queue totals. Space estimates use recorded sizes.
+- **[Playlist Sync](docs/manual-checklist-playlist-sync.md).** Paste a standard YouTube playlist page
+  and choose Save playlist. Use Saved playlists to check for new videos and review what to add.
+  This opt-in feature remembers playlist and video IDs locally. Forget playlist clears its saved list.
+- **[Themes Studio and sound packs](docs/manual-checklist-studio.md).** Go to Settings → Appearance
+  to preview accents, backgrounds, wave styles and sounds. Save to keep your choices in this profile.
+  Sound starts muted every session.
+- **Library (preview).** Use the Library tab for search (Ctrl+K), filters, total speed and file actions.
+  Add links opens Smart Paste. Select two or more links and review the direct files together.
+  Review the names, folders and combined size. Clear the selection or select eligible files together,
+  then confirm once. Files needing more choices stay in review. The queue limit controls how many
+  transfers run at once. Pause all pauses waiting items first to avoid starting the next transfer.
+  A direct source that ignores range requests uses one connection.
+- **Clip from link.** In Library, check a direct public MP4, then enter a start and end such as
+  `10:00` and `18:00`. The server must support partial requests. Watch pages and live streams
+  do not work here. Fetchly stops if the source needs a full transfer. Checking and saving
+  each use one download slot and share your speed limit. If all slots are busy, retry when
+  one is free. Check the link again if the video changes.
+- **Local video copies.** Choose Convert video in Library or open a finished MP4's actions in any view.
+  Choose 720p, 480p or 360p as a maximum height, or Clip a copy to save 1 second to 5 minutes.
+  Exports keep the original. Keep Fetchly open until the new file is saved. Conversion shows both
+  measured sizes, including when a new copy is larger.
+- **Find media.** Scan one public web page in Library. Pick images or videos and review them
+  in Smart Paste. Fetchly reads static HTML, including responsive images and common lazy-loading
+  attributes, without running scripts, signing in or loading thumbnails. Select shown acts on the
+  current filter. Resume or discard any parked Smart Paste review before scanning a new page.
+  Retry unavailable links or clear the marked items and review the rest.
+  See [supported inputs and preview checks](docs/manual-checklist-library.md).
 - **Smart Paste.** Paste several HTTP or HTTPS links into the link field, one per
   line. Review up to 50 nonempty lines and 64 KiB at once. The list shows the
   host, source line and a format hint for common extensions. The hint comes
@@ -97,6 +132,20 @@ These options are off by default and available starting with Beta 2.
   active transfers. Drop text links on Dock to review them in the main window.
   Choose Fetchly in compact mode or Open Fetchly when expanded to restore the
   full queue. You can also use the tray.
+- **[Follow in Dock (local preview)](docs/releases/follow-dock.md).** Choose More actions on a download in
+  Pulse, Atlas or Library, then Follow in Dock. Compact mode keeps the file name
+  private and shows that transfer's speed. A video or audio percentage describes
+  the current stream. Expand to check the name or choose Stop following to return
+  to the overall queue in Dock. Pause and Resume affect only the selected item.
+  The speed limit still applies to all downloads. Returning to the full window
+  ends following without changing the transfer.
+- **[Floating Mini Player](docs/releases/mini-player.md) (local preview).** Open
+  More actions on a completed MP4, M4V or WebM in Pulse, Atlas or Library.
+  Choose Play in Mini Player. The video starts muted in a floating window.
+  Use the timeline to seek, change the volume or pause playback. Escape or
+  Back to Fetchly returns to the queue. Hiding the player pauses the video.
+  Files must be on a supported local drive. Codec support depends on Electron.
+  The regular Open action still uses your default app.
 - **Motion and sound.** The motion control respects system reduction. Optional
   sounds for pause, resume and completion start muted and only play in the foreground.
   Windows notification sounds are independent. View, motion and sound choices last
@@ -126,18 +175,16 @@ These options are off by default and available starting with Beta 2.
   recorded size. The Downloading filter includes queued jobs. The dashboard
   and Dock count only transfers that are starting, downloading or finishing.
 - **One-time setup** that fetches the three tools from their official
-  release pages and verifies them by checksum. If a site changes, choose
-  Settings → Updates → Update video support to install the latest yt-dlp.
-  This updates video support only. Expand Technical details for individual
-  versions. Use Refresh versions after a repair.
-- **Manual updates.** Settings → Updates → Check for updates reports the
-  latest stable Fetchly release and video support separately. A dot on
-  Settings takes you back to available updates for this session.
-  Save new Portable… verifies a newer Windows x64 build and saves a separate
-  copy in the folder you choose. Quit Fetchly before opening it. No release
-  is downloaded or launched automatically. Use an NTFS folder.
-  Update all components runs when transfers are idle and can download large
-  files. See [update sources and limits](docs/integrations/tool-downloads.md).
+  release pages and verifies them by checksum.
+- **Settings.** Jump to a section from the sidebar. Preview a language or
+  theme, then save your changes or cancel to return to the previous look.
+  Choose Browser → Change connection to edit the connection port.
+- **Updates.** Select **Update** in Settings. Fetchly checks for updates and
+  applies available download support while transfers are idle. This can
+  download large files. If a newer stable Portable is available, select an
+  NTFS folder to save a verified copy. Quit Fetchly before opening the new
+  copy. A dot on Settings indicates an outstanding offer for this session.
+  See [update sources and limits](docs/integrations/tool-downloads.md).
 - **Download folder recovery.** Fetchly keeps your saved folder if Windows
   can't locate Downloads. Without a saved folder, choose one in Settings
   or when adding a download.
@@ -350,9 +397,11 @@ folder. Open the Fetchly icon's popup, type the pairing string from
   video in Fetchly without leaving the feed. Only the video ID is used to build
   the watch link. If the preview lacks a single valid video ID, right-click
   the link and choose **Download with Fetchly** instead.
-  On regular players, the button sits 8 px inside the video's top
-  corner (the right corner, or the left one in a right-to-left page). It
-  follows the video when you scroll or resize, and it is hidden in fullscreen.
+  On regular players, the button starts 8 px inside the video's top corner.
+  In the [local extension preview](docs/manual-checklist-video-button.md), drag the logo
+  to reposition it. With the button focused, use arrow keys to move it and Home to reset.
+  Moving it does not request a download. Its position follows the visible video on scroll
+  and resize, and resets on page reload. The mark is hidden in fullscreen.
   Videos inside a frame get their own button; the status message still shows
   in the page. Only a real click works: a page that clicks the button from its
   own script does nothing. After a click the button stays disabled until the
@@ -525,6 +574,8 @@ electron-builder.yml     packager config for npm run dist:portable
 ```
 
 ## Roadmap
+
+The [feature index](docs/roadmap/README.md) links to the local previews, checks and current limits.
 
 Phase 1, the desktop app, and the extension's hand-off (the video button and
 the "Download with Fetchly" link menu) are done. Planned next:

@@ -75,7 +75,7 @@ export async function qaAdd(check) {
       await page.evaluate(() => {
         window.fetchly.previewFolder = () => new Promise(resolve => {
           window.fixture.suggest = () => resolve({ ok: true, value: {
-            askEveryTime: true, dir: 'D:\\Archives', ruleIndex: 0, matched: { kind: 'extension', value: 'zip' }, child: null,
+            askEveryTime: true, dir: 'D:\\$Archives\\100%', ruleIndex: 0, matched: { kind: 'extension', value: 'zip' }, child: null,
           } });
         });
       });
@@ -85,7 +85,7 @@ export async function qaAdd(check) {
       assert.ok(await download(page).isDisabled());
       await page.evaluate(() => window.fixture.suggest());
       await dialog.locator('.dest-actions button:not(.confirm-folder)').click();
-      assert.equal(await field.inputValue(), 'D:\\Archives');
+      assert.equal(await field.inputValue(), 'D:\\$Archives\\100%');
       await dialog.locator('.dest-caption').getByText('zip').waitFor();
       assert.ok(await download(page).isDisabled());
       const confirm = dialog.locator('.confirm-folder');
@@ -97,6 +97,66 @@ export async function qaAdd(check) {
       const request = await submit(page);
       assert.deepEqual(request.folderChoice, { mode: 'manual', confirmed: true });
       assert.equal(request.dir, 'D:\\Another');
+    });
+
+    await run('YouTube channel suggestion, copy, clipboard failure and manual override', async page => {
+      const channelId = 'UCaBCdEFgh1ijklmNOP-5_67';
+      const dir = 'D:\\100%\\$Shows';
+      await page.evaluate(dir => {
+        Object.defineProperty(window.navigator, 'clipboard', { configurable: true, value: {
+          writeText: async text => {
+            if (window.fixture.copied) throw new Error('PRIVATE_CLIPBOARD_FAILURE');
+            window.fixture.copied = text;
+          },
+        } });
+        window.fetchly.previewFolder = async ({ probe }) => ({ ok: true, value: {
+          dir, ruleIndex: 0, matched: { kind: 'channel', value: probe.channelId }, child: null, askEveryTime: false,
+        } });
+      }, dir);
+      await input(page).fill('https://www.youtube.com/watch?v=abcdefghijk');
+      await page.locator('.urlbar button[type=submit]').click();
+      const dialog = await settle(page, { ...media, channelId });
+      const field = dialog.locator('#add-dir');
+      const caption = dialog.locator('.dest-caption');
+      await caption.getByText(channelId).waitFor();
+      assert.match(await caption.innerText(), ar ? /قناة YouTube/ : /YouTube channel/);
+      assert.equal(await field.inputValue(), dir);
+      const copy = dialog.locator('.channel-copy');
+      await copy.click();
+      await dialog.getByText(ar ? 'تم نسخ معرّف القناة' : 'Channel ID copied', { exact: true }).waitFor();
+      assert.equal(await page.evaluate(() => window.fixture.copied), channelId);
+      await copy.click();
+      await dialog.getByText(ar ? /انسخه يدويًا/ : /copy it manually/).waitFor();
+      const fallback = dialog.locator('.channel-value');
+      assert.equal(await fallback.innerText(), channelId);
+      assert.equal(await fallback.getAttribute('dir'), 'ltr');
+      assert.doesNotMatch(await dialog.innerText(), /PRIVATE_CLIPBOARD_FAILURE/);
+      assert.ok(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+      await field.fill('D:\\Override$');
+      assert.equal(await caption.locator('bdi').count(), 0);
+      await action(dialog, ar ? 'استخدم الاقتراح' : 'Use suggestion').click();
+      assert.equal(await field.inputValue(), dir);
+      await field.fill('D:\\Override$');
+      const request = await submit(page);
+      assert.equal(request.dir, 'D:\\Override$');
+      assert.equal(request.folderChoice.mode, 'manual');
+    });
+
+    await run('Copy channel ID requires a YouTube source and a valid ID', async page => {
+      const channelId = 'UCaBCdEFgh1ijklmNOP-5_67';
+      const external = await open(page, { ...media, channelId });
+      assert.equal(await external.locator('.channel-copy').count(), 0);
+      await close(page).click();
+      await detached(external);
+      for (const id of ['UCshort', channelId]) {
+        await input(page).fill('https://www.youtube.com/playlist?list=PL0123456789abcdefghij0123456789ab');
+        await page.locator('.urlbar button[type=submit]').click();
+        const list = await settle(page, { ...playlist, channelId: id });
+        assert.equal(await list.locator('.channel-copy').count(), id === channelId ? 1 : 0);
+        await close(page).click();
+        await detached(list);
+      }
+      assert.deepEqual(await adds(page), []);
     });
 
     await check({ name: 'Queued jobs and Add show the start window until the clock opens',
@@ -156,7 +216,7 @@ export async function qaAdd(check) {
       const save = action(dialog, ar ? 'تنزيل' : 'Download');
       await dir.fill('   ');
       assert.ok(await save.isDisabled());
-      for (const path of ['C:\\100%', 'C:\\$Media']) {
+      for (const path of ['C:\\${name}', 'C:\\100%\\$${']) {
         await dir.fill(path);
         assert.ok(await save.isDisabled());
         const warning = dialog.locator('.folder-warning');
@@ -164,20 +224,21 @@ export async function qaAdd(check) {
         assert.equal(await dir.getAttribute('aria-describedby'), await warning.getAttribute('id'));
         assert.match(await warning.innerText(), ar ? /اختر/ : /Choose/);
       }
-      await dir.fill('C:\\Draft');
+      await dir.fill('C:\\100%\\$Media');
+      assert.ok(await save.isEnabled());
       assert.equal(await dialog.locator('.folder-warning').count(), 0);
       await page.evaluate(() => {
-        const picks = [null, 'C:\\مثال'];
+        const picks = [null, 'C:\\مثال$\\%TEMP%'];
         window.fetchly.pickFolder = async () => picks.shift();
       });
       await browse.click();
-      assert.equal(await dir.inputValue(), 'C:\\Draft');
+      assert.equal(await dir.inputValue(), 'C:\\100%\\$Media');
       await browse.click();
-      assert.equal(await dir.inputValue(), 'C:\\مثال');
+      assert.equal(await dir.inputValue(), 'C:\\مثال$\\%TEMP%');
       assert.ok(await save.isEnabled());
       assert.deepEqual(await submit(page), {
         folderChoice: { mode: 'manual', confirmed: true },
-        url, probe: file, dir: 'C:\\مثال', handoffId: null, quality: null, selectedIndexes: null, subtitleLangs: [],
+        url, probe: file, dir: 'C:\\مثال$\\%TEMP%', handoffId: null, quality: null, selectedIndexes: null, subtitleLangs: [],
       });
     });
 

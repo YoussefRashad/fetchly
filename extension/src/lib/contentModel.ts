@@ -512,6 +512,31 @@ export interface Placement {
 /** X10: the button's distance from the corner of the video's visible part. */
 const BUTTON_INSET = 8;
 
+export type MarkBounds = Placement & { travelX: number; travelY: number };
+
+/** After buttonPlace has verified the fit. Share any narrow margin equally. */
+export function markBounds(box: VideoBox, viewport: { width: number; height: number },
+  size: { width: number; height: number }): MarkBounds {
+  const x = Math.max(0, box.left), y = Math.max(0, box.top);
+  const dx = Math.min(viewport.width, box.left + box.width) - x - size.width;
+  const dy = Math.min(viewport.height, box.top + box.height) - y - size.height;
+  const padX = Math.min(BUTTON_INSET, dx / 2), padY = Math.min(BUTTON_INSET, dy / 2);
+  return { left: x + padX, top: y + padY, travelX: dx - padX * 2, travelY: dy - padY * 2 };
+}
+
+export function markFraction(bounds: MarkBounds, left: number, top: number, previous: { x: number; y: number }) {
+  // A cropped player can have zero room on one axis. Retain its last choice.
+  const unit = (value: number) => Math.min(1, Math.max(0, value));
+  return {
+    x: bounds.travelX ? unit((left - bounds.left) / bounds.travelX) : previous.x,
+    y: bounds.travelY ? unit((top - bounds.top) / bounds.travelY) : previous.y,
+  };
+}
+
+export function markPlace(bounds: MarkBounds, fraction: { x: number; y: number }): Placement {
+  return { left: bounds.left + bounds.travelX * fraction.x, top: bounds.top + bounds.travelY * fraction.y };
+}
+
 /**
  * X10 (NB-d): the button BUTTON_INSET inside the top corner, at the inline end, of the part of `box` that is in the
  * viewport. null when the button does not fit fully inside that part (also when nothing of the box is in view), and

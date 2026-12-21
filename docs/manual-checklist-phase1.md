@@ -9,7 +9,7 @@ Start from a clean profile for check 1: quit Fetchly from the tray and delete
 
 | # | Do | Expected |
 | --- | --- | --- |
-| 1 | Start the app on a clean profile and press **Install**. | Setup screen lists three tools with progress, then the empty list appears. Settings shows a version for yt-dlp, ffmpeg and aria2c. |
+| 1 | Start on a clean profile and select **Download and install**. | One setup action and current progress appear. Verify all three tools internally and an empty queue. Neither Setup nor Settings lists tool names, sources or versions. |
 | 2 | Paste nonsense such as `hello`, press Add. | "Enter a link that starts with http:// or https://" under the bar. Nothing is added. |
 | 3 | Add one public YouTube video, **Up to 720p**. | File is `.mp4`, plays with sound, list shows `720p` and `done`. |
 | 4 | Add the same video with **Best available**. | A second file named `… (2)`. On a video of 1080p or lower it is `.mp4` (H.264); on a 4K video it is `.mkv` (or `.mp4` if "Always save as mp4" is on). It plays. |
@@ -31,7 +31,7 @@ Start from a clean profile for check 1: quit Fetchly from the tray and delete
 | 20 | Tray menu: Pause all, Resume all, Open, Quit. | Each does what it says. After Quit no Fetchly, `aria2c.exe` or `yt-dlp.exe` process remains. Quit during "finishing…" leaves no yt-dlp or ffmpeg process; the job is `paused` at next start and Resume finishes it. |
 | 21 | Cancel a half-downloaded video, then look in the folder. | No `.part` or `.ytdl` leftovers for it; other files untouched. |
 | 22 | On a finished download: Open, Open folder, Delete file. | Opens in the default player; Explorer shows the file selected; In Pulse and Atlas, Delete file shows the name and folder separately in the app, including Arabic names and long paths. Cancel has focus. Escape keeps the file. Only explicit confirmation removes it. |
-| 23 | Settings → **Update yt-dlp**. | Shows the new version, or a clear error; downloading still works afterwards. |
+| 23 | Settings → **Update**. | One button checks and applies available updates, reports an incomplete check or busy transfer honestly, and prompts for a folder only for a newer Portable. Verify that a video link still opens. |
 | 24 | Start the app a second time while it is running. | The existing window comes to the front; no second tray icon. |
 | 25 | Add a playlist item with **Best available** (the height check runs first). | The file follows the rule of check 4 for that item's height. Note the delay before the download starts. |
 | 26 | Turn on "Always save as mp4", add a video from a source that is not mp4 (for example a webm-only site). | A playable `.mp4` (remux). |
@@ -51,7 +51,7 @@ Start from a clean profile for check 1: quit Fetchly from the tray and delete
 | 39 | Compare a real `yt-dlp -J --no-playlist` run on a 4K video and on a 720p video with what the app chooses for **Best available** (the height check before the download). | The app picks `.mkv` for the 4K video and `.mp4` for the 720p video, matching the height yt-dlp reports. |
 | 40 | Add a video whose information is very large (a long playlist page, a live stream archive). | The app reads at most 64 MB of it; past that it reports "could not read the video information". |
 | 41 | With `taskkill` not available or failing, pause a video while yt-dlp is running. | Note whether an ffmpeg process from the app's folder outlives yt-dlp. |
-| 42 | Make a tool install fail while extracting from the archive with an error other than disk full or a refused folder. | Note the message shown; it is passed through as is. |
+| 42 | Make extraction fail during setup. | The message offers a retry without displaying paths, sources or raw tool errors. |
 | 43 | Cut the connection while the yt-dlp checksum list is being read. | Note the message shown. |
 | 44 | Add a playlist where an entry url from yt-dlp starts or ends with a non-ASCII space, then restart the app. | The list loads; it is not set aside as `jobs.json.corrupt-<time>`. |
 | 45 | Download a direct file, then open its Properties in Explorer. Also run `Get-Content <file> -Stream Zone.Identifier` in PowerShell. | Properties shows "This file came from another computer" with an **Unblock** box; the stream holds `ZoneId=3` and the link. |

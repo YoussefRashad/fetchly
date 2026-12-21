@@ -1,9 +1,10 @@
 import { useEffect, useRef } from 'react';
 import { updateRow, type Batch } from '../model/pasteBatch';
-import { canSelect, canToggle, formatHint, hostPositions, restoreSkipped, selectRows, skipRow, toggleRow, type PasteRow } from '../model/smartPaste';
+import { canSelect, canToggle, formatHint, hostPositions, pasteKey, restoreSkipped, selectRows, skipRow, toggleRow, type PasteRow } from '../model/smartPaste';
 import { S } from '../strings';
 import type { Inspection } from '../usePasteBatch';
 import { Icon } from './Icon';
+import { FileSelection } from './FileSelection';
 import { useDialogFocus } from './useDialogFocus';
 import '../paste.css';
 
@@ -77,6 +78,10 @@ interface Props {
   onEdit(): void;
   onChange(value: Batch): void;
   onPrepare(): void;
+  toolsStarting: boolean;
+  onCheckFiles(): void;
+  onQueueFiles(): void;
+  onBackToLinks(): void;
   onPark(): void;
   onInspect(): void;
   onDiscard(): void;
@@ -92,26 +97,28 @@ export function PasteReview(props: Props) {
   const onKeyDown = useDialogFocus(root, onPark, ['header.urlbar input']);
   const t = S.paste;
   const positions = hostPositions(rows);
-  const selected = rows.filter((row) => row.selected && !props.held.has(row.url));
+  const held = new Set(rows.filter(row => props.held.has(pasteKey(row.url))));
+  const selected = rows.filter((row) => row.selected && !held.has(row));
   const checking = phase === 'probing';
   const uncertain = rows.find((row) => row.status === 'uncertain');
   const first = selected[0];
-  const skipped = rows.find(row => row.status === 'skipped' && !props.held.has(row.url));
+  const skipped = rows.find(row => row.status === 'skipped' && !held.has(row));
   const skip = uncertain ?? first;
   const failed = first?.status === 'failed';
   const confirming = discard || replace;
   const editing = edit !== undefined;
-  const title = replace ? t.replaceTitle : discard ? t.confirm : editing ? t.editing : t.title;
+  const title = batch.files ? t.files.title : replace ? t.replaceTitle : discard ? t.confirm : editing ? t.editing : t.title;
+  const canBundle = !uncertain && !checking && selected.length > 1 && selected.some(row => row.status !== 'known');
   const following = selected[1];
   const exceptions = (['skipped', 'repeat', 'invalid'] as const)
     .map(status => ({ status, count: rows.filter(row => row.status === status).length }))
     .filter(item => item.count > 0);
-  const hasChoices = rows.some(row => canToggle(row) && !props.held.has(row.url));
+  const hasChoices = rows.some(row => canToggle(row) && !held.has(row));
 
   useEffect(() => {
     const selector = editing && !confirming ? 'textarea' : 'h2';
     root.current?.querySelector<HTMLElement>(selector)?.focus({ preventScroll: true });
-  }, [editing, confirming, checking]);
+  }, [editing, confirming, checking, batch.files?.phase]);
 
   function focusRow(line: number) {
     const input = root.current?.querySelector<HTMLInputElement>('.paste-row[data-line="' + line + '"] input:enabled');
@@ -148,13 +155,16 @@ export function PasteReview(props: Props) {
             <h2 id="paste-title" tabIndex={-1}>
               {title}
             </h2>
-            {!confirming && !editing && <p>{t.hint}</p>}
+            {!confirming && !editing && <p>{batch.files ? t.files.hint : t.hint}</p>}
           </div>
           <button type="button" aria-label={t.close} onClick={onPark}>
             <Icon name="close" />
           </button>
         </header>
-        {confirming ? (
+        {batch.files ? (
+          <FileSelection stage={batch.files} toolsStarting={props.toolsStarting} rows={rows} onBack={props.onBackToLinks} onPark={onPark}
+            onAdd={props.onQueueFiles} onSelect={files => onChange({ ...batch, files: { phase: 'confirm', files } })} />
+        ) : confirming ? (
           <>
             <p>{t.abandon}</p>
             <footer>
@@ -200,7 +210,7 @@ export function PasteReview(props: Props) {
               )}
               <button
                 data-paste="select"
-                disabled={checking || !rows.some(row => canSelect(row) && !props.held.has(row.url))}
+                disabled={checking || !rows.some(row => canSelect(row) && !held.has(row))}
                 onClick={() => onChange({ ...batch, rows: selectRows(rows, true, props.held), notice: undefined })}
               >
                 {t.select}
@@ -219,8 +229,8 @@ export function PasteReview(props: Props) {
                   aria-current={row === skip ? 'step' : undefined}>
                   <input
                     type="checkbox"
-                    checked={row.selected && !props.held.has(row.url)}
-                    disabled={checking || props.held.has(row.url) || !canToggle(row)}
+                    checked={row.selected && !held.has(row)}
+                    disabled={checking || held.has(row) || !canToggle(row)}
                     onChange={() => update(row, toggleRow(row))}
                   />
                   <span className="paste-number">{t.line(row.line)}</span>
@@ -232,7 +242,7 @@ export function PasteReview(props: Props) {
                       ? S.checking
                       : row.repeatedLine
                         ? t.repeatedLine(row.repeatedLine)
-                        : props.held.has(row.url) ? t.uncertain : t[row.status]}
+                        : held.has(row) ? t.uncertain : t[row.status]}
                   </span>
                 </label>
               ))}
@@ -262,10 +272,12 @@ export function PasteReview(props: Props) {
             )}
             {uncertain ? (
               <p role="alert">{props.inspection === 'failed' ? t.inspectFailed : t.warning}</p>
+            ) : batch.notice === 'refused' && !checking ? (
+              <p role="alert">{t.files.refused}</p>
             ) : failed && !checking ? (
               <p role="alert">{t.failedHint}</p>
             ) : (
-              batch.notice && <p role="status">{t[batch.notice]}</p>
+              batch.notice && batch.notice !== 'refused' && <p role="status">{t[batch.notice]}</p>
             )}
             <footer>
               {checking ? (
@@ -302,9 +314,14 @@ export function PasteReview(props: Props) {
                       </button>
                     )
                   ) : (
-                    <button className="primary" data-paste={failed ? 'retry' : 'prepare'} disabled={!first} onClick={props.onPrepare}>
+                    <button className={canBundle ? undefined : 'primary'} data-paste={failed ? 'retry' : 'prepare'} disabled={!first} onClick={props.onPrepare}>
                       {failed ? t.retry : first ? t.prepareLine(first.line) : t.prepare}
                       <Icon name="chevronEnd" />
+                    </button>
+                  )}
+                  {canBundle && (
+                    <button className="primary" data-paste="files" onClick={props.onCheckFiles}>
+                      <Icon name="stack" />{t.files.start}
                     </button>
                   )}
                 </>

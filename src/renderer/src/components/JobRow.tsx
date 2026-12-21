@@ -1,3 +1,8 @@
+import { FollowContext } from './followContext';
+import { canFollow } from '../model/followTransfer';
+import { LibraryContext, MediaContext } from './MediaDialog';
+import { canPlay } from '../../../shared/playable';
+import { canEdit } from '../model/mediaTools';
 import { Fragment, memo, useContext, useEffect, useId, useReducer, useRef, useState, type RefObject } from 'react';
 import type { Job, JobLive, JobVerb } from '../../../shared/types';
 import type { QueueError } from '../errors';
@@ -85,6 +90,10 @@ function JobRowView({ job, live, onError, thumbSrc }: Props) {
   useContext(LanguageContext);
   const waiting = useContext(WaitingUntilContext);
   const waitLabel = waiting && job.state === 'queued' ? S.destination.waiting + ' ' + waiting : null;
+  const follow = useContext(FollowContext);
+  const edit = useContext(MediaContext);
+  const library = useContext(LibraryContext);
+  const badge = library && /^\.[a-z0-9]{2,4}$/iu.test(suffix) ? suffix.slice(1).toUpperCase() : '';
   const requestDelete = useContext(RequestDeleteContext);
   const { motion, reduced } = useContext(MotionContext);
   const quality = qualityLabel(job);
@@ -204,7 +213,8 @@ function JobRowView({ job, live, onError, thumbSrc }: Props) {
       }}>
       {thumbSrc !== undefined && <GalleryTile job={job} src={thumbSrc} />}
       <div className="job-main" ref={mainRef}>
-        <Icon name={kindIcon(job)} className="job-kind" />
+        {badge ? <span aria-hidden="true" className="job-kind library-type" data-kind={badge}>{badge}</span> :
+          <Icon name={kindIcon(job)} className="job-kind" />}
         <span className="job-name" title={name} tabIndex={0}>
           <bdi dir="auto" className="job-name-text" id={nameId}>
             <span className="name-stem">{stem}</span>{suffix && <bdi dir="ltr" className="name-suffix">{suffix}</bdi>}
@@ -231,6 +241,12 @@ function JobRowView({ job, live, onError, thumbSrc }: Props) {
           <bdi>{addedText(job.createdAt)}</bdi>
         </span>
         <span className="job-actions">
+          {library && canEdit(job) && <>
+            <button type="button" className="library-video" aria-describedby={nameId}
+              onClick={() => edit({ mode: 'clip', jobId: job.id })}>{S.mediaTools.local}</button>
+            <button type="button" className="library-video" aria-describedby={nameId}
+              onClick={() => edit({ mode: 'convert', jobId: job.id })}>{S.mediaTools.convert}</button>
+          </>}
           <button type="button" className="icon-btn" data-action="openFolder" aria-describedby={nameId} onClick={() => void open('folder')} data-hint={S.actionHints.openFolder} aria-label={S.openFolder}>
             <Icon name="folder" />
           </button>
@@ -260,6 +276,16 @@ function JobRowView({ job, live, onError, thumbSrc }: Props) {
         actions={[
           ...(canOpen ? [{ id: 'openFile', label: S.openFile, run: () => void open('file') }] : []),
           { id: 'openFolder', label: S.openFolder, run: () => void open('folder') },
+          ...(follow && canFollow(job) ? [
+            { id: 'follow', label: S.dock.follow, run: () => follow(job.id, menu.anchor, 'follow') },
+          ] : []),
+          ...(follow && canPlay(job) ? [
+            { id: 'play', label: S.player.play, run: () => follow(job.id, menu.anchor, 'play') },
+          ] : []),
+          ...(canEdit(job) ? [
+            { id: 'clip', label: S.mediaTools.local, run: () => edit({ mode: 'clip', jobId: job.id }) },
+            { id: 'convert', label: S.mediaTools.convert, run: () => edit({ mode: 'convert', jobId: job.id }) },
+          ] : []),
           ...verbs.map(verb => ({ id: verb, label: S.verbs[verb], run: () => void act(verb) })),
         ]} />}
       {overlay && <i className="job-flash" aria-hidden="true" ref={overlayRef} />}

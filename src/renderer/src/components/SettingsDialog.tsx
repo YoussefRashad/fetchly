@@ -1,14 +1,18 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
-import { isLanguageSetting, isThemeSetting } from '../../../shared/i18n';
-import type { AppStatus, BinStatus, ErrorInfo, PairingsView, ServerStatus, Settings } from '../../../shared/types';
+import { isLanguageSetting, type ThemeSetting } from '../../../shared/i18n';
+import type { AppStatus, ErrorInfo, PairingsView, ServerStatus, Settings } from '../../../shared/types';
 import { errorText, settingsOutcome, statusMessage } from '../errors';
 import { unsupportedFolder } from '../model/folderChoice';
 import { presets } from '../model/dock';
 import { matchesSettings, pendingEdits, rebaseSettings } from '../model/settingsDraft';
 import type { SettingsSection } from '../model/settingsSection';
 import { S } from '../strings';
+import { LogoMark } from './LogoMark';
+import { SettingsNav } from './SettingsNav';
 import { Icon } from './Icon';
 import { SmartFolders } from './SmartFolders';
+import { SettingsStudio } from './SettingsStudio';
+import type { StudioControls } from '../useSound';
 import { DownloadSchedule } from './DownloadSchedule';
 import { decodeQuality, encodeQuality, parseLangs, qualityOptions } from './quality';
 import { useDialogFocus } from './useDialogFocus';
@@ -18,6 +22,7 @@ import '../organization.css';
 import type { Updates } from '../useUpdates';
 
 interface Props {
+  studio: StudioControls;
   updates: Updates;
   settings: Settings;
   schedule: AppStatus['schedule'];
@@ -164,7 +169,7 @@ function BrowserPanel({ draftPort }: { draftPort: number }) {
 
   let line: string;
   if (server === null) line = S.serverChecking;
-  else if (server.state === 'listening') line = S.serverListening(server.port);
+  else if (server.state === 'listening') line = S.serverListening;
   else if (server.state === 'portBusy') line = S.serverPortBusy(server.port);
   else line = statusMessage(server);
 
@@ -222,7 +227,7 @@ function BrowserPanel({ draftPort }: { draftPort: number }) {
   );
 }
 
-export function SettingsDialog({ updates, settings, schedule, pendingSave, onPendingSave, onSaved, onPreviewLanguage, onNotice, onClose: closeDrawer, initialSection, inert }: Props) {
+export function SettingsDialog({ studio, updates, settings, schedule, pendingSave, onPendingSave, onSaved, onPreviewLanguage, onNotice, onClose: closeDrawer, initialSection, inert }: Props) {
   const root = useRef<HTMLDivElement>(null);
   // True while a Save is pending: the drawer then refuses to close, so it cannot be reopened over a stale draft or
   // remounted by that Save's language change (amendment 2, A4). The close function reads the ref (Esc's document
@@ -244,11 +249,13 @@ export function SettingsDialog({ updates, settings, schedule, pendingSave, onPen
     closeDrawer();
   };
   const onKeyDown = useDialogFocus(root, onClose, SETTINGS_RETURN_FOCUS);
+  const [style, setStyle] = useState(studio.saved);
+  const studioChanged = style.accent !== studio.saved.accent || style.background !== studio.saved.background ||
+    style.scene !== studio.saved.scene || style.pack !== studio.saved.pack;
   const [edits, setEdits] = useState<Partial<Settings>>(() => pendingSave ?? {});
   const draft = rebaseSettings(settings, edits);
   const folderHintId = useId();
-  const showFolderHint = unsupportedFolder(draft.downloadDir);
-  const invalidFolder = showFolderHint && draft.downloadDir !== settings.downloadDir;
+  const invalidFolder = unsupportedFolder(draft.downloadDir);
   const [picking, setPicking] = useState(false);
   const [checked, setChecked] = useState(false);
   // Keep the editing mode independent of the number. Typing 2048 must not unmount the field.
@@ -263,9 +270,8 @@ export function SettingsDialog({ updates, settings, schedule, pendingSave, onPen
   const [typedLangs, setLangs] = useState<string | null>(null);
   const langs = typedLangs ?? draft.subtitleLangs.join(', ');
   const [verified, setVerified] = useState(false);
-  const [binsUnavailable, setBinsUnavailable] = useState(false);
-  const [readingBins, setReadingBins] = useState(false);
-  const [bins, setBins] = useState<BinStatus[]>([]);
+  const [connection, setConnection] = useState(false);
+  const body = useRef<HTMLDivElement>(null);
   const [error, setError] = useState<string | null>(null);
   const dialog = useRef<HTMLDivElement>(null);
   // False once this drawer is unmounted: a Save that resolves later must not close or mark a drawer opened since
@@ -300,35 +306,11 @@ export function SettingsDialog({ updates, settings, schedule, pendingSave, onPen
     if (previewed.current) void window.fetchly.previewTheme(null).catch(() => undefined);
   }, []);
 
-  const binRevision = useRef(0);
-  const readBins = useCallback(async () => {
-    const request = ++binRevision.current;
-    setReadingBins(true);
-    try {
-      const next = await window.fetchly.binaries();
-      if (request !== binRevision.current) return;
-      setBins(next);
-      setBinsUnavailable(false);
-    } catch {
-      if (request === binRevision.current) setBinsUnavailable(true);
-    } finally {
-      if (request === binRevision.current) setReadingBins(false);
-    }
-  }, []);
-
-  // A newly opened drawer must also read the versions when an earlier drawer’s update finishes.
-  const replacing = updates.busy === 'video' || updates.busy === 'maintenance';
-  useEffect(() => {
-    if (replacing) return;
-    void readBins();
-    return () => { binRevision.current++; };
-  }, [readBins, replacing]);
-
   // On mount only: a later change of initialSection while the dialog is open does nothing. A section with no heading
   // does nothing either. The scroll is instant, so nothing moves under reduced motion.
   useEffect(() => {
     if (initialSection === null || initialSection === undefined) return;
-    const heading = dialog.current?.querySelector<HTMLElement>(`[data-section="${initialSection}"]`);
+    const heading = dialog.current?.querySelector<HTMLElement>(`[data-section="${initialSection}"], [data-jump="${initialSection}"]`);
     if (!heading) return;
     heading.scrollIntoView({ block: 'start' });
     heading.focus({ preventScroll: true });
@@ -416,6 +398,10 @@ export function SettingsDialog({ updates, settings, schedule, pendingSave, onPen
       }
       if (saved !== null) onSaved(saved);
       if (notice !== null) onNotice(notice);
+      if (saved !== null && mounted.current && studioChanged && !studio.save(style)) {
+        setError(S.studio.failed);
+        return;
+      }
     } finally {
       savingRef.current = false;
       if (mounted.current) setSaving(false);
@@ -426,25 +412,20 @@ export function SettingsDialog({ updates, settings, schedule, pendingSave, onPen
   // The draft can change while the read is outstanding. Compare the values the user sees now.
   const verification = verified && matchesSettings({ ...draft, subtitleLangs: parseLangs(langs) }, settings)
     ? S.saveMatches : S.saveDiffers;
-  const previewing = draft.language !== settings.language || (draft.theme !== settings.theme && !previewFailed);
-  const saveNotice = pendingSave ? S.saveUnchecked : verified ? verification : null;
+  const previewing = studioChanged || draft.language !== settings.language || (draft.theme !== settings.theme && !previewFailed);
+  const saveNotice = pendingSave ? S.saveUnchecked : verified
+    ? studioChanged ? verification + ' ' + S.studio.unsaved : verification
+    : null;
   const texts = S.updates;
-  const report = updates.report;
-  const locked = !!updates.busy;
-  const updateUnknown = updates.video === 'unknown';
-  const updateNote = updates.video === 'updated' ? S.videoUpdated
-    : typeof updates.video === 'object' ? errorText(updates.video) : null;
-  const missingComponents = !binsUnavailable && bins.some(b => !b.installed);
-  const refreshVersions = (
-    <button type="button" disabled={readingBins || locked} onClick={() => void readBins()}>{S.refreshVersions}</button>
-  );
+  const themeLabels = { system: S.themeSystem, light: S.themeLight, dark: S.themeDark } satisfies Record<ThemeSetting, string>;
 
   return (
     <div className="backdrop" ref={root} tabIndex={-1} onKeyDown={onKeyDown} inert={inert} role="dialog" aria-modal="true" aria-label={S.settingsTitle}>
       <div className="dialog drawer" ref={dialog}>
-        <h2 tabIndex={-1}>{S.settingsTitle}</h2>
-
-        <div className="dialog-body" onChange={() => setVerified(false)}>
+        <h2 tabIndex={-1}><LogoMark size={30} />{S.settingsTitle}</h2>
+        <div className="settings-layout">
+        <SettingsNav body={body} />
+        <div className="dialog-body" ref={body} onChange={() => setVerified(false)}>
           <h3 data-section="appearance" tabIndex={-1}>
             <Icon name="palette" />
             {S.appearance}
@@ -454,7 +435,7 @@ export function SettingsDialog({ updates, settings, schedule, pendingSave, onPen
               </small>
             )}
           </h3>
-          <div className="row">
+          <div className="appearance-controls">
             <label>
               {S.language}
               <select disabled={saving} value={draft.language} onChange={(e) => isLanguageSetting(e.target.value) && set('language', e.target.value)}>
@@ -468,17 +449,21 @@ export function SettingsDialog({ updates, settings, schedule, pendingSave, onPen
                 </option>
               </select>
             </label>
-            <label>
-              {S.theme}
-              <select disabled={saving} value={draft.theme} onChange={(e) => isThemeSetting(e.target.value) && set('theme', e.target.value)}>
-                <option value="system">{S.themeSystem}</option>
-                <option value="light">{S.themeLight}</option>
-                <option value="dark">{S.themeDark}</option>
-              </select>
-            </label>
+            <div className="theme-options" role="group" aria-label={S.theme}>
+              <span>{S.theme}</span>
+              {(Object.keys(themeLabels) as ThemeSetting[]).map(key => (
+                <button key={key} type="button" data-theme={key} disabled={saving} aria-pressed={draft.theme === key}
+                  onClick={() => set('theme', key)}>
+                  <span aria-hidden="true" className="theme-sample" />
+                  {themeLabels[key]}
+                </button>
+              ))}
+            </div>
           </div>
 
           {previewFailed && <p role="alert" className="note">{S.themePreviewFailed}</p>}
+          <SettingsStudio controls={studio} value={style} disabled={saving || inert}
+            onChange={next => { setStyle(next); setVerified(false); }} />
 
           <h3 data-section="downloads" tabIndex={-1}>
             <Icon name="download" />
@@ -489,21 +474,22 @@ export function SettingsDialog({ updates, settings, schedule, pendingSave, onPen
             <span className="row">
               <input disabled={saving} type="text" dir="ltr" value={draft.downloadDir}
                 data-setting-invalid={invalidFolder} aria-invalid={invalidFolder}
-                aria-describedby={showFolderHint ? folderHintId : undefined}
+                aria-describedby={invalidFolder ? folderHintId : undefined}
                 onChange={(e) => set('downloadDir', e.target.value)} spellCheck={false} />
               <button disabled={saving} type="button" onClick={() => void browse()}>
                 {S.browse}
               </button>
             </span>
           </label>
-          {showFolderHint && <small className="folder-warning" id={folderHintId} role="alert">{S.destination.unsupported}</small>}
+          {invalidFolder && <small className="folder-warning" id={folderHintId} role="alert">{S.destination.unsupported}</small>}
           <label className="check">
             <input disabled={saving} type="checkbox" checked={draft.askEveryTime} onChange={(e) => set('askEveryTime', e.target.checked)} />
             {S.askEveryTime}
           </label>
-          <SmartFolders rules={draft.folderRules} saved={settings.folderRules} disabled={saving || picking} checked={checked}
+          <SmartFolders rules={draft.folderRules} disabled={saving || picking} checked={checked}
             onPicking={setPicking} onChange={rules => set('folderRules', rules)} />
 
+          <h4 tabIndex={-1} data-jump="speed"><Icon name="pulse" />{S.settingsNav.speed}</h4>
           <label className="concurrency">
             {S.maxConcurrent}
             <input
@@ -571,6 +557,7 @@ export function SettingsDialog({ updates, settings, schedule, pendingSave, onPen
           <DownloadSchedule settings={settings} draft={draft} schedule={schedule} disabled={saving}
             checked={checked} onChange={set} />
 
+          <h4 tabIndex={-1} data-jump="media"><Icon name="film" />{S.settingsNav.media}</h4>
           <label>
             {S.defaultQuality}
             <select disabled={saving} value={encodeQuality(draft.defaultQuality)} onChange={(e) => set('defaultQuality', decodeQuality(e.target.value))}>
@@ -601,7 +588,10 @@ export function SettingsDialog({ updates, settings, schedule, pendingSave, onPen
             <Icon name="globe" />
             {S.browserTitle}
           </h3>
-          <label>
+          <button type="button" className="connection-toggle" onClick={() => setConnection(!connection)} aria-expanded={connection}>
+            {S.settingsNav.connection}<Icon name={connection ? 'chevronDown' : 'chevronEnd'} />
+          </button>
+          {connection && <label>
             {S.serverPort}
             <input
               disabled={saving}
@@ -612,66 +602,12 @@ export function SettingsDialog({ updates, settings, schedule, pendingSave, onPen
               onChange={(e) => set('serverPort', e.target.valueAsNumber)}
             />
             <small>{S.serverPortHint}</small>
-          </label>
+          </label>}
 
           <BrowserPanel draftPort={draft.serverPort} />
 
-          <h3 data-section="tools" tabIndex={-1}>
-            <Icon name="wrench" />
-            {S.tools}
-          </h3>
-          <div className="update-panel">
-            <p className="update-hint">{texts.scope}</p>
-            <button type="button" data-update-action="check" disabled={locked} onClick={() => void updates.run('check')}>
-              {updates.busy === 'check' ? texts.checking : texts.check}
-            </button>
-            <div className="update-results" role="status">
-              {updates.failure && <p>{texts.unknown}</p>}
-              {report && <>
-                <strong dir="ltr">Fetchly {report.installed}</strong>
-                <p>{report.portable.state === 'available'
-                  ? updates.saved !== 'saved' && texts.available(report.portable.version)
-                  : texts[report.portable.state]}</p>
-                <p>{texts.video[report.video]}</p>
-              </>}
-              {updates.saved && <p>{texts[updates.saved]}</p>}
-            </div>
-            {updates.offered && (
-              <button type="button" data-update-action="portable" disabled={locked}
-                onClick={() => void updates.run('save')}>{updates.busy === 'save' ? texts.saving : texts.save}</button>
-            )}
-            <p className="update-hint">{S.videoUpdateHint}</p>
-            <button type="button" disabled={locked} onClick={() => void updates.run('video')}>
-              {updates.busy === 'video' ? S.updating : S.updateVideo}
-            </button>
-            {updateNote && <p className="note" role="status">{updateNote}</p>}
-            <p className="update-hint">{texts.hint}</p>
-            <button type="button" data-update-action="components" disabled={locked}
-              onClick={() => void updates.run('maintenance')}>{updates.busy === 'maintenance' ? texts.working : texts.components}</button>
-            {updates.maintenance && <p role="status">{texts.maintenance[updates.maintenance]}</p>}
-          </div>
-          {!binsUnavailable && bins.some(b => b.installed && b.version === null) && (
-            <div>{S.versionUnreadable} {refreshVersions}</div>
-          )}
-          <details className="update-details">
-            <summary tabIndex={0}>{S.technicalDetails}</summary>
-            <ul className="tools">
-              {bins.map((b) => (
-                <li key={b.name}>
-                  <strong dir="ltr">{b.name}</strong> <span dir="auto">{b.installed ? (b.version ?? S.versionUnreadable) : S.notInstalled}</span>
-                </li>
-              ))}
-            </ul>
-          </details>
         </div>
-
-        {(updateUnknown || binsUnavailable || missingComponents) && (
-          <p className="error" role="alert">
-            {updateUnknown && S.updateUnchecked} {binsUnavailable && S.versionsUnavailable}{' '}
-            {missingComponents && S.missingComponents}
-            {binsUnavailable && refreshVersions}
-          </p>
-        )}
+        </div>
 
         {(error || saveNotice) && (
           <p className="error" role="alert">
@@ -679,6 +615,21 @@ export function SettingsDialog({ updates, settings, schedule, pendingSave, onPen
           </p>
         )}
         <div className="dialog-actions">
+          <div className="update-panel">
+            <h3 className="sr-only" data-section="tools" tabIndex={-1}><Icon name="wrench" />{S.tools}</h3>
+            <button type="button" data-update-action="update" disabled={!!updates.busy} onClick={() => void updates.run()}>
+              <Icon name="retry" />{updates.busy ? texts[updates.busy] : texts.action}
+            </button>
+            {updates.busy === 'updating' && updates.progress !== undefined && (
+              <span className="update-meter" dir="ltr">
+                <progress max="100" value={updates.progress} aria-label={texts.updating} />{updates.progress}%
+              </span>
+            )}
+            <div className="update-results" role="status" aria-atomic="true">
+              {updates.busy ? <span className="sr-only">{texts[updates.busy]}</span>
+                : updates.result?.messages.map(key => <span key={key}>{texts[key]}</span>)}
+            </div>
+          </div>
           <button type="button" disabled={saving} onClick={onClose}>
             {previewing ? S.cancelAppearance : S.close}
           </button>

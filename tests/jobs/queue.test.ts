@@ -2445,6 +2445,81 @@ describe('transition, save, then start; save failures (7.4)', () => {
 const localTime = (hour: number, minute: number) => new Date(2026, 0, 12, hour, minute).getTime();
 const speedWindow = { startMinute: 540, endMinute: 1020, capKbps: 2048 };
 
+describe('remote media reservations', () => {
+  it('shares even a tiny budget with files and videos and returns the slot exactly once', () => {
+    const q = build({ speedLimitKbps: 1, maxConcurrent: 3 });
+    q.add(fileReq());
+    const remote = q.reserveRemote()!;
+    expect(q.reserveRemote()).toBeNull();
+    q.add(playlist(2));
+    expect(states(q)).toEqual(['probing', 'probing', 'queued']);
+    expect(file.started[0]?.ctx.rateLimitBytes).toBe(341);
+    expect(media.started[0]?.ctx.rateLimitBytes).toBe(341);
+    expect(remote.rateKbps()).toBe(341 / 1024);
+    remote.release();
+    expect(media.started).toHaveLength(2);
+    expect(q.reserveRemote()).toBeNull();
+    file.emit(done(jobAt(q, 0).id, 'a.zip'));
+    const next = q.reserveRemote()!;
+    remote.release();
+    expect(() => remote.rateKbps()).toThrow();
+    expect(next.rateKbps()).toBe(341 / 1024);
+    expect(q.reserveRemote()).toBeNull();
+    next.release();
+  });
+
+  it('counts a reservation while concurrency shrinks and active transfers drain', () => {
+    const q = build({ maxConcurrent: 3 });
+    const remote = q.reserveRemote()!;
+    expect(remote.rateKbps()).toBe(0);
+    q.add(fileReq());
+    q.add(fileReq('b.zip'));
+    q.add(video());
+    q.setSettings(makeSettings({ maxConcurrent: 1, speedLimitKbps: 600 }));
+    expect(remote.rateKbps()).toBe(200);
+    expect(file.rateLimits.map(([, bytes]) => bytes)).toEqual([204800, 204800]);
+    file.emit(done(jobAt(q, 0).id, 'a.zip'));
+    expect(remote.rateKbps()).toBe(300);
+    file.emit(done(jobAt(q, 1).id, 'b.zip'));
+    expect(remote.rateKbps()).toBe(600);
+    expect(media.started).toHaveLength(0);
+    remote.release();
+    expect(media.started[0]?.ctx.rateLimitBytes).toBe(614400);
+  });
+
+  it('respects the current start window and shares a scheduled speed change with a restarting video', async () => {
+    clock = localTime(5, 59);
+    const startWindow = { startMinute: 1320, endMinute: 360 };
+    const q = build({ maxConcurrent: 2, startWindow, speedWindow });
+    const remote = q.reserveRemote()!;
+    q.add(playlist(2));
+    clock = localTime(9, 1);
+    q.refreshSchedule();
+    await tick();
+    expect(remote.rateKbps()).toBe(1024);
+    expect(media.started.map(s => s.job.id)).toEqual([jobAt(q, 0).id, jobAt(q, 0).id]);
+    expect(media.started[1]?.ctx.rateLimitBytes).toBe(1024 * 1024);
+    remote.release();
+    expect(q.reserveRemote()).toBeNull();
+    expect(states(q)).toEqual(['probing', 'queued']);
+    clock = localTime(22, 0);
+    // Even before the minute callback, an older queued row gets first claim.
+    expect(q.reserveRemote()).toBeNull();
+    expect(states(q)).toEqual(['probing', 'probing']);
+  });
+
+  it('cannot start or continue after shutdown or wake waiting jobs on a late release', async () => {
+    const q = build({ maxConcurrent: 1 });
+    const remote = q.reserveRemote()!;
+    q.add(fileReq());
+    await q.shutdown();
+    expect(() => remote.rateKbps()).toThrow();
+    remote.release();
+    expect(q.reserveRemote()).toBeNull();
+    expect(file.started).toHaveLength(0);
+  });
+});
+
 describe('scheduled starts', () => {
   const startWindow = { startMinute: 1320, endMinute: 360 };
   beforeEach(() => { clock = localTime(21, 59); });

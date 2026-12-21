@@ -1,0 +1,33 @@
+export const playerEN = {
+  play: 'Play in Mini Player',
+  title: 'Mini Player',
+  back: 'Back to Fetchly',
+  close: 'Close Mini Player and return to Fetchly',
+  loading: 'Opening video…',
+  unavailable: 'Couldn’t open this video. Check the file or try another player.',
+  missing: 'This video is no longer available. Check the file in your downloads.',
+  unsupported: 'Fetchly can’t play this video. Try opening the file in another player.',
+  start: 'Play',
+  pause: 'Pause',
+  seek: 'Playback position',
+  mute: 'Mute',
+  unmute: 'Unmute',
+  volume: 'Volume',
+};
+
+export const playerAR: typeof playerEN = {
+  play: 'تشغيل في المشغّل المصغّر',
+  title: 'المشغّل المصغّر',
+  back: 'العودة إلى Fetchly',
+  close: 'إغلاق المشغّل المصغّر والعودة إلى Fetchly',
+  loading: 'جارٍ فتح الفيديو…',
+  unavailable: 'تعذّر فتح الفيديو. تحقّق من الملف أو جرّب مشغّلًا آخر.',
+  missing: 'لم يعد هذا الفيديو متاحًا. تحقّق من الملف في التنزيلات.',
+  unsupported: 'تعذّر تشغيل هذا الفيديو في Fetchly. جرّب فتح الملف في مشغّل آخر.',
+  start: 'تشغيل',
+  pause: 'إيقاف مؤقت',
+  seek: 'موضع التشغيل',
+  mute: 'كتم الصوت',
+  unmute: 'إلغاء كتم الصوت',
+  volume: 'مستوى الصوت',
+};

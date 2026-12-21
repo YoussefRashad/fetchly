@@ -7,6 +7,13 @@ import { classifyError, MAX_HEIGHTS, parseLine, parseProbe, ruleIndex } from '..
 /** A yt-dlp video description whose formats have these heights, in this order. */
 const probeJson = (heights: unknown[]): string => JSON.stringify({ title: 'Talk', formats: heights.map((height) => ({ height })) });
 
+it('exposes an exact YouTube channel ID only for a known source', () => {
+  const channelId = 'UC' + 'a'.repeat(22);
+  const json = JSON.stringify({ channel_id: channelId });
+  expect(parseProbe(json, 'https://youtu.be/abc')).toMatchObject({ kind: 'media', channelId });
+  expect(parseProbe(json, 'https://other.example/abc')).not.toHaveProperty('channelId');
+});
+
 /** The heights of a video probe. */
 function heightsOf(json: string): number[] {
   const probe = parseProbe(json);

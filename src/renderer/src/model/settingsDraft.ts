@@ -1,8 +1,10 @@
 import type { FolderRule, Quality, Settings } from '../../../shared/types';
 import type { DailyWindow, SpeedWindow } from '../../../shared/speedWindow';
+import { channelRuleValue } from '../../../shared/channel';
 
 /** Local feedback only. Main checks the public host policy and folder identity at save and Add. */
 export function canonicalRuleValue({ kind, value }: Pick<FolderRule, 'kind' | 'value'>): string | null {
+  if (kind === 'channel') return channelRuleValue(value);
   if (kind === 'extension') return /^\.?[A-Za-z0-9]{1,16}$/u.test(value) ? value.replace(/^\./u, '').toLowerCase() : null;
   if (kind !== 'host') {
     kind satisfies never;
@@ -17,21 +19,6 @@ export function canonicalRuleValue({ kind, value }: Pick<FolderRule, 'kind' | 'v
   } catch {
     return null;
   }
-}
-
-/** Mirror setSettings. An enabled rule may retain its old destination once, regardless of priority. */
-export function retainedRules(rules: FolderRule[], saved: FolderRule[]): boolean[] {
-  const remaining = saved.filter(rule => rule.enabled);
-  return rules.map(rule => {
-    if (!rule.enabled) return false;
-    const value = canonicalRuleValue(rule);
-    if (value === null) return false;
-    const index = remaining.findIndex(old =>
-      old.kind === rule.kind && old.dir === rule.dir && canonicalRuleValue(old) === value);
-    if (index === -1) return false;
-    remaining.splice(index, 1);
-    return true;
-  });
 }
 
 function sameTime(a: DailyWindow | null, b: DailyWindow | null): boolean {

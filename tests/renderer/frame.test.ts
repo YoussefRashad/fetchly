@@ -150,14 +150,14 @@ describe('bannerIcon (6.3)', () => {
 
 describe('errorCircle (4.5, DV-5)', () => {
   it('remains the 23rd of ICON_NAMES, after C1\'s 22', () => {
-    expect(ICON_NAMES).toHaveLength(30);
-    expect(ICON_NAMES.slice(23)).toEqual(['pulse', 'atlas', 'motion', 'motionOff', 'sound', 'muted', 'plus']);
+    expect(ICON_NAMES).toHaveLength(33);
+    expect(ICON_NAMES.slice(23)).toEqual(['clock', 'pulse', 'atlas', 'motion', 'motionOff', 'sound', 'muted', 'plus', 'search', 'chart']);
     expect(ICON_NAMES.indexOf('errorCircle')).toBe(22);
   });
 
   it('keeps its original geometry entry alongside the new icons', () => {
     const keys = Object.keys(ICONS);
-    expect(keys).toHaveLength(30);
+    expect(keys).toHaveLength(33);
     expect(keys[keys.length - 1]).toBe('errorCircle');
   });
 

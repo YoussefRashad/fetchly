@@ -17,6 +17,13 @@ interface Props {
   onError(info: QueueError): void;
 }
 
+export function LibraryRows({ snapshot, jobs, today, onError }: Pick<Props, 'snapshot' | 'onError'> & {
+  jobs: Snapshot['jobs']; today: number;
+}) {
+  return <ul className="jobs">{jobs.map(job => <JobRow key={job.id} job={job} today={today}
+    live={snapshot.live?.[job.id]} onError={onError} />)}</ul>;
+}
+
 export function JobList(props: Props) {
   return <QueueFocusBoundary><QueueContent {...props} /></QueueFocusBoundary>;
 }

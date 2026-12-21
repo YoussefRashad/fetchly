@@ -69,6 +69,13 @@ describe('validateUrl', () => {
 });
 
 describe('probeUrl', () => {
+  it('passes the actual source into channel parsing even when extractor metadata is identical', async () => {
+    process.env['FAKE_YTDLP'] = 'probe-channel';
+    const video = await probeUrl('https://www.youtube.com/watch?v=01234567890', FAKE, neverFetch);
+    expect(video).toMatchObject({ kind: 'media', channelId: 'UC' + 'Ab'.repeat(11) });
+    expect(await probeUrl('https://example.com/watch?v=01234567890', FAKE, neverFetch)).not.toHaveProperty('channelId');
+  });
+
   it('recognises a video', async () => {
     expect(await probe('probe-video')).toEqual({ kind: 'media', title: 'Talk', thumbnail: null, heights: [1080, 720] });
   });

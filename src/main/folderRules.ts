@@ -1,6 +1,7 @@
 import { isIP } from 'node:net';
 import { win32 } from 'node:path';
 import { domainToASCII } from 'node:url';
+import { channelRuleValue, channelSource } from '../shared/channel';
 import type { FolderPreview, FolderRule, ProbeResult } from '../shared/types';
 import { hostAllowed } from './fallback';
 import { folderName } from './naming';
@@ -17,6 +18,7 @@ function publicName(raw: string): string | null {
 
 const normalizers = {
   host: publicName,
+  channel: channelRuleValue,
   extension: (raw: string) => /^\.?[A-Za-z0-9]{1,16}$/u.test(raw) ? raw.replace(/^\./u, '').toLowerCase() : null,
 } satisfies Record<FolderRule['kind'], (raw: string) => string | null>;
 
@@ -46,7 +48,9 @@ export function resolveFolder(url: string, probe: ProbeResult, rules: readonly F
   const href = hostAllowed(url);
   const host = href && new URL(href).hostname.replace(/\.$/u, '');
   const extension = probe.kind === 'file' ? win32.extname(probe.fileName).slice(1).toLowerCase() : null;
-  const candidates = { host, extension } satisfies Record<FolderRule['kind'], string | null>;
+  // Only the playlist owner's channel is relevant. Entries can span unrelated channels.
+  const channel = probe.kind !== 'file' && probe.channelId && channelSource(url) ? probe.channelId : null;
+  const candidates = { host, extension, channel } satisfies Record<FolderRule['kind'], string | null>;
   const child = probe.kind === 'playlist' ? folderName(probe.title) : null;
   for (const [ruleIndex, { enabled, kind, value, dir }] of rules.entries()) {
     if (enabled && value === candidates[kind]) return { dir, ruleIndex, matched: { kind, value }, child };

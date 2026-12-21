@@ -1,5 +1,6 @@
 import type { PriorFolder } from './folderChoice';
 import type { PlaylistEntry } from '../../../shared/types';
+import { playlistId, playlistLink } from './playlistSync';
 
 export interface PlaylistChoices {
   entries: Pick<PlaylistEntry, 'index' | 'url' | 'unavailable'>[];
@@ -15,6 +16,7 @@ export interface PasteRow {
   selected: boolean;
   playlist?: PlaylistChoices;
   retryDir?: PriorFolder;
+  addedJobId?: string;
   repeatedLine?: number;
   // A skipped row can be restored without bypassing queue inspection or explicit duplicate opt-in.
   skippedFrom?: 'known' | 'uncertain' | 'failed';
@@ -26,8 +28,15 @@ export interface Links {
 }
 export type ParsedPaste = { ok: true; text: string; rows: PasteRow[] } | { ok: false; reason: 'limit' | 'empty' };
 
+// Only recognized playlist pages have a stable identity across sharing parameters.
+// Keep the original URL on each row for probing. Other links can depend on the entire query.
+export function pasteKey(url: string) {
+  const id = playlistId(url);
+  return id ? playlistLink(id) : url;
+}
+
 export function knownUrls({ jobs, groups }: Links) {
-  return new Set([...jobs, ...groups].map((entry) => entry.url));
+  return new Set([...jobs, ...groups].map(entry => pasteKey(entry.url)));
 }
 
 /** Browser offers may contain signed media URLs. Show only a host or a recognizable watch ID. */
@@ -111,12 +120,12 @@ function restoreRow(row: PasteRow): PasteRow {
 }
 
 export function restoreSkipped(rows: PasteRow[], held: ReadonlySet<string>): PasteRow[] {
-  return rows.map(row => row.status === 'skipped' && !held.has(row.url) ? restoreRow(row) : row);
+  return rows.map(row => row.status === 'skipped' && !held.has(pasteKey(row.url)) ? restoreRow(row) : row);
 }
 
 export function selectRows(rows: PasteRow[], select: boolean, held?: ReadonlySet<string>): PasteRow[] {
   return rows.map(row => {
-    if (!select || held?.has(row.url)) return { ...row, selected: false };
+    if (!select || held?.has(pasteKey(row.url))) return { ...row, selected: false };
     if (!canSelect(row)) return row;
     return row.status === 'skipped' ? restoreRow(row) : { ...row, selected: true };
   });
@@ -137,17 +146,18 @@ export function parsePaste(text: string, snapshot: Links, previous: PasteRow[] =
 
   const seen = new Map<string, number>();
   const known = knownUrls(snapshot);
-  const prior = new Map(previous.filter((row) => row.status !== 'repeat').map((row) => [row.url, row]));
+  const prior = new Map(previous.filter((row) => row.status !== 'repeat').map((row) => [pasteKey(row.url), row]));
   const rows = input.map(({ url, line }): PasteRow => {
     const host = safeHost(url);
     const base = { line, url, host, selected: false };
     if (!host) return { ...base, status: 'invalid' };
-    const repeatedLine = seen.get(url);
+    const key = pasteKey(url);
+    const repeatedLine = seen.get(key);
     if (repeatedLine) return { ...base, status: 'repeat', repeatedLine };
-    seen.set(url, line);
-    const old = prior.get(url);
-    if (known.has(url) && (!old || eligible(old))) return { ...base, status: 'known', playlist: old?.playlist, ...(old?.retryDir && { retryDir: old.retryDir }) };
-    return old ? { ...old, line } : { ...base, status: 'ready', selected: true };
+    seen.set(key, line);
+    const old = prior.get(key);
+    if (known.has(key) && (!old || eligible(old))) return { ...base, status: 'known', playlist: old?.playlist, ...(old?.retryDir && { retryDir: old.retryDir }) };
+    return old ? { ...old, line, url, host } : { ...base, status: 'ready', selected: true };
   });
   return { ok: true, text: uriList ? lines.join('\n') : text, rows };
 }

@@ -1,4 +1,5 @@
-import { InstallVerificationError } from '../src/main/binaries';
+import { ChecksumMismatch, InstallVerificationError } from '../src/main/binaries';
+import { ERROR_TEXT } from '../src/shared/errors';
 import { cookie } from './logins/fixtures';
 import { existsSync, lstatSync, statSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync, writeSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -214,7 +215,7 @@ describe('Smart Folder and Scheduler settings', () => {
     const offline = rule(join(dir, 'missing'));
     const reservedDir = join(dir, 'reserved');
     const h = createHandlers({ ...deps(), reservedDir, appDataDir: dir });
-    for (const name of ['missing', 'reserved', 'bin', 'price$1', '100%']) {
+    for (const name of ['missing', 'reserved', 'bin']) {
       const target = join(dir, name);
       if (name !== 'missing') mkdirSync(target);
       expect(await h.setSettings({ ...settings, folderRules: [rule(target)], serverPort: 40100 }))
@@ -230,6 +231,36 @@ describe('Smart Folder and Scheduler settings', () => {
     expect(await h.setSettings({ ...settings, folderRules: [{ ...offline, enabled: false }] })).toMatchObject({ ok: true });
     expect(await h.setSettings({ ...settings, folderRules: [offline] })).toMatchObject({ ok: false });
     expect(await h.setSettings({ ...settings, folderRules: [] })).toMatchObject({ ok: true });
+  });
+
+  it('saves a literal default folder and routes a matched file to the exact Smart Folder', async () => {
+    const downloadDir = join(dir, 'أرشيف 100% $5');
+    const target = join(dir, 'price$1 %TEMP% $HOME');
+    mkdirSync(target);
+    const h = createHandlers({ ...deps(), reservedDir: join(dir, 'reserved'), appDataDir: dir });
+    const paths = { downloadDir, folderRules: [rule(target)] };
+    expect(await h.setSettings({ ...settings, ...paths })).toMatchObject({ ok: true, value: paths });
+    const folderChoice = { mode: 'suggested', confirmed: true } as const;
+    const matched = request({ dir: target, folderChoice, probe: { kind: 'file', fileName: 'Clip.zip', size: 1, resumable: true } });
+    const fallback = request({ dir: downloadDir, folderChoice });
+    expect(await h.previewFolder(matched)).toMatchObject({ ok: true, value: { dir: target, ruleIndex: 0 } });
+    expect(await h.previewFolder(fallback)).toMatchObject({ ok: true, value: { dir: downloadDir, ruleIndex: null } });
+    expect(await h.add(matched)).toEqual(ACCEPTED);
+    expect(await h.add(fallback)).toEqual(ACCEPTED);
+    expect(added.map(job => job.dir)).toEqual([target, downloadDir]);
+    expect(readdirSync(target)).toEqual([]);
+    expect(readdirSync(downloadDir)).toEqual([]);
+  });
+
+  it('rejects an aria2 substitution in the default or a rule even if disabled', async () => {
+    const target = join(dir, '100% ${HOME}');
+    const h = createHandlers({ ...deps(), reservedDir: join(dir, 'reserved'), appDataDir: dir });
+    expect(await h.setSettings({ ...settings, downloadDir: target })).toMatchObject({ ok: false, code: 'chooseFolder' });
+    for (const enabled of [false, true]) {
+      expect(await h.setSettings({ ...settings, folderRules: [{ ...rule(target), enabled }] })).toEqual(BAD);
+    }
+    expect(savedSettings).toEqual([]);
+    expect(existsSync(target)).toBe(false);
   });
 
   it('retains pairing if a new target disappears while the port-change question is open', async () => {
@@ -343,6 +374,30 @@ describe('Smart Folders at Add', () => {
     expect(added).toEqual([]);
     expect(await h.add(request({ folderChoice: suggested }))).toEqual(ACCEPTED);
     expect(added[0]).not.toHaveProperty('folderChoice');
+  });
+
+  it('saves a canonical channel ID and rechecks the exact suggestion on Add', async () => {
+    const h = createHandlers({ ...deps(), reservedDir: join(dir, 'reserved') });
+    const channelId = 'UCAbcdefghijklmnopqr_01A';
+    const target = join(dir, 'channel');
+    mkdirSync(target);
+    const rule = { enabled: true, kind: 'channel' as const, value: channelId, dir: target };
+    expect(await h.setSettings({ ...settings, folderRules: [{ ...rule, value: 'https://www.youtube.com/channel/' + channelId }] }))
+      .toMatchObject({ ok: true, value: { folderRules: [rule] } });
+    const probe = { ...media, channelId };
+    const req = request({ url: 'https://youtu.be/abcdefghijk', probe, folderChoice: suggested, dir: target });
+    expect(await h.previewFolder(req)).toMatchObject({ ok: true, value: { dir: target, matched: { kind: 'channel', value: channelId } } });
+    for (const malformed of [{ ...media, channelId: '@fake' }, { ...list, channelId: 'https://youtube.com/channel/' + channelId },
+      { kind: 'file' as const, fileName: 'clip.zip', size: 12, resumable: false, channelId }]) {
+      const bad = { ...req, probe: malformed };
+      expect(await h.previewFolder(bad)).toEqual(BAD);
+      expect(await h.add(bad)).toEqual(BAD);
+    }
+    expect(await h.add({ ...req, probe: media })).toMatchObject(choose);
+    expect(await h.add({ ...req, url: 'https://example.com/v' })).toMatchObject(choose);
+    expect(added).toEqual([]);
+    expect(await h.add(req)).toEqual(ACCEPTED);
+    expect(added[0]?.dir).toBe(target);
   });
 
   it('blocks stale suggestions and refuses to recreate a matched drive while a safe manual selection still wins', async () => {
@@ -1628,26 +1683,20 @@ describe('download tools', () => {
   it('reports a failed install and does not start the engines', async () => {
     installFails = true;
     const res = await createHandlers(deps()).installBinaries();
-    expect(res).toEqual({
-      ok: false,
-      error: 'could not download ffmpeg: server answered 404',
-    });
-    // Install errors stay English: no code, no detail (typed install errors are a separate follow-up).
-    expect(res).not.toHaveProperty('code');
-    expect(res).not.toHaveProperty('detail');
+    expect(res).toEqual({ ok: false, code: 'installFailed', error: ERROR_TEXT.installFailed });
     expect(installed).toBe(0);
   });
 
   it('serializes all update actions and returns guarded envelopes even on concurrent calls', async () => {
     const h = createHandlers({ ...deps(), updates: {
-      checkUpdates: async () => ({ portable: { state: 'empty' }, installed: '0.1.0', video: 'current' }),
+      checkUpdates: async () => ({ portable: { state: 'empty' }, support: false, incomplete: false }),
       downloadPortable: async () => 'unavailable',
       updateComponents: async () => 'busy',
     } });
     const pending = h.updateYtDlp();
     expect(await h.checkUpdates()).toMatchObject({ ok: false, code: 'updateBusy' });
     await pending;
-    expect(await h.checkUpdates()).toMatchObject({ ok: true, value: { video: 'current' } });
+    expect(await h.checkUpdates()).toMatchObject({ ok: true, value: { support: false } });
     expect(await h.downloadPortable()).toEqual({ ok: true, value: 'unavailable' });
     expect(await h.updateComponents()).toEqual({ ok: true, value: 'busy' });
     expect(await createHandlers(deps()).checkUpdates()).toMatchObject({ ok: false });
@@ -2047,15 +2096,32 @@ describe('status, retryEngines and confirmStraysGone (9.3)', () => {
       }
     });
 
-    it('answers the message when afterInstall leaves the status at error', async () => {
+    it.each([
+      [new ChecksumMismatch('ffmpeg'), 'installVerification'],
+      [Object.assign(new Error('private path'), { code: 'ENOSPC' }), 'installSpace'],
+      [new Error('private detail', { cause: Object.assign(new Error('private path'), { code: 'EACCES' }) }), 'installAccess'],
+      [Object.assign(new Error('private path'), { code: 'EPERM' }), 'installAccess'],
+      [new Error('private EPERM ENOSPC'), 'installFailed'],
+    ] as const)('returns a fixed setup error for %s', async (error, code) => {
+      const d = deps();
+      d.binaries.ensureAll = async () => { throw error; };
+      expect(await createHandlers(d).installBinaries()).toEqual({ ok: false, error: ERROR_TEXT[code], code });
+      expect(installed).toBe(0);
+    });
+
+    it('does not relay diagnostics when starting the engine throws', async () => {
+      afterInstallImpl = async () => { throw new Error('private path'); };
+      expect(await createHandlers(deps()).installBinaries()).toEqual({ ok: false, code: 'installEngine', error: ERROR_TEXT.installEngine });
+    });
+
+    it('answers with a fixed error when afterInstall leaves the status at error', async () => {
       afterInstallImpl = async () => {
         engine = START_FAILED;
       };
       expect(await createHandlers(deps()).installBinaries()).toEqual({
         ok: false,
-        error: 'The download tools could not be started: spawn aria2c ENOENT',
-        code: 'toolsStartFailed',
-        detail: 'spawn aria2c ENOENT',
+        error: ERROR_TEXT.installEngine,
+        code: 'installEngine',
       });
       expect(installed).toBe(1);
     });
@@ -2079,19 +2145,18 @@ describe('status, retryEngines and confirmStraysGone (9.3)', () => {
       expect(await createHandlers(deps()).installBinaries()).toEqual({ ok: true, value: null });
     });
 
-    it('answers the message of an aria2 that stopped as well', async () => {
+    it('reports an engine failure when the service stops', async () => {
       afterInstallImpl = async () => {
         engine = SERVICE_STOPPED;
       };
-      expect(await createHandlers(deps()).installBinaries()).toEqual({ ok: false, error: 'The file download service stopped', code: 'fileServiceStopped' });
+      expect(await createHandlers(deps()).installBinaries()).toEqual({ ok: false, error: ERROR_TEXT.installEngine, code: 'installEngine' });
     });
 
-    it('still reports a failed download as it did, and does not look at the engine', async () => {
+    it('prioritizes a setup failure over an existing engine error', async () => {
       installFails = true;
       engine = START_FAILED;
       const res = await createHandlers(deps()).installBinaries();
-      expect(res).toEqual({ ok: false, error: 'could not download ffmpeg: server answered 404' });
-      expect(res).not.toHaveProperty('code'); // an install error stays English and uncoded
+      expect(res).toEqual({ ok: false, code: 'installFailed', error: ERROR_TEXT.installFailed });
       expect(installed).toBe(0);
     });
   });
@@ -2135,16 +2200,20 @@ describe('with the real handlers, Queue and Store (C1, C2, C3)', () => {
   const reload = () => new Store(realData, REAL_DOWNLOADS).load();
 
   it('creates the effective playlist folder and queues every item there', async () => {
-    const destination = join(realData, 'downloads');
-    const folder = join(destination, '100 Hits');
+    const destination = join(realData, 'أرشيف $TEMP %TEMP%');
+    const folder = join(destination, '100% Hits $5');
     const { handlers, queue } = real({ reservedDir: join(realData, 'tmp') });
     const add = vi.spyOn(queue, 'add');
-    expect(await handlers.add(request({ dir: destination, probe: { ...list, title: '100% Hits' } }))).toEqual(ACCEPTED);
+    expect(await handlers.add(request({ dir: destination, probe: { ...list, title: '100% Hits $5' } }))).toEqual(ACCEPTED);
     expect(add).toHaveBeenCalledTimes(1);
-    expect(readdirSync(destination)).toEqual(['100 Hits']);
+    expect(readdirSync(destination)).toEqual(['100% Hits $5']);
     const { jobs, groups } = queue.snapshot();
     expect(groups.map(group => group.dir)).toEqual([folder]);
     expect(jobs.map(job => job.dir)).toEqual([folder, folder]);
+    const loaded = reload();
+    expect(loaded.recoveredCorrupt).toBeNull();
+    expect(loaded.snapshot.groups.map(group => group.dir)).toEqual([folder]);
+    expect(loaded.snapshot.jobs.map(job => job.dir)).toEqual([folder, folder]);
   });
 
   describe('C1: the loader checks a url the way IPC does', () => {
@@ -3027,11 +3096,11 @@ describe('add with a handoffId (A3, M2)', () => {
       });
 
       it('checks the sanitized playlist folder even when the selected folder is allowed', async () => {
-        const appData = join(dir, 'Fetchly Data');
+        const appData = join(dir, 'Fetchly% Data');
         mkdirSync(appData);
         const handlers = handlersFor(appData);
         vi.mocked(mkdirSync).mockClear();
-        expect(await handlers.add(request({ probe: { ...list, title: 'Fetchly%Data' } }))).toEqual(chooseFolder);
+        expect(await handlers.add(request({ probe: { ...list, title: 'Fetchly%/Data' } }))).toEqual(chooseFolder);
         expect(mkdirSync).not.toHaveBeenCalled();
         expect(added).toEqual([]);
       });
@@ -3074,7 +3143,7 @@ describe('add with a handoffId (A3, M2)', () => {
     });
 
     it('returns cannotWriteFolder if the effective playlist folder cannot be created', async () => {
-      const folder = join(realpathSync.native(dir), '100 Hits');
+      const folder = join(realpathSync.native(dir), '100% Hits');
       const handlers = createHandlers({ ...deps(), reservedDir: join(dir, 'tmp') });
       const fs = await vi.importActual<typeof import('node:fs')>('node:fs');
       vi.mocked(mkdirSync).mockImplementation((path, options) => {
@@ -3266,7 +3335,7 @@ describe('add with a handoffId (A3, M2)', () => {
       ['a trailing U+0085', (d: string) => `${d}\u0085`],
       ['a trailing dot mid-path', (d: string) => join(`${d}.`, 'x')],
       ['an extended prefix', (d: string) => `\\\\?\\${d}`],
-      ['a %VAR%', (d: string) => join(d, '%TEMP%')],
+      ['an aria2 substitution', (d: string) => join(d, '${TEMP}')],
     ])('refuses a folder spelled with %s, which the engines read differently (A5 re-review B2)', async (_name, spell) => {
       const reservedDir = join(realpathSync.native(dir), 'tmp');
       mkdirSync(reservedDir);

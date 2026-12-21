@@ -1,5 +1,6 @@
+import { isChannelId } from '../shared/channel';
 import { rendererSnapshot } from './rendererSnapshot';
-import { InstallVerificationError, MaintenanceBusy } from './binaries';
+import { installFailure, InstallVerificationError, MaintenanceBusy } from './binaries';
 import type { updateActions } from './updateActions';
 import { linkChecks, validToken } from './linkChecks';
 import { existsSync, mkdirSync, readdirSync, statSync } from 'node:fs';
@@ -65,6 +66,8 @@ export interface QueueLike {
 }
 
 export interface HandlerDeps {
+  playback?: { open(id: string): Promise<string | null>; clear(): void };
+  mediaTask?: (...args: unknown[]) => Promise<import('../shared/mediaTasks').MediaReply>;
   /** null until the engines started once; kept after an aria2 exit */
   queue(): QueueLike | null;
   /** The engine status from the host and the last save error. */
@@ -233,6 +236,7 @@ function validEntry(e: unknown, validateUrl: (raw: string) => string): e is Play
  */
 function validProbe(probe: unknown, validateUrl: (raw: string) => string): probe is ProbeResult {
   if (!isObject(probe)) return false;
+  if ('channelId' in probe && (probe.kind === 'file' || !isChannelId(probe.channelId))) return false;
   if (probe['kind'] === 'media') {
     const heights = probe['heights'];
     return (
@@ -342,6 +346,14 @@ export function createHandlers(deps: HandlerDeps) {
 
   const checks = linkChecks((url, signal) => deps.probe(url, signal));
   return {
+    mediaTask: async (...args: unknown[]): Promise<Result<import('../shared/mediaTasks').MediaReply>> => {
+      if (!deps.mediaTask) return fail('badRequest');
+      try {
+        return ok(await deps.mediaTask(...args));
+      } catch {
+        return fail('badRequest');
+      }
+    },
     probe: (raw: string, token?: number, ...extra: unknown[]): Promise<Result<ProbeResult>> =>
       guarded(async () => {
         if (typeof raw !== 'string') return fail('invalidLink');
@@ -535,6 +547,24 @@ export function createHandlers(deps: HandlerDeps) {
         return ok(null);
       }),
 
+    dockPlayback: async (...args: unknown[]): Promise<Result<string | null>> => {
+      const [id] = args;
+      const player = deps.playback;
+      if (args.length !== 1 || !player) return fail('badRequest');
+      try {
+        if (id === null) {
+          player.clear();
+          return ok(null);
+        }
+        if (typeof id !== 'string' || !/^[a-z0-9_-]{1,128}$/iu.test(id) ||
+            deps.dock?.state().mode !== 'expanded') return fail('badRequest');
+        const source = await player.open(id);
+        return source ? ok(source) : fail('badRequest');
+      } catch {
+        return fail('badRequest');
+      }
+    },
+
     getDock: async (...args: unknown[]): Promise<Result<DockState>> =>
       args.length === 0 && deps.dock ? ok(deps.dock.state()) : fail('badRequest'),
 
@@ -723,13 +753,15 @@ export function createHandlers(deps: HandlerDeps) {
       (async () => {
         try {
           await deps.binaries.ensureAll(deps.onInstallProgress);
+        } catch (error) {
+          return fail(installFailure(error));
+        }
+        try {
           await deps.afterInstall();
-          // The tools are in place; a start that did not work is told, not hidden.
           const { engine } = deps.status();
-          return engine.state === 'error' ? fail(statusText(engine)) : ok(null);
-        } catch (e) {
-          if (e instanceof InstallVerificationError) return fail('installVerification');
-          return fail({ error: messageOf(e) });
+          return engine.state === 'error' ? fail('installEngine') : ok(null);
+        } catch {
+          return fail('installEngine');
         }
       })(),
 
@@ -765,8 +797,8 @@ interface SenderWindow {
 /** Look up the window and main frame at delivery time, including after a reload or replacement. */
 export function ipcHandler(name: string, handler: (...args: unknown[]) => unknown, current: () => SenderWindow | null) {
   // Only the current main frame may change the window or control a pending URL preview.
-  const updateCommand = ['checkUpdates', 'downloadPortable', 'updateComponents', 'updateYtDlp'].includes(name);
-  const windowCommand = updateCommand || /dock/i.test(name) || name === 'previewTheme' || name === 'cancelProbe' ||
+  const updateCommand = ['installBinaries', 'checkUpdates', 'downloadPortable', 'updateComponents', 'updateYtDlp'].includes(name);
+  const windowCommand = name === 'mediaTask' || updateCommand || /dock/i.test(name) || name === 'previewTheme' || name === 'cancelProbe' ||
     name === 'previewProbe' || name === 'previewFolder';
   return (event: { sender: unknown; senderFrame: SenderFrame | null }, ...args: unknown[]): unknown => {
     if (updateCommand && args.length) return fail('badRequest');
