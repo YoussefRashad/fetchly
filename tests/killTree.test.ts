@@ -30,17 +30,28 @@ beforeEach(() => {
   vi.mocked(execFile).mockClear();
 });
 afterEach(() => {
+  vi.unstubAllEnvs();
   hooks.execFile = null;
 });
 
 describe('killTree', () => {
+  it.each([undefined, '', 'C:', 'C:\\', 'relative', '\\\\server\\share'])('falls back with SystemRoot %s', root => {
+    vi.stubEnv('SystemRoot', root);
+    hooks.execFile = () => undefined;
+    const { child, kill } = fakeChild(42);
+    killTree(child);
+    expect(execFile).not.toHaveBeenCalled();
+    expect(kill).toHaveBeenCalledTimes(1);
+  });
+
   it('runs taskkill /PID <pid> /T /F, hidden, on the pid of the child', () => {
     hooks.execFile = (_cmd, _args, _opts, cb) => (cb as Callback)(null);
+    vi.stubEnv('SystemRoot', 'X:\\Test OS');
     killTree(fakeChild(4242).child);
     const calls = vi.mocked(execFile).mock.calls as unknown as [string, string[], Record<string, unknown>, Callback][];
     expect(calls).toHaveLength(1);
     const [command, args, options] = calls[0] ?? [];
-    expect(command).toBe('taskkill');
+    expect(command).toBe('X:\\Test OS\\System32\\taskkill.exe');
     expect(args).toEqual(['/PID', '4242', '/T', '/F']);
     expect(options).toMatchObject({ windowsHide: true });
     expect(options?.['shell']).not.toBe(true);

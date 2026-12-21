@@ -1,3 +1,4 @@
+import { ytdlpEnvironment } from './ytdlp/environment';
 import { spawn as nodeSpawn, type ChildProcess, type SpawnOptions } from 'node:child_process';
 import { StringDecoder } from 'node:string_decoder';
 import type { WireCookie } from '../shared/protocol';
@@ -43,6 +44,7 @@ export type SpawnFn = (command: string, args: string[], options: SpawnOptions) =
 
 /** The optional parts of a probe run (plan 3.5). */
 export interface ProbeOptions {
+  getWorkFolder?: () => string;
   /** Sent to yt-dlp and to the plain-file request; each value is checked again and dropped when not valid. */
   headers?: ProbeHeaders | null;
   /** Aborting it ends the run by one kill, and ends the plain-file request. */
@@ -248,6 +250,7 @@ class StderrKeeper {
  *   fires, the output streams are destroyed and a later `close` is ignored; the reason is the kill's, or
  *   STOPPED_EARLY after an `exit` with no kill (the output may be cut short, so it is not read);
  * - `error` settles at once: NOT_INSTALLED for ENOENT, STOPPED_EARLY otherwise.
+ * A work-folder failure rejects with STOPPED_EARLY before writing cookies or spawning.
  * With `cookies` (A5 C18), after the already-aborted check a cookie file is written for this one process (a failed
  * write, or no `opts.cookieFiles`, rejects with STOPPED_EARLY and spawns nothing) and `args` gets its path. The file is
  * removed at the process's `close`, also one after the run settled; at once on a synchronous spawn throw or an `error`
@@ -269,6 +272,13 @@ function run(
   return new Promise((resolve, reject) => {
     // Already aborted: nothing is started, so nothing needs a kill.
     if (signal?.aborted) {
+      reject(new ProbeError(STOPPED_EARLY));
+      return;
+    }
+    let cwd: string | undefined;
+    try {
+      cwd = opts.getWorkFolder?.();
+    } catch {
       reject(new ProbeError(STOPPED_EARLY));
       return;
     }
@@ -300,8 +310,9 @@ function run(
         // Header values and the cookie file's path are on this command line: no shell ever reads it (plan 3.3).
         shell: false,
         windowsHide: true,
+        cwd,
         stdio: ['ignore', 'pipe', 'pipe'],
-        env: { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1' },
+        env: { ...ytdlpEnvironment(), PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1' },
       });
     } catch (e) {
       removeCookieFile();
@@ -570,8 +581,7 @@ export async function probeUrl(
   const cookies = opts.signIn?.cookies ?? null;
   // C16: the file probe was the tool that failed on pass 1, so pass 2 tries it alone, with no yt-dlp process.
   if (opts.signIn?.tools === 'fileOnly') return probeFile(url, fetchImpl, headers, opts.signal, opts.acceptFinalUrl, cookies);
-  // A timeout, an output past the cap (the same every time, so not a "try again"), a missing yt-dlp, an abort and
-  // a run that settled without `close` all reject here.
+  // A launch or process failure rejects before any plain-file fallback.
   const ran = await run(ytdlp, (cookiePath) => probeArgs(url, headers, cookiePath), timeoutMs, opts, cookies);
 
   if (ran.code !== 0) {

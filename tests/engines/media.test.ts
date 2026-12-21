@@ -1,17 +1,20 @@
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
+import { cancelUnfixed, engineQueue } from './queueFixture';
 import { cookie } from '../logins/fixtures';
 import { testCookieFiles } from '../logins/fileFixture';
+import { FOLDER_NOT_FIXED } from '../../src/main/extras';
 import { GENERIC_FAILURE, SIGN_IN_HIDDEN, WEB_PAGE } from '../../src/main/appReason';
-import { spawn, type ChildProcess } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
+import { createWorkFolder } from '../../src/main/workFolder';
+import { existsSync, renameSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join, resolve, win32 } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { EngineEvent, RunExtras, StartContext } from '../../src/main/engines/engine';
 import { isPartialOf, MediaEngine, type Exe } from '../../src/main/engines/media';
-import { heightProbeArgs } from '../../src/main/ytdlp/args';
+import { heightProbeArgs, literalTemplate } from '../../src/main/ytdlp/args';
 import type { Job } from '../../src/shared/types';
 import { makeJob, makeSettings } from '../helpers';
 import { sleep, waitFor } from '../wait';
@@ -21,6 +24,11 @@ import { sleep, waitFor } from '../wait';
 vi.mock('node:child_process', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:child_process')>();
   return { ...actual, spawn: vi.fn(actual.spawn) };
+});
+
+vi.mock('node:fs', async importOriginal => {
+  const fs = await importOriginal<typeof import('node:fs')>();
+  return { ...fs, lstatSync: vi.fn(fs.lstatSync), readdirSync: vi.fn(fs.readdirSync), existsSync: vi.fn(fs.existsSync), rmSync: vi.fn(fs.rmSync), statSync: vi.fn(fs.statSync) };
 });
 
 const FAKE_PATH = resolve('tests/fakes/fake-ytdlp.mjs');
@@ -51,7 +59,7 @@ function start(scenario: string, over: Partial<Job> = {}, context: StartContext 
  * Replaces the engine with one whose kill the test watches and can switch off. `probeOutputCap` (Task D, item 4) is
  * passed through to the engine with the rest of `opts`.
  */
-function makeEngine(opts: { cookieFiles?: ReturnType<typeof testCookieFiles>; probeTimeoutMs?: number; stopTimeoutMs?: number; probeOutputCap?: number } = {}, exe: Exe = FAKE): MediaEngine {
+function makeEngine(opts: { getWorkFolder?: () => string; deferRelease?: (fn: () => void) => void; cookieFiles?: ReturnType<typeof testCookieFiles>; probeTimeoutMs?: number; stopTimeoutMs?: number; probeOutputCap?: number } = {}, exe: Exe = FAKE): MediaEngine {
   engine = new MediaEngine(exe, 'C:\\bin\\ffmpeg.exe', {
     ...opts,
     kill: (child) => {
@@ -208,6 +216,8 @@ afterEach(async () => {
   delete process.env['FAKE_YTDLP'];
   delete process.env['FAKE_YTDLP_COOKIE_LOG'];
   delete process.env['FAKE_YTDLP_ARGS'];
+  vi.unstubAllEnvs();
+  delete process.env['FAKE_YTDLP_CWD'];
   delete process.env['FAKE_YTDLP_HEIGHTS'];
 });
 
@@ -224,7 +234,7 @@ describe('isPartialOf', () => {
     'Clip.mp4.part.ytdl',
     'Clip.f137.mp4.part-Frag12',
     'Clip.abcde.part',
-  ])('%s belongs to job Clip', (name) => {
+  ])('%s is a partial-name candidate for Clip', (name) => {
     expect(isPartialOf(name, 'Clip')).toBe(true);
   });
 
@@ -256,6 +266,42 @@ describe('isPartialOf', () => {
 });
 
 describe('MediaEngine', () => {
+  it('runs the height check and download in the getter’s folder', async () => {
+    const work = mkdtempSync(join(dir, 'ytdlp-work-'));
+    const getWorkFolder = vi.fn(() => work);
+    makeEngine({ getWorkFolder });
+    const log = join(dir, 'cwd.log');
+    process.env['FAKE_YTDLP_CWD'] = log;
+    vi.stubEnv('FAKE_REQUIRE_NO_PLUGINS', '1');
+    vi.stubEnv('YTDLP_NO_PLUGINS', '');
+    start('ok');
+    expect(await waitFor(ended)).toMatchObject({ type: 'done' });
+    expect(readFileSync(log, 'utf8').trimEnd().split('\n')).toEqual([work, work]);
+  });
+
+  it('releases a cookie-free job after a synchronous spawn failure and starts the next job', async () => {
+    makeEngine({ stopTimeoutMs: 200 });
+    vi.mocked(spawn).mockImplementationOnce(() => { throw new TypeError('invalid command'); });
+    const failed = makeJob({ dir, baseName: 'Clip', sourceHeight: 720 });
+    engine.start(failed, ctx);
+    const failure = { jobId: failed.id, type: 'error', outcome: 'failed', reason: GENERIC_FAILURE, retryable: false };
+    expect(events).toEqual([failure]);
+    await expect(engine.stop(failed.id)).resolves.toBeUndefined();
+    expect(kills).toHaveLength(0);
+
+    const next = start('ok', { baseName: 'Next', sourceHeight: 720 });
+    expect(await waitFor(() => events.find(e => e.jobId === next.id && e.type === 'done')))
+      .toMatchObject({ fileName: 'Next.mp4' });
+    expect(errorEvents()).toEqual([failure]);
+  });
+
+  it('the fake evaluates only unescaped extension fields and keeps the template suffix', () => {
+    execFileSync(FAKE.command, [...FAKE.prefixArgs, '-o', 'Clip.%(ext)s.%%(ext)s'], {
+      cwd: dir, env: { ...process.env, FAKE_YTDLP: 'ok' },
+    });
+    expect(existsSync(join(dir, 'Clip.mp4.%(ext)s'))).toBe(true);
+  });
+
   it('reports progress, the merge, then the finished file', async () => {
     const job = start('ok');
     await waitFor(ended);
@@ -420,10 +466,11 @@ describe('MediaEngine partial and finished files', () => {
     expect(readFileSync(join(dir, 'Clip.extra.mp4.part'), 'utf8')).toBe('job Clip.extra');
   });
 
-  it('discard removes partial files whatever their letter case', async () => {
+  it('discard removes a case-renamed partial through its expected spelling', async () => {
     writeFileSync(join(dir, 'clip.MP4.PART'), 'mine');
     writeFileSync(join(dir, 'CLIP.mp4'), 'finished');
     await engine.discard(makeJob({ dir, baseName: 'Clip' }));
+    expect(rmSync).toHaveBeenCalledWith(join(dir, 'Clip.mp4.part'), expect.anything());
     expect(existsSync(join(dir, 'clip.MP4.PART'))).toBe(false);
     expect(existsSync(join(dir, 'CLIP.mp4'))).toBe(true);
   });
@@ -452,21 +499,21 @@ describe('MediaEngine partial and finished files', () => {
     writeFileSync(join(dir, 'Clip.mp4'), 'a');
     writeFileSync(join(dir, 'Clip.MKV'), 'b');
     start('nofile');
-    expect(await waitFor(ended)).toMatchObject({ type: 'done', fileName: 'Clip.MKV', actualHeight: null });
+    expect(await waitFor(ended)).toMatchObject({ type: 'done', fileName: 'Clip.mkv', actualHeight: null });
   });
 
-  it('sorts by the lower-cased name, not by the raw code units', async () => {
-    // Raw order puts "Clip.MP4" first ("M" < "m"); lower-cased order puts "clip.mkv" first.
-    writeFileSync(join(dir, 'Clip.MP4'), 'a');
+  it('sorts eligible exact spellings by lower-cased name', async () => {
+    writeFileSync(join(dir, 'Clip.mp4'), 'a');
     writeFileSync(join(dir, 'Clip.mkv'), 'b');
+    vi.mocked(readdirSync).mockReturnValueOnce(['Clip.mp4', 'Clip.mkv'] as unknown as ReturnType<typeof readdirSync>);
     start('nofile');
     expect(await waitFor(ended)).toMatchObject({ type: 'done', fileName: 'Clip.mkv' });
   });
 
-  it('takes a finished file whose base name differs only in letter case', async () => {
+  it('takes a case-renamed finished file through its expected spelling', async () => {
     writeFileSync(join(dir, 'CLIP.webm'), 'a');
     start('nofile');
-    expect(await waitFor(ended)).toMatchObject({ type: 'done', fileName: 'CLIP.webm' });
+    expect(await waitFor(ended)).toMatchObject({ type: 'done', fileName: 'Clip.webm' });
   });
 
   it.each(['mp4', 'mkv', 'webm', 'm4a', 'mp3', 'opus', 'ogg', 'flac', 'wav', 'mov', 'FLAC'])(
@@ -474,7 +521,7 @@ describe('MediaEngine partial and finished files', () => {
     async (ext) => {
       writeFileSync(join(dir, `Clip.${ext}`), 'a');
       start('nofile');
-      expect(await waitFor(ended)).toMatchObject({ type: 'done', fileName: `Clip.${ext}` });
+      expect(await waitFor(ended)).toMatchObject({ type: 'done', fileName: `Clip.${ext.toLowerCase()}` });
     },
   );
 
@@ -1254,6 +1301,128 @@ describe('MediaEngine headers (A3)', () => {
 describe('C24-C28 one-shot media and plain-file runs', () => {
   const signed: StartContext = { ...ctx, extras: { referer: null, userAgent: null, cookies: { origin: 'oneShot', cookies: [cookie] } } };
   const plain: Partial<Job> = { kind: 'file', baseName: null, quality: null, fileName: '50%.zip', oneShotLogin: true };
+  it.each(['media', 'plain-file'])('runs every signed-in %s launch in the shared work folder', async kind => {
+    const work = mkdtempSync(join(dir, 'ytdlp-work-'));
+    const getWorkFolder = vi.fn(() => work);
+    makeEngine({ getWorkFolder, cookieFiles: testCookieFiles(dir) });
+    const log = join(dir, 'cwd.log');
+    process.env['FAKE_YTDLP_CWD'] = log;
+    vi.stubEnv('FAKE_REQUIRE_NO_PLUGINS', '1');
+    vi.stubEnv('YTDLP_NO_PLUGINS', 'parent');
+    start(kind === 'media' ? 'ok' : 'plain-ok', kind === 'media' ? {} : plain, signed);
+    expect(await waitFor(ended)).toMatchObject({ type: 'done' });
+    const count = kind === 'media' ? 2 : 1;
+    expect(readFileSync(log, 'utf8').trimEnd().split('\n')).toEqual(Array(count).fill(work));
+    expect(getWorkFolder).toHaveBeenCalledTimes(count);
+  });
+
+  it.each([
+    ['height', false], ['download', false], ['height', true], ['download', true], ['plain-file', true],
+  ] as const)('defers a %s getter failure with signed-in=%s without writing or spawning', async (stage, auth) => {
+    const releases: (() => void)[] = [];
+    const files = testCookieFiles(dir);
+    const write = vi.fn(files.write);
+    const get = createWorkFolder(dir);
+    const cwd = get();
+    renameSync(cwd, cwd + '-old');
+    mkdirSync(cwd);
+    const getWorkFolder = vi.fn(get);
+    makeEngine({ cookieFiles: { ...files, write }, getWorkFolder, deferRelease: fn => releases.push(fn) });
+    const launch = vi.mocked(spawn).mockClear().mockImplementationOnce(() => { throw Error('unexpected spawn'); });
+    try {
+      const job = start('ok', stage === 'plain-file' ? plain : stage === 'height' ? {} : { sourceHeight: 720 }, auth ? signed : ctx);
+      expect(getWorkFolder).toHaveBeenCalledTimes(1);
+      expect(launch).not.toHaveBeenCalled();
+      expect(write).not.toHaveBeenCalled();
+      expect(events).toEqual([]);
+      expect(releases).toHaveLength(1);
+      releases[0]!();
+      expect(events).toEqual([{ jobId: job.id, type: 'error', outcome: 'failed', reason: GENERIC_FAILURE, retryable: auth }]);
+      await engine.stop(job.id);
+    } finally { launch.mockReset(); }
+  });
+
+  it('uses a later macrotask by default for a failed getter', async () => {
+    makeEngine({ getWorkFolder: () => { throw Error('unavailable'); } });
+    const launch = vi.mocked(spawn).mockClear().mockImplementationOnce(() => { throw Error('unexpected spawn'); });
+    try {
+      const job = start('ok', { sourceHeight: 720 });
+      await Promise.resolve();
+      expect(events).toEqual([]);
+      await waitFor(ended);
+      expect(events).toEqual([{ jobId: job.id, type: 'error', outcome: 'failed', reason: GENERIC_FAILURE, retryable: false }]);
+      expect(launch).not.toHaveBeenCalled();
+    } finally { launch.mockReset(); }
+  });
+
+  it.each([false, true])('rechecks the getter before the download following a successful height probe, signed=%s', async auth => {
+    const work = mkdtempSync(join(dir, 'ytdlp-work-'));
+    const getWorkFolder = vi.fn<() => string>(() => { throw Error('unavailable'); }).mockImplementationOnce(() => work);
+    const releases: (() => void)[] = [];
+    const files = testCookieFiles(dir);
+    const write = vi.fn(files.write);
+    makeEngine({ getWorkFolder, deferRelease: fn => releases.push(fn), cookieFiles: { ...files, write } });
+    vi.mocked(spawn).mockClear();
+    const job = start('ok', {}, auth ? signed : ctx);
+    await waitFor(() => releases.length > 0 || ended());
+    expect(releases).toHaveLength(1);
+    expect(ended()).toBeUndefined();
+    expect(getWorkFolder).toHaveBeenCalledTimes(2);
+    expect(spawn).toHaveBeenCalledTimes(1);
+    expect(write).toHaveBeenCalledTimes(auth ? 1 : 0);
+    releases[0]!();
+    expect(errorEvents()).toEqual([{ jobId: job.id, type: 'error', outcome: 'failed', reason: GENERIC_FAILURE, retryable: auth }]);
+  });
+
+  it.each(['stop', 'discard'])('%s before a deferred failure suppresses its release', async action => {
+    const releases: (() => void)[] = [];
+    makeEngine({ getWorkFolder: () => { throw Error('unavailable'); }, deferRelease: fn => releases.push(fn) });
+    const launch = vi.mocked(spawn).mockClear().mockImplementationOnce(() => { throw Error('unexpected spawn'); });
+    try {
+      const job = start('ok', { sourceHeight: 720 });
+      expect(releases).toHaveLength(1);
+      const stopped = action === 'stop' ? engine.stop(job.id) : engine.discard(job);
+      await stopped;
+      releases[0]!();
+      expect(events).toEqual([]);
+      expect(launch).not.toHaveBeenCalled();
+    } finally { launch.mockReset(); }
+  });
+
+  describe.each(['media', 'plain-file'] as const)('%s output template', kind => {
+    async function expectOutput(jobDir: string, expectedDir: string): Promise<void> {
+      const lines = argsLog();
+      // This scenario exits unsuccessfully without writing a download or triggering a finished-file lookup.
+      if (kind === 'plain-file') {
+        makeEngine({ cookieFiles: testCookieFiles(dir) });
+        start('private', { ...plain, dir: jobDir }, signed);
+      } else {
+        start('private', { dir: jobDir, sourceHeight: 720 });
+      }
+      await waitFor(() => !!ended());
+      const runs = lines();
+      expect(runs).toHaveLength(1);
+      const template = valueOf(lastLine(runs), '-o');
+      const name = kind === 'media' ? 'Clip.%(ext)s' : '50%%.zip';
+      expect(template?.startsWith('%(fetchly_nothing|)s%(fetchly_nothing|)s')).toBe(true);
+      expect(template).toBe(literalTemplate(expectedDir) + '\\' + name);
+    }
+
+    it('resolves a drive-rooted folder in the main process', async () => {
+      const folder = '\\Downloads';
+      await expectOutput(folder, win32.resolve(folder));
+    });
+
+    it('resolves the shareless UNC folder in the main process', async () => {
+      const folder = '\\\\files';
+      await expectOutput(folder, win32.resolve(folder));
+    });
+
+    it('preserves a fully qualified folder', async () => {
+      await expectOutput('D:\\Dl', 'D:\\Dl');
+    });
+  });
+
   it.each(['done', 'missing', 'directory', 'already present', 'unsupported', 'hidden'])('plain-file end %s', async mode => {
     const files = testCookieFiles(dir);
     const write = vi.fn(files.write);
@@ -1400,5 +1569,236 @@ describe('C24-C28 one-shot media and plain-file runs', () => {
     start('ok', {}, ctx);
     await waitFor(() => !!ended());
     expect(write).not.toHaveBeenCalled();
+  });
+});
+
+it('refuses an aria2 substitution on a stored media job before spawn or filesystem access', () => {
+  const job = makeJob({ dir: 'D:\\Media\\${HOME}', sourceHeight: 720 });
+  const spawnSpy = vi.mocked(spawn).mockClear().mockImplementation(() => { throw Error('unexpected spawn'); });
+  const exists = vi.mocked(existsSync).mockClear().mockReturnValue(false);
+  const read = vi.mocked(readdirSync).mockClear().mockReturnValue([]);
+  const stat = vi.mocked(statSync).mockClear().mockImplementation(() => { throw Error('unexpected stat'); });
+  const rm = vi.mocked(rmSync).mockClear().mockImplementation(() => undefined);
+  try {
+    const { queue, mark } = engineQueue(dir, job, { media: engine });
+    expect(queue.snapshot().jobs[0]).toMatchObject({ state: 'failed', reason: FOLDER_NOT_FIXED, attempts: 0 });
+    for (const spy of [spawnSpy, exists, read, stat, rm, mark]) expect(spy).not.toHaveBeenCalled();
+  } finally {
+    for (const spy of [spawnSpy, exists, read, stat, rm]) spy.mockReset();
+  }
+});
+
+describe('media finished path', () => {
+  function complete(folder: string, baseName: string, printed: string | null) {
+    const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough() });
+    vi.mocked(spawn).mockReturnValueOnce(child as unknown as ChildProcess);
+    const job = makeJob({ dir: folder, baseName, sourceHeight: 720 });
+    const { queue, mark } = engineQueue(dir, job, { media: engine });
+    if (printed !== null) child.stdout.write('FETCHLY_FILE 720 ' + printed + '\n');
+    child.emit('close', 0);
+    return { job: queue.snapshot().jobs[0], event: ended(), mark };
+  }
+
+  type Entry = { dev: bigint; ino: bigint; regular: boolean; content: string };
+  const entry = (ino = 1n, dev = 2n, regular = true): Entry => ({ ino, dev, regular, content: String(ino) });
+
+  /** Each spelling has its own lookup. Hard links and case aliases can share an entry. */
+  function listing(names: string[], entries: Map<string, Entry | Error>) {
+    const read = vi.mocked(readdirSync).mockReturnValue(names as unknown as ReturnType<typeof readdirSync>);
+    const lookup = (path: unknown) => {
+      const value = entries.get(win32.basename(String(path)));
+      if (value instanceof Error) throw value;
+      if (!value) throw Object.assign(Error('gone'), { code: 'ENOENT' });
+      return value;
+    };
+    const info = (path: unknown, opts?: { bigint?: boolean }) => {
+      const value = lookup(path);
+      return { dev: opts?.bigint ? value.dev : Number(value.dev), ino: opts?.bigint ? value.ino : Number(value.ino),
+        isFile: () => value.regular, isSymbolicLink: () => !value.regular };
+    };
+    const lstat = vi.mocked(lstatSync).mockClear().mockImplementation(info as typeof lstatSync);
+    // Following a link would report its regular-file target and incorrectly establish ownership.
+    const stat = vi.mocked(statSync).mockImplementation(((p: unknown, opts?: { bigint?: boolean }) => ({
+      ...info(p, opts), isFile: () => true,
+    })) as typeof statSync);
+    const removed: string[] = [];
+    const rm = vi.mocked(rmSync).mockImplementation(path => {
+      removed.push(String(path));
+      const value = lookup(path);
+      value.content = 'removed';
+    });
+    return { removed, lstat, reset: () => { for (const spy of [read, lstat, stat, rm]) spy.mockReset(); } };
+  }
+
+  async function checkListing(partial: boolean, names: string[], entries: Map<string, Entry | Error>, expected: string | null) {
+    const fs = listing(names, entries);
+    try {
+      if (partial) {
+        await engine.discard(makeJob({ dir, baseName: 'Clip' }));
+        expect(fs.removed).toEqual(expected ? [join(dir, expected)] : []);
+      } else {
+        const { job, mark } = complete(dir, 'Clip', null);
+        expect(job).toMatchObject(expected ? { state: 'done', fileName: expected } :
+          { state: 'failed', reason: 'finished without a file', fileName: null });
+        expect(mark.mock.calls).toEqual(expected ? [[join(dir, expected), job?.url]] : []);
+      }
+      for (const value of entries.values()) {
+        if (value instanceof Error) continue;
+        const deleted = partial && expected !== null && entries.get(expected) === value;
+        expect(value.content).toBe(deleted ? 'removed' : String(value.ino));
+      }
+    } finally { fs.reset(); }
+  }
+
+  it.each([
+    ['clip.MP4.PART', 'Clip.mp4.part'], ['CLIP.f137.MP4', 'Clip.f137.mp4'],
+    ['clip.mp4.part', 'Clip.mp4.part'], ['Clip.mp4.PART', 'Clip.mp4.part'], ['Clip.MP4.part', 'Clip.mp4.part'],
+    ['Clip.mp4.part-frag1', 'Clip.mp4.part-Frag1'], ['Clip.F137.mp4', 'Clip.f137.mp4'],
+    ['Clip.f137.WEBM.PART-FRAG12.PART', 'Clip.f137.webm.part-Frag12.part'],
+    ['Clip.MP4.PART.YTDL', 'Clip.mp4.part.ytdl'], ['clip.mp4', 'Clip.mp4'], ['Clip.MP4', 'Clip.mp4'],
+  ])('uses the expected spelling of the ordinary-folder alias %s', async (listed, expected) => {
+    const file = entry();
+    await checkListing(expected !== 'Clip.mp4', [listed], new Map([[listed, file], [expected, file]]), expected);
+  });
+
+  it.each([
+    [true, 'Clip.mp4.part', 'clip.mp4.part', 'Clip.mp4.part'],
+    [true, 'Clip.mp4.part', 'Clip.mp4.PART', 'Clip.mp4.part'],
+    [true, 'Clip.mp4.ytdl', 'Clip.mp4.YTDL', 'Clip.mp4.ytdl'],
+    [true, 'Clip.mp4.part', 'Clip.MP4.part', null],
+    [false, 'Clip.mp4', 'clip.mp4', 'Clip.mp4'],
+    [false, 'Clip.mp4', 'Clip.MP4', null],
+  ] as const)('handles distinct case-sensitive entries %s %s and %s in either order', async (partial, first, second, expected) => {
+    for (const names of [[first, second], [second, first]]) {
+      await checkListing(partial, names, new Map([[first, entry(1n)], [second, entry(2n)]]), expected);
+    }
+  });
+
+  it.each(['Clip.MP4.part', 'Clip.mp4.PART', 'clip.mp4', 'Clip.MP4'])('leaves a lone case-sensitive %s alone', async name => {
+    await checkListing(name.toLowerCase().endsWith('.part'), [name], new Map([[name, entry()]]), null);
+  });
+
+  it('scans past an ambiguous extension group to the next eligible file', async () => {
+    const names = ['Clip.mp4', 'Clip.MP4', 'Clip.mkv'];
+    for (const order of [names, [...names].reverse()]) {
+      await checkListing(false, order, new Map(names.map((name, i) => [name, entry(BigInt(i + 1))])), 'Clip.mkv');
+    }
+  });
+
+  it.each([false, true])('handles a same-file group just once, partial=%s', async partial => {
+    const names = partial ? ['Clip.mp4.part', 'Clip.MP4.part'] : ['Clip.mp4', 'Clip.MP4'];
+    for (const order of [names, [...names].reverse()]) {
+      const file = entry();
+      await checkListing(partial, order, new Map(names.map(name => [name, file])), names[0]!);
+    }
+  });
+
+  it.each([
+    ['same ids', entry(), entry(), true], ['absent expected', undefined, entry(), false],
+    ['unreadable expected', Error('EACCES'), entry(), false], ['zero inode', entry(0n), entry(0n), false],
+    ['zero device', entry(1n, 0n), entry(1n, 0n), false], ['different volume', entry(), entry(1n, 3n), false],
+    ['rounded inode', entry(2n ** 53n), entry(2n ** 53n + 1n), false],
+    ['rounded volume', entry(1n, 2n ** 53n), entry(1n, 2n ** 53n + 1n), false],
+    ['expected link', entry(1n, 2n, false), entry(), false], ['listed link', entry(), entry(1n, 2n, false), false],
+    ['vanished listed entry', entry(), undefined, false],
+  ] as const)('requires same regular file by bigint lstat for cleanup and scan (%s)', async (_label, canonical, variant, take) => {
+    for (const partial of [true, false]) {
+      const expected = partial ? 'Clip.mp4.part' : 'Clip.mp4';
+      const listed = partial ? 'Clip.MP4.part' : 'Clip.MP4';
+      const entries = new Map<string, Entry | Error>();
+      for (const [name, value] of [[expected, canonical], [listed, variant]] as const) {
+        if (value) entries.set(name, value instanceof Error ? value : { ...value });
+      }
+      await checkListing(partial, [listed], entries, take ? expected : null);
+    }
+  });
+
+  const cwd = process.cwd();
+  const mediaDir = win32.join(win32.parse(cwd).root, 'Media');
+  it.each([
+    ['sibling folder', mediaDir, win32.join(mediaDir + '2', 'Clip.mp4')],
+    ['different directory case', 'D:\\Media', 'D:\\media\\Clip.mp4'],
+    ['mixed base', 'D:\\Media', 'D:\\Media\\cLiP.avi'],
+    ['lowercase base', 'D:\\Media', 'D:\\Media\\clip.mp4'],
+    ['long fallback extension', 'D:\\Media', 'D:\\Media\\Clip.unknown_videos'],
+    ['mixed fallback extension', 'D:\\Media', 'D:\\Media\\Clip.Unknown_Video'],
+    ['different base', mediaDir, win32.join(mediaDir, 'Other.mp4')],
+    ['partial file', mediaDir, win32.join(mediaDir, 'Clip.mp4.part')],
+    ['format stream', mediaDir, win32.join(mediaDir, 'Clip.f137.mp4')],
+    ['trailing backslash', mediaDir, win32.join(mediaDir, 'Clip.mp4') + '\\'],
+    ['trailing slash', mediaDir, win32.join(mediaDir, 'Clip.mp4') + '/'],
+    ['relative on current directory', cwd, 'Clip.mp4'],
+    ['drive-relative on current directory', cwd, win32.parse(cwd).root.slice(0, 2) + 'Clip.mp4'],
+    ['rooted on current drive', mediaDir, '\\Media\\Clip.mp4'],
+    ['shareless UNC on current drive root', win32.parse(cwd).root, '\\\\Clip.mp4'],
+    ['bare share whose name matches', '\\\\server\\Clip.mp4', '\\\\server\\Clip.mp4'],
+    ['three leading separators', mediaDir, '///Media/Clip.mp4'],
+    ['no extension', mediaDir, win32.join(mediaDir, 'Clip')],
+    ['empty extension', mediaDir, win32.join(mediaDir, 'Clip.')],
+    ['11 extension characters', mediaDir, win32.join(mediaDir, 'Clip.abcdefghij1')],
+    ['non-ASCII extension', mediaDir, win32.join(mediaDir, 'Clip.é')],
+    ['Unicode case fold to ASCII', mediaDir, win32.join(mediaDir, 'Clip.K')],
+    ['extension punctuation', mediaDir, win32.join(mediaDir, 'Clip.a-b')],
+  ])('refuses %s without scanning or marking', (_label, folder, printed) => {
+    const read = vi.mocked(readdirSync).mockClear().mockReturnValue([]);
+    try {
+      const { event, job, mark } = complete(folder, 'Clip', printed);
+      expect(event).toEqual({ jobId: job?.id, type: 'error', outcome: 'failed', reason: 'finished without a file', retryable: false });
+      expect(job).toMatchObject({ state: 'failed', fileName: null, attempts: 0 });
+      expect(mark).not.toHaveBeenCalled();
+      expect(read).not.toHaveBeenCalled();
+    } finally {
+      read.mockReset();
+    }
+  });
+
+  it.each([
+    ['literal folder and base', 'D:\\$dir\\100%\\unused\\..', '$Clip%1', 'D:\\$dir\\100%\\$Clip%1.mp4'],
+    ['source container and exact base', 'D:\\Media', 'Clip', 'D:\\Media\\Clip.avi'],
+    ['printed uppercase extension', 'D:\\Media', 'Clip', 'D:\\Media\\Clip.MP4'],
+    ['fallback extension', 'D:\\Media', 'Clip', 'D:\\Media\\Clip.unknown_video'],
+    ['one-digit extension', 'D:\\Media', 'Clip', 'D:\\Media\\Clip.1'],
+    ['ten ASCII letters and digits', '\\\\server\\share', 'Clip', '//server/share/Clip.aBcDe56789'],
+  ])('marks the reported file for %s', (_label, folder, base, printed) => {
+    const leaf = win32.basename(printed);
+    const fixture = listing([leaf], new Map([[leaf, entry()]]));
+    vi.mocked(readdirSync).mockClear();
+    try {
+      const { event, job, mark } = complete(folder, base, printed);
+      expect(event).toEqual({ jobId: job?.id, type: 'done', fileName: win32.basename(printed), actualHeight: 720 });
+      expect(job?.state).toBe('done');
+      expect(mark.mock.calls).toEqual([[win32.resolve(printed), job?.url]]);
+      expect(readdirSync).toHaveBeenCalledTimes(1);
+    } finally {
+      fixture.reset();
+    }
+  });
+
+  it.each([['Clip.avi', 'failed'], ['Clip.mp4', 'done']])('scans for %s only when no path was printed', (leaf, state) => {
+    writeFileSync(join(dir, leaf), 'finished');
+    const read = vi.mocked(readdirSync).mockClear();
+    const { job, mark } = complete(dir, 'Clip', null);
+    expect(read).toHaveBeenCalledWith(dir);
+    expect(job?.state).toBe(state);
+    expect(mark.mock.calls).toEqual(state === 'done' ? [[join(dir, leaf), job?.url]] : []);
+  });
+});
+
+describe.each(['media', 'one-shot file'] as const)('%s unfixed folder cleanup', route => {
+  it.each(['paused', 'failed'] as const)('cancel of a %s job waits for stop and skips cleanup', async state => {
+    const read = vi.mocked(readdirSync).mockClear().mockReturnValue([]);
+    const exists = vi.mocked(existsSync).mockClear().mockReturnValue(true);
+    const rm = vi.mocked(rmSync).mockClear().mockImplementation(() => undefined);
+    try {
+      const job = makeJob({
+        state, dir: '\\Downloads', ...(route === 'media' ? {} : {
+          kind: 'file', oneShotLogin: true, baseName: null, quality: null, fileName: 'Clip.zip',
+        }),
+      });
+      await cancelUnfixed(dir, job, engine, { media: engine });
+      for (const spy of [read, exists, rm]) expect(spy).not.toHaveBeenCalled();
+    } finally {
+      for (const spy of [read, exists, rm]) spy.mockReset();
+    }
   });
 });

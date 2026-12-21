@@ -29,9 +29,9 @@ describe('ERROR_CODES', () => {
     expect(Object.entries(ERROR_CODES).filter(([, kind]) => kind === 'reason')).toEqual([['linkProblem', 'reason']]);
   });
 
-  it('has 27 fixed codes, 4 detail codes, 1 port code and 1 reason code', () => {
+  it('has 28 fixed codes, 4 detail codes, 1 port code and 1 reason code', () => {
     const kinds = Object.values(ERROR_CODES);
-    expect(kinds.filter((k) => k === 'fixed')).toHaveLength(27);
+    expect(kinds.filter((k) => k === 'fixed')).toHaveLength(28);
     expect(kinds.filter((k) => k === 'detail')).toHaveLength(4);
     expect(kinds.filter((k) => k === 'port')).toHaveLength(1);
     expect(kinds.filter((k) => k === 'reason')).toHaveLength(1);

@@ -56,7 +56,7 @@ export class FakeAria2 implements Aria2Rpc {
     if (this.refuse.has(method)) throw new Aria2RpcError(refusalMessage(method), 1);
     if (method === 'aria2.addUri') {
       if (this.failAddUri) throw new Aria2TransportError('connect ECONNREFUSED');
-      const gid = `gid${this.nextGid++}`;
+      const gid = (this.nextGid++).toString(16).padStart(16, '0');
       this.byGid.set(gid, this.scripts.shift() ?? [{ status: 'active', completedLength: '0', totalLength: '0', downloadSpeed: '0' }]);
       return gid;
     }

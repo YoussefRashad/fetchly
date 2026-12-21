@@ -57,8 +57,8 @@ export interface Engine {
    */
   stop(jobId: string): Promise<void>;
   /**
-   * Stops the download if it is running, then deletes its partial data.
-   * Rejects, deleting nothing, when the stop is not confirmed.
+   * Stops the download, then attempts partial-file cleanup only for a fixed folder.
+   * An unconfirmed stop rejects before cleanup.
    */
   discard(job: Job): Promise<void>;
   on(listener: EngineListener): void;

@@ -9,7 +9,7 @@
 // child runs. Every process these scenarios start ends itself after two minutes, so a spec that dies leaks nothing.
 import { spawn } from 'node:child_process';
 import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, win32 } from 'node:path';
 
 const LEAK_GUARD_MS = 120000;
 const FLOOD_CHUNK = 'x'.repeat(16 * 1024);
@@ -47,13 +47,21 @@ if (cookiePath) {
 }
 const scenario = process.env.FAKE_YTDLP ?? 'ok';
 if (process.env.FAKE_YTDLP_ARGS) appendFileSync(process.env.FAKE_YTDLP_ARGS, `${JSON.stringify(args)}\n`);
+if (process.env.FAKE_REQUIRE_NO_PLUGINS && process.env.YTDLP_NO_PLUGINS !== '1') process.exit(17);
+if (process.env.FAKE_YTDLP_CWD) appendFileSync(process.env.FAKE_YTDLP_CWD, process.cwd() + '\n');
 
-const dir = valueOf('-P') ?? '.';
-const base = (valueOf('-o') ?? 'out.%(ext)s').replace('.%(ext)s', '').replaceAll('%%', '%');
+const template = valueOf('-o') ?? 'out.%(ext)s';
+// Consume each escape or default field once so its literal result is never read as another field.
+const name = template.replace(/%%|%\(ext\)s|%\(\w+\|([^)]*)\)s/gu, (match, fallback) => {
+  if (match === '%%') return '%';
+  if (match === '%(ext)s') return 'mp4';
+  return fallback;
+});
+const outputPath = win32.isAbsolute(name) ? name : join(valueOf('-P') ?? '.', name);
 const out = (line) => process.stdout.write(`${line}\n`);
 const err = (line) => process.stderr.write(`${line}\n`);
 const progress = (done, total) => out(`FETCHLY_PROGRESS ${done} ${total} NA 1000 5`);
-const part = () => writeFileSync(join(dir, `${base}.mp4.part`), 'partial');
+const part = () => writeFileSync(`${outputPath}.part`, 'partial');
 
 function heightProbe(mode) {
   switch (mode) {
@@ -93,7 +101,7 @@ function download(name) {
       setInterval(() => {}, 1000);
       break;
     case 'plain-ok':
-      writeFileSync(base, 'fixture');
+      writeFileSync(outputPath, 'fixture');
       out('FETCHLY_FILE 999 ignored-path');
       break;
     case 'ok':
@@ -101,9 +109,9 @@ function download(name) {
       progress(100, 1000);
       progress(500, 1000);
       progress(1000, 1000);
-      out(`[Merger] Merging formats into "${join(dir, `${base}.mp4`)}"`);
-      writeFileSync(join(dir, `${base}.mp4`), 'video');
-      out(`FETCHLY_FILE 1080 ${join(dir, `${base}.mp4`)}`);
+      out(`[Merger] Merging formats into "${outputPath}"`);
+      writeFileSync(outputPath, 'video');
+      out(`FETCHLY_FILE 1080 ${outputPath}`);
       break;
     case 'drop':
       progress(100, 1000);

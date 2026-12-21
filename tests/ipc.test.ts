@@ -1,5 +1,5 @@
 import { cookie } from './logins/fixtures';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -9,16 +9,18 @@ import { createHandlers, type Handlers, type HandlerDeps } from '../src/main/ipc
 import { Queue } from '../src/main/jobs/queue';
 import { ACTIVE } from '../src/main/jobs/state';
 import { Store } from '../src/main/jobs/store';
+import * as naming from '../src/main/naming';
+import * as folders from '../src/main/reservedDir';
 import { InvalidUrl, ProbeError, validateUrl as realValidateUrl } from '../src/main/probe';
 import { parseProbe } from '../src/main/ytdlp/parse';
 import type { AddRequest, EngineStatus, GroupVerb, Job, JobVerb, ProbeResult, Quality, Result, Settings, Snapshot } from '../src/shared/types';
-import { appText, makeJob, makeSettings } from './helpers';
+import { appText, makeJob, makeSettings, unfixedFolders } from './helpers';
 import { makeIpcServerFixture, type IpcFixture } from './server/fakes';
 
 // A recursive mkdir on an existing junction leaves no directory entry to observe.
 vi.mock('node:fs', async importOriginal => {
   const fs = await importOriginal<typeof import('node:fs')>();
-  return { ...fs, mkdirSync: vi.fn(fs.mkdirSync) };
+  return { ...fs, lstatSync: vi.fn(fs.lstatSync), readdirSync: vi.fn(fs.readdirSync), mkdirSync: vi.fn(fs.mkdirSync), existsSync: vi.fn(fs.existsSync) };
 });
 
 let dir: string;
@@ -1094,6 +1096,27 @@ describe('opening files', () => {
     expect(opened).toEqual([dir]);
   });
 
+  it.each(['paused', 'done'] as const)('never shell-opens a file in place of a %s folder', async state => {
+    const target = join(dir, 'Setup.exe');
+    snapshot = { jobs: [makeJob({ id: 'j2', state, dir: target, fileName: state === 'done' ? 'missing.mp4' : null })], groups: [] };
+    writeFileSync(target, 'inert test file');
+    expect(await createHandlers(deps()).openFolder('j2')).toMatchObject({ ok: false, code: 'folderGone' });
+    expect(opened).toEqual([]);
+    expect(shown).toEqual([]);
+    expect(askedToOpen).toEqual([]);
+  });
+
+  it('opens a directory junction even when the completed leaf has gone', async () => {
+    const folder = join(dir, 'folder');
+    const alias = join(dir, 'alias');
+    mkdirSync(folder);
+    symlinkSync(folder, alias, 'junction');
+    snapshot = { jobs: [{ ...doneJob(), dir: alias }], groups: [] };
+    expect(await createHandlers(deps()).openFolder('j1')).toEqual({ ok: true, value: null });
+    expect(opened).toEqual([alias]);
+    expect(shown).toEqual([]);
+  });
+
   it('says so when the folder is gone (folderGone)', async () => {
     snapshot = { jobs: [makeJob({ id: 'j2', state: 'paused', dir: join(dir, 'gone') })], groups: [] };
     expect(await createHandlers(deps()).openFolder('j2')).toEqual({ ok: false, error: 'The folder is no longer there', code: 'folderGone' });
@@ -1777,7 +1800,7 @@ describe('C2: quality is rebuilt before it leaves IPC (handlers with fakes)', ()
     expect(added).toHaveLength(1);
     expect(added[0]?.quality).toStrictEqual(declared);
     expect(added[0]?.quality).not.toBe(bad);
-    expect(added[0]).toStrictEqual({ url: 'https://example.com/v', probe: media, quality: declared, subtitleLangs: [], dir, selectedIndexes: null, referer: null, userAgent: null, oneShotLogin: false });
+    expect(added[0]).toStrictEqual({ listings: new Map([[dir, []]]), url: 'https://example.com/v', probe: media, quality: declared, subtitleLangs: [], dir, selectedIndexes: null, referer: null, userAgent: null, oneShotLogin: false });
   });
 
   it.each(QUALITY_ROWS)('a %s quality with %s on a playlist request: queue.add receives the declared fields only', async (_kind, _extra, base, make, declared) => {
@@ -2038,9 +2061,9 @@ describe('a pasted-link add passes referer null, userAgent null and oneShotLogin
     for (const key of NEW_KEYS) expect(Object.hasOwn(added[0] as object, key), key).toBe(true);
   });
 
-  it('hands queue.add exactly the old fields and the three new ones, nothing else', async () => {
+  it('hands queue.add exactly the checked fields and the main process listings', async () => {
     expect(await createHandlers(deps()).add(request())).toEqual(ACCEPTED);
-    expect(added[0]).toStrictEqual({
+    expect(added[0]).toStrictEqual({ listings: new Map([[dir, []]]),
       url: 'https://example.com/v',
       probe: media,
       quality: { kind: 'best' },
@@ -2174,6 +2197,105 @@ describe('add with a handoffId (A3, M2)', () => {
       },
     };
   }
+  describe('destination listings at Add', () => {
+    const denied = failure('Choose a download folder', 'chooseFolder');
+    function setup(probe: ProbeResult, prepareChild: boolean, signed = false) {
+      const engine = new FakeEngine();
+      const store = new Store(dir, dir);
+      const save = vi.spyOn(store, 'saveSnapshot').mockImplementation(() => undefined);
+      const mark = vi.fn();
+      const queue = new Queue({
+        store, media: engine, file: engine, initial: { jobs: [], groups: [] },
+        settings: makeSettings(), straysCleared: true, extrasFor: () => null, markDownloaded: mark,
+      });
+      save.mockClear(); // The constructor saves once, before the Add under test.
+      const add = vi.spyOn(queue, 'add');
+      const slot = stubSlot();
+      const hold = vi.fn();
+      let shown = true;
+      const handoff = {
+        ...slot, peek: (id: string) => id === LIVE && shown ? { ...stored, probe, oneShotCookies: signed ? [cookie] : null } : null,
+        added: () => { shown = false; return true; },
+      };
+      const ipc = createHandlers({
+        ...deps(), queue: () => queue, handoff, oneShot: { hold },
+        ...(prepareChild && { reservedDir: join(dir, 'reserved') }),
+      } as unknown as HandlerDeps);
+      const submit = () => ipc.add({ ...request(), handoffId: LIVE, listings: new Map([[dir, []]]) } as AddRequest);
+      const unchanged = () => {
+        expect(queue.snapshot()).toEqual({ jobs: [], groups: [] });
+        expect(engine.started).toEqual([]);
+        for (const fn of [save, mark, hold]) expect(fn).not.toHaveBeenCalled();
+        expect(handoff.peek(LIVE)).not.toBeNull();
+      };
+      return { add, queue, submit, unchanged };
+    }
+
+    afterEach(() => {
+      vi.mocked(readdirSync).mockReset();
+      vi.mocked(lstatSync).mockReset();
+    });
+
+    it.each([
+      [true, false, 'ENOENT'], [false, false, 'ENOENT'], [true, true, 'ENOENT'],
+      [true, false, 'EACCES'], [false, false, 'EACCES'], [true, true, 'EACCES'], [false, true, 'EACCES'],
+    ] as const)('refuses failed listing with reserved=%s child=%s code=%s', async (prepared, child, code) => {
+      const { add, submit, unchanged } = setup(child ? list : media, prepared, !child);
+      const target = child ? join(dir, 'Course') : dir;
+      const actual = await vi.importActual<typeof import('node:fs')>('node:fs');
+      let existed: boolean | undefined;
+      vi.mocked(readdirSync).mockImplementation(((p: string) => {
+        if (p !== target) return actual.readdirSync(p);
+        existed = existsSync(target);
+        throw Object.assign(Error('lookup'), { code });
+      }) as typeof readdirSync);
+      expect(await submit()).toEqual(denied);
+      expect(existed).toBe(!child || prepared);
+      expect(add).not.toHaveBeenCalled();
+      unchanged();
+      vi.mocked(readdirSync).mockReset();
+      expect(await submit()).toEqual(ACCEPTED);
+    });
+
+    it('only allows a missing child when it was intentionally left uncreated', async () => {
+      const { submit, add } = setup(list, false);
+      expect(await submit()).toEqual(ACCEPTED);
+      expect(add.mock.calls[0]?.[0]).toMatchObject({ listings: new Map([[dir, []], [join(dir, 'Course'), []]]) });
+      expect(existsSync(join(dir, 'Course'))).toBe(false);
+    });
+
+    it.each([false, true])('allocates only from the captured directory entries, playlist=%s', async playlist => {
+      const { submit, queue } = setup(playlist ? list : media, true);
+      const folder = playlist ? join(dir, 'Course') : dir;
+      const title = playlist ? '01 - One' : 'Talk';
+      const paths: string[] = [];
+      vi.mocked(readdirSync).mockImplementation(((p: string) => {
+        if (paths.includes(p)) throw Error('second read');
+        paths.push(p);
+        return p === folder ? [title + '.mp4'] : [];
+      }) as typeof readdirSync);
+      expect(await submit()).toEqual(ACCEPTED);
+      expect(paths).toEqual(playlist ? [dir, folder] : [dir]);
+      expect(queue.snapshot().jobs[0]?.baseName).toBe(title + ' (2)');
+    });
+
+    it.each([1, 2])('fails closed on candidate %i before a one-shot hold', async nth => {
+      const { submit, unchanged } = setup(fileRequest().probe, false, true);
+      const actual = await vi.importActual<typeof import('node:fs')>('node:fs');
+      const seen: string[] = [];
+      vi.mocked(lstatSync).mockImplementation(((p: string, opts: { bigint: true }) => {
+        if (!p.endsWith('.pdf')) return actual.lstatSync(p, opts);
+        seen.push(p);
+        if (seen.length === nth) throw Object.assign(Error('denied'), { code: 'EACCES' });
+        if (seen.length > nth) throw Object.assign(Error('stop'), { code: 'ENOENT' });
+        return actual.lstatSync(dir, opts);
+      }) as typeof lstatSync);
+      expect(await submit()).toEqual(denied);
+      expect(seen).toEqual([join(dir, 'report.pdf'), join(dir, 'report (2).pdf')].slice(0, nth));
+      unchanged();
+    });
+  });
+
   const MISSING_COOKIE_FIELD = Symbol('missing stored field');
   it.each([MISSING_COOKIE_FIELD, undefined, null, [], { length: 1 }, [cookie]])('C19 derives one-shot only from a nonempty stored array %#', async value => {
     const d = deps();
@@ -2229,6 +2351,116 @@ describe('add with a handoffId (A3, M2)', () => {
       const chooseFolder = failure('Choose a download folder', 'chooseFolder');
       const handlersFor = (appDataDir: string) => createHandlers({
         ...deps(), reservedDir: join(appDataDir, 'tmp'), appDataDir,
+      });
+
+      it('reserves bin before creation and by identity for files, media and playlist children', async () => {
+        const data = join(realpathSync.native(dir), 'data');
+        const bin = join(data, 'bin');
+        const parent = join(dir, 'playlist');
+        const alias = join(parent, 'Course');
+        mkdirSync(data);
+        const handlers = handlersFor(data);
+        expect(await handlers.add(request({ dir: bin }))).toEqual(chooseFolder);
+        expect(existsSync(bin)).toBe(false);
+        mkdirSync(bin);
+        mkdirSync(parent);
+        symlinkSync(bin, alias, 'junction');
+        for (const req of [
+          request({ dir: bin, probe: { kind: 'file', fileName: 'yt-dlp.download', size: 1, resumable: true }, quality: null }),
+          request({ dir: alias }), request({ dir: parent, probe: list }), request({ dir: join(alias, 'sub') }),
+        ]) {
+          expect(await handlers.add(req)).toEqual(chooseFolder);
+        }
+        expect(readdirSync(bin)).toEqual([]);
+        expect(added).toEqual([]);
+        expect(await handlers.add(request({ dir: join(parent, 'bin') }))).toEqual({ ok: true, value: null });
+      });
+
+      it('checks current and previous work folders, including aliases and playlist children, before mkdir', async () => {
+        const root = realpathSync.native(dir);
+        const data = join(root, 'data');
+        mkdirSync(data);
+        const current = mkdtempSync(join(data, 'ytdlp-work-'));
+        const previous = join(data, 'ytdlp-work-abc123');
+        mkdirSync(previous);
+        const handlers = createHandlers({ ...deps(), appDataDir: data, reservedDir: join(data, 'tmp'), getWorkFolder: () => current });
+        for (const [i, work] of [current, previous].entries()) {
+          const parent = join(root, 'list-' + i);
+          mkdirSync(parent);
+          const alias = join(parent, 'Course');
+          symlinkSync(work, alias, 'junction');
+          for (const req of [request({ dir: work }), request({ dir: alias }), request({ dir: parent, probe: list }),
+            request({ dir: data, probe: { ...list, title: work.slice(data.length + 1) } })]) {
+            vi.mocked(mkdirSync).mockClear();
+            expect(await handlers.add(req)).toEqual(chooseFolder);
+            expect(mkdirSync).not.toHaveBeenCalled();
+          }
+        }
+        expect(added).toEqual([]);
+      });
+
+      it('checks only missing work-name components under the data folder or a parent alias', async () => {
+        const root = realpathSync.native(dir);
+        const data = join(root, 'data');
+        mkdirSync(data);
+        const alias = join(root, 'alias');
+        symlinkSync(data, alias, 'junction');
+        const work = mkdtempSync(join(data, 'ytdlp-work-'));
+        const handlers = createHandlers({ ...deps(), appDataDir: data, reservedDir: join(data, 'tmp'), getWorkFolder: () => work });
+        for (const parent of [data, alias]) {
+          for (const suffix of ['', 'subfolder']) {
+            const missing = join(parent, 'ytdlp-work-abc123', suffix);
+            expect(await handlers.add(request({ dir: missing }))).toEqual(chooseFolder);
+            expect(existsSync(missing)).toBe(false);
+          }
+        }
+        writeFileSync(join(data, 'ytdlp-work-012345'), 'regular');
+        mkdirSync(join(work, 'existing'));
+        for (const path of [join(work, 'existing'), join(work, 'new'), join(data, 'sibling'), join(root, 'ytdlp-work-abc123')]) {
+          expect(await handlers.add(request({ dir: path }))).toEqual(ACCEPTED);
+          expect(added.at(-1)?.dir).toBe(path);
+        }
+        expect(await handlers.add(request({ dir: work }))).toEqual(chooseFolder);
+      });
+
+      it('checks the getter’s folder when a successful data listing omits it', async () => {
+        const data = join(realpathSync.native(dir), 'data');
+        mkdirSync(data);
+        const current = mkdtempSync(join(data, 'ytdlp-work-'));
+        const alias = join(dir, 'downloads');
+        symlinkSync(current, alias, 'junction');
+        const handlers = createHandlers({ ...deps(), appDataDir: data, getWorkFolder: () => current });
+        const read = vi.mocked(readdirSync).mockReturnValue([]);
+        try {
+          expect(await handlers.add(request({ dir: alias }))).toEqual(chooseFolder);
+          expect(added).toEqual([]);
+        } finally { read.mockReset(); }
+      });
+
+      it('refuses a missing work-name component whose parent identity is unavailable', async () => {
+        const data = join(dir, 'data');
+        const parent = join(dir, 'unverified');
+        mkdirSync(data);
+        mkdirSync(parent);
+        const real = folders.folderIdentity;
+        const id = vi.spyOn(folders, 'folderIdentity').mockImplementation((path, fs) => path === parent ? null : real(path, fs));
+        try {
+          const path = join(parent, 'ytdlp-work-abc123', 'child');
+          expect(await handlersFor(data).add(request({ dir: path }))).toEqual(chooseFolder);
+          expect(existsSync(path)).toBe(false);
+          expect(added).toEqual([]);
+        } finally { id.mockRestore(); }
+      });
+
+      it('refuses Add when the data folder cannot be listed', async () => {
+        const data = join(dir, 'data');
+        mkdirSync(data);
+        const handlers = handlersFor(data);
+        const read = vi.mocked(readdirSync).mockImplementation(() => { throw Error('denied'); });
+        try {
+          expect(await handlers.add(request())).toEqual(chooseFolder);
+          expect(added).toEqual([]);
+        } finally { read.mockReset(); }
       });
 
       it('refuses a jobs.json.tmp playlist in the data folder and leaves the next snapshot writable', async () => {
@@ -2549,7 +2781,7 @@ describe('add with a handoffId (A3, M2)', () => {
     if (remove) delete (req as unknown as Record<string, unknown>)['handoffId'];
     expect(await handlersWith(slot).add(req)).toEqual(ACCEPTED);
     expect(slot.calls).toEqual([]);
-    expect(added[0]).toStrictEqual({ url: 'https://example.com/v', probe: media, quality: { kind: 'best' }, subtitleLangs: [], dir, selectedIndexes: null, ...NEUTRAL });
+    expect(added[0]).toStrictEqual({ listings: new Map([[dir, []]]), url: 'https://example.com/v', probe: media, quality: { kind: 'best' }, subtitleLangs: [], dir, selectedIndexes: null, ...NEUTRAL });
   });
 
   it.each<[string, unknown]>([
@@ -2580,7 +2812,7 @@ describe('add with a handoffId (A3, M2)', () => {
     expect(res).toEqual(ACCEPTED);
     expect(slot.calls.filter((c) => c.name === 'peek')).toEqual([{ name: 'peek', arg: LIVE, queued: 0 }]);
     expect(added).toHaveLength(1);
-    expect(added[0]).toStrictEqual({
+    expect(added[0]).toStrictEqual({ listings: new Map([[dir, []]]),
       url: stored.url,
       probe: STORED_PROBE,
       quality: { kind: 'best' },
@@ -2914,5 +3146,117 @@ describe('cleanup', () => {
   it('leaves the temp folder removable', () => {
     rmSync(dir, { recursive: true, force: true });
     expect(existsSync(dir)).toBe(false);
+  });
+});
+
+describe('fixed download folder at IPC', () => {
+  const choose = { ok: false, error: 'Choose a download folder', code: 'chooseFolder' };
+  const file: ProbeResult = { kind: 'file', fileName: 'Clip.zip', size: 1, resumable: true };
+
+  // Make every downstream lookup inert, including on a regression that reaches a synthetic UNC.
+  function guardedAdd() {
+    const reserved = vi.spyOn(folders, 'isReservedDir').mockReturnValue(false);
+    const appData = vi.spyOn(folders, 'touchesAppData').mockReturnValue(false);
+    const tools = vi.spyOn(folders, 'touchesToolDir').mockReturnValue(false);
+    const make = vi.spyOn(folders, 'makeDownloadDir').mockReturnValue('made');
+    const read = vi.mocked(readdirSync).mockClear().mockReturnValue([]);
+    const mkdir = vi.mocked(mkdirSync).mockClear().mockImplementation(() => undefined);
+    const handlers = createHandlers({ ...deps(), reservedDir: join(dir, 'reserved'), appDataDir: dir });
+    return {
+      handlers,
+      assertNoWork() {
+        expect(reserved).not.toHaveBeenCalled();
+        expect(appData).not.toHaveBeenCalled();
+        expect(tools).not.toHaveBeenCalled();
+        expect(make).not.toHaveBeenCalled();
+        expect(read).not.toHaveBeenCalled();
+        expect(mkdir).not.toHaveBeenCalled();
+        expect(added).toHaveLength(0);
+      },
+    };
+  }
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.mocked(mkdirSync).mockReset();
+    vi.mocked(existsSync).mockReset();
+    vi.mocked(readdirSync).mockReset();
+  });
+
+  describe.each([media, file])('$kind Add', probe => {
+    it.each(unfixedFolders)('refuses %s before checking or making folders', async (_label, folder) => {
+      const { handlers, assertNoWork } = guardedAdd();
+      expect(await handlers.add(request({ dir: folder, probe }))).toEqual(choose);
+      assertNoWork();
+    });
+  });
+
+  it.each([
+    ['shareless parent', '\\\\files'],
+    ['child one unit too long', 'D:\\' + 'a'.repeat(folders.MAX_DIR_LENGTH - 7)],
+  ])('refuses a playlist with %s before any lookup', async (label, parent) => {
+    const { handlers, assertNoWork } = guardedAdd();
+    const childName = vi.spyOn(naming, 'folderName');
+    expect(await handlers.add(request({ dir: parent, probe: { ...list, title: 'Clip' } }))).toEqual(choose);
+    if (label === 'shareless parent') expect(childName).not.toHaveBeenCalled();
+    assertNoWork();
+  });
+
+  it('accepts a fixed folder exactly at the length limit for Add and Settings save', async () => {
+    const folder = 'D:\\' + 'x'.repeat(folders.MAX_DIR_LENGTH - 3);
+    const { handlers } = guardedAdd();
+    expect(await handlers.add(request({ dir: folder }))).toEqual({ ok: true, value: null });
+    expect(await handlers.setSettings({ ...settings, downloadDir: folder })).toMatchObject({ ok: true, value: { downloadDir: folder } });
+    expect(added[0]?.dir).toBe(folder);
+    expect(savedSettings[0]?.downloadDir).toBe(folder);
+  });
+
+  it('allows a playlist child exactly at the length limit', async () => {
+    const { handlers } = guardedAdd();
+    const parent = 'D:\\' + 'a'.repeat(folders.MAX_DIR_LENGTH - 8);
+    expect(await handlers.add(request({ dir: parent, probe: { ...list, title: 'Clip' } }))).toEqual({ ok: true, value: null });
+    expect(added).toHaveLength(1);
+  });
+
+  it.each(['omitted', null, 12, {}])('answers chooseFolder for malformed folder %j at Add and Settings save', async value => {
+    const add = { ...request() } as Partial<AddRequest>;
+    const save = { ...settings } as Partial<Settings>;
+    if (value === 'omitted') {
+      delete add.dir;
+      delete save.downloadDir;
+    } else {
+      Object.assign(add, { dir: value });
+      Object.assign(save, { downloadDir: value });
+    }
+    const { handlers, assertNoWork } = guardedAdd();
+    expect(await handlers.add(add as AddRequest)).toEqual(choose);
+    expect(await handlers.setSettings(save as Settings)).toEqual(choose);
+    assertNoWork();
+    expect(savedSettings).toEqual([]);
+  });
+
+  it.each(unfixedFolders)('refuses %s before saving or applying settings', async (_label, downloadDir) => {
+    expect(await createHandlers(deps()).setSettings({ ...settings, downloadDir })).toEqual(choose);
+    expect(savedSettings).toEqual([]);
+    expect(queueSettings).toEqual([]);
+  });
+
+  describe.each(['media', 'file'] as const)('%s open actions', kind => {
+    it.each(['done', 'paused', 'failed'] as const)('checks a %s job before filesystem or shell access', async state => {
+      const exists = vi.mocked(existsSync).mockClear().mockReturnValue(true);
+      const handlers = createHandlers(deps());
+      for (const [, folder] of unfixedFolders) {
+        const job = makeJob({ kind, dir: folder, state, fileName: 'Clip.mp4' });
+        snapshot = { jobs: [job], groups: [] };
+        const error = { ok: false, code: 'folderNotFixed', error: "Fetchly cannot use this download's folder" };
+        expect(await handlers.openFile(job.id)).toEqual(state === 'done'
+          ? error : { ok: false, code: 'notFinished', error: 'This download is not finished' });
+        expect(await handlers.openFolder(job.id)).toEqual(error);
+      }
+      expect(exists).not.toHaveBeenCalled();
+      expect(askedToOpen).toEqual([]);
+      expect(opened).toEqual([]);
+      expect(shown).toEqual([]);
+    });
   });
 });

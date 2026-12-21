@@ -8,6 +8,7 @@ import type { Store } from './jobs/store';
 export type FileSide = QueueDeps['file'] & { attach(daemon: Aria2Daemon): void };
 
 export interface QueueLifecycleDeps {
+  binDir?: string;
   store: Store;
   /** The list read at app start: the first queue starts from it. */
   initial: Snapshot;
@@ -59,6 +60,7 @@ export function createQueueLifecycle(deps: QueueLifecycleDeps): QueueLifecycle {
       const { media, file } = deps.engines(daemon);
       const queue = new Queue({
         store: deps.store,
+        ...(deps.binDir !== undefined ? { binDir: deps.binDir } : {}),
         media,
         file,
         initial,

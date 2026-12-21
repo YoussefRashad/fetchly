@@ -2,11 +2,14 @@
  * The error codes the main process puts next to its English text, so the window can show the text in the language in
  * use. Every code has a kind:
  * - fixed: the text is a string;
- * - detail: the text is a function of a raw detail (an OS or tool message), which travels as `detail`;
+ * - detail: the text is a function of a detail (an OS or tool message, or the regular-file refusal), which travels as `detail`;
  * - port: the text is a function of a port, which travels as `port` on a server status;
  * - reason: there is no text here; `error` is a reason token the window looks up in its reasons table.
  */
 export type ErrorKind = 'fixed' | 'detail' | 'port' | 'reason';
+
+/** A deletion refused before any OS removal call. */
+export const NOT_REGULAR_FILE = 'The selected item is not a regular file';
 
 /** Every code and its kind. */
 export const ERROR_CODES = {
@@ -30,6 +33,7 @@ export const ERROR_CODES = {
   notFinished: 'fixed',
   fileGone: 'fixed',
   folderGone: 'fixed',
+  folderNotFixed: 'fixed',
   closing: 'fixed',
   pauseNotConfirmed: 'fixed',
   cancelNotConfirmed: 'fixed',
@@ -56,8 +60,7 @@ export type ErrorTexts = { [C in CodeOfKind<'fixed'>]: string } & { [C in CodeOf
 };
 
 /**
- * The English text of every code that is not a reason: the words English users saw before codes existed. The main
- * process builds every coded failure from it. Not `as const`: the Arabic dictionary must be able to hold other strings.
+ * English messages for fixed, detail and port errors. Their string types also allow translated messages.
  */
 export const ERROR_TEXT = {
   badRequest: 'That request is not valid',
@@ -79,6 +82,7 @@ export const ERROR_TEXT = {
   notFinished: 'This download is not finished',
   fileGone: 'The file is no longer there',
   folderGone: 'The folder is no longer there',
+  folderNotFixed: "Fetchly cannot use this download's folder",
   closing: 'Fetchly is closing',
   pauseNotConfirmed: 'Could not confirm that the download stopped. It is still listed as running; try again.',
   cancelNotConfirmed: 'Could not confirm that the download stopped, so nothing was deleted. It is still in the list; try again.',

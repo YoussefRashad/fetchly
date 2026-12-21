@@ -85,8 +85,78 @@
 - A4 Y6. The recent-set check runs on the response. An eligible outgoing request can already occupy a bounded
   Referer-map entry even if the response is later excluded or recognised as a repeat
   (`extension/src/lib/candidates.ts`, `onSendHeaders` and `onHeadersReceived`). Confirm the performance expectation in M11.
-- **OPEN (pre-existing, separate PR).** Fetchly escapes only `%` in title-derived parts of yt-dlp's `-o` template. yt-dlp expands `$VAR` (also `%VAR%` on Windows), so a title such as `$TEMP` can send output to an absolute path outside the chosen folder.
-  Make those parts literal in both builders and test a `$` expression in the media basename (`src/main/jobs/queue.ts:269`, `src/main/ytdlp/args.ts:125`) and the one-shot plain-file name (`src/main/ytdlp/args.ts:177`).
+- **yt-dlp output names fixed.** Both `downloadArgs` and `plainFileArgs` pass the joined folder and name through
+  `literalTemplate` in `src/main/ytdlp/args.ts`. See the [literal names plan](docs/plans/2026-12-05-ytdlp-literal-names.md).
+- **Media report spelling fixed.** `matchesReportedFile` checks the reported folder, exact base name and single extension
+  (`src/main/engines/media.ts:79`). `isBaseName` already rejects Windows-forbidden characters in stored media basenames
+  (`src/main/jobs/validate.ts:83`).
+- **Review 7 #1 · hidden share ancestry (medium).** `src/main/reservedDir.ts:267-278` may miss a UNC
+  share rooted inside a child of the tool directory when its final path hides local ancestors.
+  Test a same-volume share of a staging subfolder and prove that its root lies outside the tree or
+  refuse uncertain ancestry. Check Add, start, Cancel and Remove with File on Windows.
+- **Review 7 #2 · failure injection (low).** In `tests/binaries.test.ts:307-391`, simulate zero volume
+  and file IDs at creation and verification. Require no promotion or cleanup without proof. In
+  `tests/ipc.test.ts:1099-1123`, inject `EACCES` at the folder stat and check `folderGone` with zero shell calls.
+- **Review 7 #3 · Arabic installer errors (low).** The new staging verification errors in
+  `src/main/binaries.ts:101,120,131,139` pass through `src/main/ipc.ts:549-560` as English text.
+  Give these errors localized codes for both the setup and settings screens and cover both languages.
+- **Review 6 #4 · interrupted writers (medium).** After a failed `killStrays`, a new engine can have no
+  local record of a writer that is still active. Separate cancelling the row from permission to discard files
+  and release the name. Exercise a surviving writer in `tests/jobs/queue.test.ts:3290-3303` and check
+  `src/main/jobs/queue.ts:457-465` and both engines' stop paths.
+- **Review 6 #5 · test executable lookup (medium).** `tests/reservedDir.test.ts:576` launches bare
+  `powershell.exe` for drive discovery. Use the trusted system executable or avoid the child process.
+  Keep the second-drive check and cover a working directory containing a namesake.
+- **Review 6 #6 · playlist parent listing (low).** `tests/ipc.test.ts:2222` exercises the playlist only for a
+  child listing error. Inject both `ENOENT` and `EACCES` at the parent while adding a playlist. Check that
+  nothing is queued, the handoff survives and a later valid submission succeeds.
+- **Review 6 #7 · exhaustive validation (info).** Keep the binary and verb lists aligned with their unions
+  in `src/main/binaries.ts:64`, `tests/binaries.test.ts:494,514` and `src/main/ipc.ts:101-102,166`.
+  Derive them from exhaustive maps or require `Record<Union, true>` so new members fail typecheck until covered.
+- **Review 5 #7 · work-folder identity.** A literal `${` in the app data path can make unrelated downloads fail
+  the folder comparison. Identify the app-owned folder directly from filesystem metadata. Keep the aria2
+  spelling restriction on destinations and test a distinct ordinary download folder.
+- **Review 5 #8 · sweep race.** A junction substituted between inspection and removal of an old empty work
+  directory can itself be removed. Investigate handle-bound removal or leave the entry when identity cannot be
+  preserved. Test the substitution and the survival of both the junction and its target.
+- **Amendment 7 · hard links and marking.** A regular hard link shares the file's mark with its other names.
+  Mark-of-the-Web also reopens the path after the engine checks it. The leaf check cannot prevent replacement
+  in that interval. Investigate handle-based marking separately.
+- **Amendment 7 critique 3 #2 · restored aria2 jobs.** Resume can pass a stored name that has become an
+  unlisted short alias to `aria2.addUri` before completion checks. Actual writes with an old control file
+  remain unverified. Check before starting in a follow-up, preserving regular and proven case-only resumes.
+- **Amendment 7 verified.** Critique 2 #6 and #7 are covered by tests for immediate lookup failure,
+  one listing per discard and best-effort cleanup after stop. Critique 3 #3 is covered by the one-shot
+  rebuild fixture in `tests/queueLifecycle.test.ts`. Review 4 #1 is resolved by checking the printed leaf
+  before completion. The missing-file case fails without marking or falling back to another file.
+- **Amendment 7 critique 1.** The system-tool launch tests check the executable at the runner boundary (#7).
+  The plugin setting is tested at launch (#8). A real yt-dlp probe with an enabled-plugin control remains
+  outstanding. The hard-link and mark limits (#9) are tracked above.
+- **Review 4 #2 · empty path report.** `parseLine` drops an empty `FETCHLY_FILE` path (`src/main/ytdlp/parse.ts:98`).
+  Preserve an invalid-report result through close so a different file cannot be adopted and marked by the fallback scan
+  (`src/main/engines/media.ts:576`). Test with an eligible file already present.
+- **Review 4 #3 · aria2 file names.** A new server-supplied name or a restored name can contain `${…}`, which aria2
+  substitutes in `out` (`src/main/engines/file.ts:140`). Handle new names before collision checks and stored names before RPC.
+- **Review 4 #4 · signed-in plain-file names.** yt-dlp rewrites a trailing U+0085 to `#`. Completion checks the
+  original name (`src/main/engines/media.ts:649`). Normalize new names in `sanitizeFileName` before collision checks
+  and reject affected stored names before plain-file launch. Test U+0085 alongside a genuine trailing `#`.
+- **Review 4b #5 · unpaired UTF-16 surrogates.** A folder or name containing an isolated surrogate can reach the
+  child as U+FFFD. Reject ill-formed folders before filesystem access, normalize new names before collision checks
+  and refuse affected restored names at start while keeping their rows loadable (`src/main/reservedDir.ts:191`).
+- **Review 4b #6 · Windows device names.** The reserved-name check misses superscript ¹, ² and ³ in names such as
+  `COM¹` and `LPT².pdf`. Cover these digits for new names and check restored names before launch (`src/main/naming.ts:4`).
+- **Review 4b #7 · synchronous spawn failures.** A cookie-free spawn throw releases inside `Queue.commit()` and can
+  re-enter scheduling until a large restored batch exhausts the stack (`src/main/engines/media.ts:372`). Drain scheduling
+  iteratively and test a failing batch followed by a healthy job. Work-folder creation failures already defer release.
+- **Stored name collisions.** Folder identity protects new reservations. Older jobs that already share a name can
+  still point to the same file, including on Remove with File. Address existing rows separately (`src/main/jobs/queue.ts:855`).
+- **Greek filename collisions.** JavaScript lowercasing keeps `σ` and `ς` distinct where Windows can treat them as
+  one name. Account for both in reservation and disk checks (`src/main/naming.ts:85`).
+- **Work-folder leftovers.** A non-empty work folder from an earlier run stays reserved. The startup sweep only
+  removes empty directories. Leave retained contents for manual inspection (`src/main/workFolder.ts:101`).
+- **Possible later migration.** Stored jobs and settings still load their original folder spellings
+  (`src/main/jobs/validate.ts:155` and `:242`). Rejecting unfixed folders at load would require a migration
+  that sets affected jobs aside with a notice.
 
 ## Missing Information
 <!-- Could not be inferred from code. -->
@@ -99,6 +169,9 @@
 ## Security Concerns
 <!-- Found during setup. Never include secret values. -->
 
+- **yt-dlp profile paths (deferred).** yt-dlp can expand `$` or `%` in the Windows profile folder name, making
+  `--ffmpeg-location` point elsewhere. For `--cookies`, `isSpelledAsIs` already rejects such folder spellings before
+  Fetchly writes the cookie file (`src/main/logins/cookieFile.ts:191`).
 - `.ai/tools/review-diff.mjs` (project-setup tooling, PR #12): a hard-linked file can pass the protected-path check,
   because the check looks at the path, not the file it points to (flagged by the automated security review on
   2026-11-29). Fix upstream in project-setup: refuse any file with more than one hard link before reading it. Diffs for
@@ -155,18 +228,19 @@
   missing folder on its own under the final path of the nearest existing folder, refuses a name that lstat does not
   report as a plain folder, and queues the folder only once it exists, passes the reserved check again and resolves
   to the folder made (A5 re-review BLOCKING 2 and NON-BLOCKING 3). The queue still keeps the pathname: a junction in
-  it retargeted to `tmp/` after Add sends the download there. Replacing an existing real folder of the final
-  path with a link during Add is also possible for someone who can retarget the user's junctions.
+  it retargeted to `tmp/` after Add sends the download there. A junction retargeted to a yt-dlp work folder after
+  the start check can likewise put downloaded files in yt-dlp's working folder. Replacing an existing real folder
+  of the final path with a link during Add is also possible for someone who can retarget the user's junctions.
   The owner accepted these four residuals from the Codex review of `1f9eb00` on 2026-12-05.
 
   - If a junction on the path to Fetchly's `userData` parent moves to the ordinary parent between planning and mkdir,
     mkdir can create the cookie folder before the final check refuses it (`src/main/reservedDir.ts:224`).
   - After EEXIST at a missing component, libuv lstat can report a volume-GUID mount point as a directory.
     Later folders are then created on the mounted volume (`src/main/reservedDir.ts:230`).
-  - Node treats the shareless UNC path `\\files` as absolute and resolves it to `C:\files`, but the queue stores
-    `\\files` (`src/main/reservedDir.ts:90`, `src/main/ipc.ts:317`).
-  - A U+0000 in a component cancelled by `..` passes the check. Node then refuses the yt-dlp `-P` argument at spawn
-    (`src/main/reservedDir.ts:176`).
+  - **Shareless UNC fixed.** `isFixedDir` rejects a UNC server without a share at Add, before playlist joining,
+    and at Settings save. The same check prevents a stored job with that spelling from starting.
+  - **NUL fixed.** `isFixedDir` rejects U+0000 in the raw folder, even in a component cancelled by `..`.
+    `win32.resolve` would remove that component before `-o` construction. Its NUL never reaches spawn.
 
   Both BLOCKING findings from the review of `dda24cd` are fixed.
 
@@ -192,7 +266,7 @@
 
   The review of `905fb64` recorded four NON-BLOCKING playlist findings.
 
-  - Add builds `join(req.dir, folderName(probe.title))` before checking the path length (`src/main/ipc.ts:282`).
+  - **Fixed.** Add checks the raw parent length before joining the playlist title, then checks the child's length (`src/main/ipc.ts:284`).
   - The trailing-dot regex in `sanitizeName` can scan a long title repeatedly before truncation.
     Add and the queue each run `folderName` (`src/main/ipc.ts:282`, `src/main/jobs/queue.ts:277`).
   - Add creates the playlist folder immediately. It can take the name of a queued direct-file download
@@ -212,9 +286,8 @@
   as a destination (`chooseFolder`), fail-closed (A5 re-review BLOCKING 1). A share like that cannot be a download
   folder; revisit if a user reports one.
 - **A5 re-review NON-BLOCKING 1.** Done: `plan` checks both raw lengths before the spelling check and `dirKey`.
-- **A5 re-review NON-BLOCKING 2.** A current-drive-rooted destination (`\downloads`) passes `isAbsoluteDir`; the check
-  resolves it on the current drive, but the queue stores `\downloads` as sent, which can name another folder after a
-  restart. Require a fully qualified destination at Add, or pass the resolved path through check, mkdir and queue.
+- **A5 re-review NON-BLOCKING 2 (cross-drive restart) fixed.** `isFixedDir` rejects a current-drive-rooted folder
+  such as `\downloads` at Add and before a restored job can resume on another drive.
 - **A5 fresh review NON-BLOCKING 1 (case-sensitive folders).** `makeDownloadDir` (`src/main/reservedDir.ts`) accepts the
   made folder when `dirKey(now.real) === dirKey(at)`, a lower-cased compare. In a per-directory case-sensitive tree, a
   junction moved during Add between two sibling trees whose names differ only by case, with the leaf existing in
@@ -222,12 +295,12 @@
   give the regression fixture both leaves.
 - **A5 fresh review NON-BLOCKING 2 (separate failure specs).** Done in the same commit: `tests/reservedDir.test.ts`
   injects `stat` failing after `realpath` worked, and `lstat` failing right after `mkdir` and after EEXIST.
-- **A5 R8 (folder spellings refused).** `isSpelledAsIs` refuses (`chooseFolder`) a destination the engines would read
-  differently: surrounding white space, `%`, `$`, a leading `~`, a `\\?\` or `\\.\` prefix, and a part ending in a dot
+- **A5 R8 (folder spellings refused).** Add's `isSpelledAsIs` check still refuses surrounding white space, `%`, `$`,
+  a leading `~`, a `\\?\` or `\\.\` prefix, and a part ending in a dot
   or white space or holding `<>:"|?*` (A5 fresh review BLOCKING 2). Both white-space checks use Python's set:
   U+0009–U+000D, U+001C–U+001F, U+0020, U+0085, U+00A0, U+1680, U+2000–U+200A, U+2028, U+2029, U+202F,
   U+205F and U+3000. A real folder like `C:\Games$` or `D:\100%` cannot
-  be a download folder; revisit if a user reports one (escape for yt-dlp instead of refusing).
+  be selected at Add. Revisit the restriction if a user reports one.
 
 ## Inconsistencies
 <!-- Pattern / naming / config deviations. -->
@@ -273,6 +346,8 @@
 ## Cleanup
 <!-- Dead code, stale config, missing tests. -->
 
+- On every yt-dlp update, check the [literal names plan's probe rows](docs/plans/2026-12-05-ytdlp-literal-names.md)
+  against the real yt-dlp executable. Use a local `--load-info-json` fixture, run offline and skip the check when the executable is absent.
 - Two `project-setup` copies are visible to Claude Code on the maintainer's machine (a user copy 3.2.0 and a
   claude.ai-synced 3.1.0). The synced one was set to off in the user settings on 2026-11-24, but a session on
   2026-11-29 still listed both. Keep one, so later runs cannot load the older copy.

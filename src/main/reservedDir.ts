@@ -116,6 +116,13 @@ function locate(dir: string, fs: DirFs): Located {
   }
 }
 
+/** Volume, file id and folded missing components, or null when the folder cannot be identified. */
+export function folderIdentity(dir: string, fs: DirFs = nodeDirFs): string | null {
+  if (!isFixedDir(dir)) return null;
+  const found = locate(dir, fs);
+  return found.kind === 'unknown' ? null : JSON.stringify([String(found.dev), String(found.ino), ...found.missing]);
+}
+
 function sameParts(a: readonly string[], b: readonly string[]): boolean {
   return a.length === b.length && a.every((part, i) => part === b[i]);
 }
@@ -161,23 +168,33 @@ function isPySpace(ch: string | undefined): boolean {
   return (code >= 0x1c && code <= 0x1f) || code === 0x85 || /\s/u.test(ch);
 }
 
-/**
- * Whether the download engines use `dir` as spelled (A5 re-review, fresh pass B2). The check compares the folder Windows
- * resolves; yt-dlp gets `dir` verbatim as `-P` and first strips the whole string, expands `~`, `%VAR%` and `$VAR`,
- * then replaces a part's trailing dot or white space (as Python sees it) and `<>:"|?*` with `#`. So `…\tmp ` (an
- * existing folder) becomes `…\tmp` there. Refused, existing or missing: surrounding white space, `%`, `$`, a leading
- * `~`, an extended or device prefix (`\\?\`, `\\.\`), and any part (but `.` and `..`) that ends in a dot or white space or holds
- * `<>:"|?*`, except the drive.
- */
-export function isSpelledAsIs(dir: string): boolean {
-  if (isPySpace(dir[0]) || isPySpace(dir.at(-1)) || /[%$]/u.test(dir) || dir.startsWith('~')) return false;
-  if (/^[\\/]{2}[?.][\\/]/u.test(dir)) return false;
+function hasStableParts(dir: string): boolean {
+  if (isPySpace(dir[0]) || isPySpace(dir.at(-1))) return false;
   return dir.split(/[\\/]/u).every((part, i) => {
     if (part === '' || part === '.' || part === '..') return true;
     if (i === 0 && DRIVE.test(part)) return true;
     const last = part.at(-1);
     return last !== '.' && !isPySpace(last) && !REWRITTEN_CHAR.test(part);
   });
+}
+
+/** Whether the path starts at a drive root or a UNC server and share. */
+export function isFullyQualified(path: string): boolean {
+  if (/^[A-Za-z]:[\\/]/u.test(path)) return true;
+  const unc = /^[\\/]{2}([^\\/]+)[\\/]([^\\/]+)/u.exec(path);
+  if (!unc) return false;
+  const [, server, share] = unc;
+  return server !== '?' && server !== '.' && server !== '..' && share !== '.' && share !== '..';
+}
+
+/** Checks the folder's Windows root, length and literal spelling without accessing the filesystem. */
+export function isFixedDir(dir: string): boolean {
+  return dir.length <= MAX_DIR_LENGTH && !dir.includes('\0') && !dir.includes('${') && isFullyQualified(dir) && hasStableParts(dir);
+}
+
+/** Checks new download and cookie folder spellings for expansion and sanitizer changes. */
+export function isSpelledAsIs(dir: string): boolean {
+  return !/[%$]/u.test(dir) && !dir.startsWith('~') && !/^[\\/]{2}[?.][\\/]/u.test(dir) && hasStableParts(dir);
 }
 
 /** `dir` located when it is not (and cannot be) the reserved folder; null otherwise. */
@@ -235,6 +252,40 @@ export function makeDownloadDir(dir: string, reserved: string, fs: MakeFs = node
   const now = plan(dir, reserved, fs);
   if (now === null || now.names.length > 0 || dirKey(now.real) !== dirKey(at)) return 'refused';
   return 'made';
+}
+
+/**
+ * Exclude the installer tree even via a junction or another drive spelling. Compare missing names
+ * under their nearest existing folder too. Stored destinations can contain literal $ and %.
+ */
+export function touchesToolDir(dir: string, binDir: string, fs: DirFs = nodeDirFs): boolean {
+  if (!isFixedDir(dir)) return true;
+  const tools = locate(binDir, fs);
+  const target = locate(dir, fs);
+  if (tools.kind === 'unknown' || target.kind === 'unknown') return true;
+  const root = realKey(tools);
+  const path = realKey(target);
+  if (path === root || path.startsWith(root + '\\')) return true;
+  if (target.dev !== tools.dev) return false;
+  if (target.ino === tools.ino) return tools.missing.every((part, i) => target.missing[i] === part);
+  if (tools.missing.length > 0) return false;
+
+  // A share or mapped drive can give a child a different final path. Walk its existing
+  // parents on this volume by ID. Never guess when an ancestor cannot be identified.
+  let at = target.real;
+  for (;;) {
+    const parent = win32.dirname(at);
+    if (at === parent) return false;
+    try {
+      const entry = fs.stat(parent);
+      if (!entry.isDirectory() || !entry.dev || !entry.ino) return true;
+      if (entry.dev !== tools.dev) return false;
+      if (entry.ino === tools.ino) return true;
+    } catch {
+      return true;
+    }
+    at = parent;
+  }
 }
 
 /** The files Fetchly's store writes in its data folder, with the staging copy `writeAtomic` renames over each. */

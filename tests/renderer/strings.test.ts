@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
+import { FOLDER_NOT_FIXED } from '../../src/main/extras';
 import { SHELL_STRINGS } from '../../src/main/shellStrings';
 import { AR } from '../../src/renderer/src/strings.ar';
 import { EN, S, setLanguage } from '../../src/renderer/src/strings';
@@ -102,4 +103,11 @@ it.each([
 ] as const)('C30 translates %s in both dictionaries', (key, ar) => {
   expect(EN.reasons).toHaveProperty([key], key);
   expect(AR.reasons).toHaveProperty([key], ar);
+});
+
+it('pins the fixed-folder start reason in English and Arabic', () => {
+  const reason = "Fetchly cannot use this download's folder; add the link again and choose a folder";
+  expect(FOLDER_NOT_FIXED).toBe(reason);
+  expect(EN.reasons).toHaveProperty([reason], reason);
+  expect(AR.reasons).toHaveProperty([reason], 'يتعذّر على Fetchly استخدام مجلد هذا التنزيل؛ أضف الرابط مرة أخرى واختر مجلدًا');
 });

@@ -1,6 +1,9 @@
+import { ytdlpEnvironment } from './ytdlp/environment';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { createWriteStream, existsSync, mkdirSync, renameSync, rmSync } from 'node:fs';
+import {
+  createWriteStream, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, renameSync, rmdirSync, rmSync, type BigIntStats,
+} from 'node:fs';
 import { join } from 'node:path';
 import { Readable, Transform, type Writable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
@@ -63,9 +66,17 @@ export const ARIA2_ZIP_SHA256 = '67d015301eef0b612191212d564c5bb0a14b5b9c4796b76
 const NAMES: BinName[] = ['yt-dlp', 'ffmpeg', 'aria2c'];
 const VERSION_FLAG: Record<BinName, string> = { 'yt-dlp': '--version', ffmpeg: '-version', aria2c: '--version' };
 
-function runVersion(name: BinName, path: string): Promise<string | null> {
+function runVersion(name: BinName, path: string, getWorkFolder?: () => string): Promise<string | null> {
   return new Promise((resolve) => {
-    execFile(path, [VERSION_FLAG[name]], { timeout: 10000, windowsHide: true }, (err, stdout) => {
+    if (!getWorkFolder) return resolve(null);
+    let cwd: string;
+    try {
+      cwd = getWorkFolder();
+    } catch {
+      return resolve(null);
+    }
+    const env = name === 'yt-dlp' ? ytdlpEnvironment() : process.env;
+    execFile(path, [VERSION_FLAG[name]], { cwd, env, timeout: 10000, windowsHide: true }, (err, stdout) => {
       const first = err ? '' : (stdout.split(/\r?\n/u)[0]?.trim() ?? '');
       resolve(first === '' ? null : first);
     });
@@ -85,12 +96,69 @@ function knownWriteFailure(name: BinName, err: unknown): Error | null {
   return null;
 }
 
-/** Removes a file and never throws: a failed cleanup must not hide the error that caused it. */
-function removeQuietly(path: string): void {
-  try {
-    rmSync(path, { force: true });
-  } catch {
-    // A leftover beats a thrown error that replaces the real one.
+function entryId(stat: BigIntStats, kind: 'directory' | 'file'): string {
+  if (!stat.dev || !stat.ino || !(kind === 'directory' ? stat.isDirectory() : stat.isFile())) {
+    throw Error('Cannot verify install staging entry');
+  }
+  return String(stat.dev) + ':' + String(stat.ino);
+}
+
+const exclusiveWrite = (path: string): Writable => createWriteStream(path, { flags: 'wx' });
+
+/** One attempt, on the same volume as the final rename. Never adopt a file on the strength of its name. */
+class InstallStage {
+  readonly dir: string;
+  private readonly id: string;
+  private readonly files = new Map<string, string>();
+
+  constructor(binDir: string) {
+    this.dir = mkdtempSync(join(binDir, 'install-'));
+    this.id = entryId(lstatSync(this.dir, { bigint: true }), 'directory');
+  }
+
+  private checkDirectory(): void {
+    if (entryId(lstatSync(this.dir, { bigint: true }), 'directory') !== this.id) throw Error('Install directory replaced');
+  }
+
+  open(path: string, create = exclusiveWrite): Writable {
+    this.checkDirectory();
+    const stream = create(path);
+    // Only an exclusive open succeeds here. Record the handle's ID, even if a later write fails.
+    stream.once('open', (fd: number) => {
+      try {
+        this.files.set(path, entryId(fstatSync(fd, { bigint: true }), 'file'));
+      } catch {
+        stream.destroy(Error('Cannot verify install file'));
+      }
+    });
+    return stream;
+  }
+
+  verified(path: string): string {
+    this.checkDirectory();
+    if (entryId(lstatSync(path, { bigint: true }), 'file') !== this.files.get(path)) throw Error('Install file replaced');
+    return path;
+  }
+
+  promote(path: string, destination: string): void {
+    renameSync(this.verified(path), destination);
+    this.files.delete(path);
+  }
+
+  cleanup(): void {
+    for (const path of this.files.keys()) {
+      try {
+        rmSync(this.verified(path));
+      } catch {
+        // A locked or replaced file stays behind. Never mask the original error.
+      }
+    }
+    try {
+      this.checkDirectory();
+      rmdirSync(this.dir);
+    } catch {
+      // Leave nonempty or unverified directories alone.
+    }
   }
 }
 
@@ -102,8 +170,15 @@ function removeQuietly(path: string): void {
 async function pipeTracked(
   source: Readable,
   middle: Transform[],
-  sink: Writable,
+  openSink: () => Writable,
 ): Promise<null | { side: 'read' | 'write' | null; error: unknown }> {
+  let sink: Writable;
+  try {
+    sink = openSink();
+  } catch (error) {
+    source.destroy();
+    return { side: 'write', error };
+  }
   let side: 'read' | 'write' | null = null;
   source.on('error', () => {
     side ??= 'read';
@@ -119,8 +194,8 @@ async function pipeTracked(
   }
 }
 
-/** Copies one named file out of a zip to `dest`. Nothing else in the archive touches the disk. */
-function extractMember(name: BinName, zipPath: string, member: string, dest: string): Promise<boolean> {
+/** Copies one named file out of a zip. Nothing else in the archive touches the disk. */
+function extractMember(name: BinName, zipPath: string, member: string, openSink: () => Writable): Promise<boolean> {
   return new Promise((resolve, reject) => {
     yauzl.open(zipPath, { lazyEntries: true }, (err, zip) => {
       if (err || !zip) return reject(err ?? new Error('cannot open archive'));
@@ -135,7 +210,7 @@ function extractMember(name: BinName, zipPath: string, member: string, dest: str
         found = true;
         zip.openReadStream(entry, (streamErr, stream) => {
           if (streamErr || !stream) return reject(streamErr ?? new Error('cannot read archive entry'));
-          pipeTracked(stream, [], createWriteStream(dest)).then((failure) => {
+          pipeTracked(stream, [], openSink).then((failure) => {
             zip.close();
             if (failure === null) return resolve(true);
             // Only a failed write gets the readable text; a damaged archive keeps its own error.
@@ -150,6 +225,7 @@ function extractMember(name: BinName, zipPath: string, member: string, dest: str
 }
 
 export interface BinariesOptions {
+  getWorkFolder?: () => string;
   fetchImpl?: typeof fetch;
   versionOf?: (name: BinName, path: string) => Promise<string | null>;
   aria2Sha256?: string;
@@ -170,9 +246,9 @@ export class Binaries {
     opts: BinariesOptions = {},
   ) {
     this.fetchImpl = opts.fetchImpl ?? fetch;
-    this.versionOf = opts.versionOf ?? runVersion;
+    this.versionOf = opts.versionOf ?? ((name, path) => runVersion(name, path, opts.getWorkFolder));
     this.aria2Sha256 = opts.aria2Sha256 ?? ARIA2_ZIP_SHA256;
-    this.createWrite = opts.createWrite ?? ((path) => createWriteStream(path));
+    this.createWrite = opts.createWrite ?? exclusiveWrite;
   }
 
   path(name: BinName): string {
@@ -224,31 +300,32 @@ export class Binaries {
       throw new Error(`the ${name} checksum is not pinned, so it cannot be verified`);
     }
     mkdirSync(this.binDir, { recursive: true });
-    const download = join(this.binDir, `${name}.download`);
-    const staged = join(this.binDir, `${name}.exe.new`);
+    const stage = new InstallStage(this.binDir);
+    const download = join(stage.dir, `${name}.download`);
+    const staged = join(stage.dir, `${name}.exe.new`);
 
     try {
-      const actual = await this.download(name, source.url, download, (pct) => onProgress(name, Math.min(99, pct)));
+      const actual = await this.download(name, source.url, () => stage.open(download, this.createWrite),
+        (pct) => onProgress(name, Math.min(99, pct)));
       const expected = source.checksumsUrl === null ? this.aria2Sha256 : await this.publishedChecksum(name, source);
       if (expected === null || expected.toLowerCase() !== actual) throw new ChecksumMismatch(name);
 
       if (source.member === null) {
-        renameSync(download, this.path(name));
+        stage.promote(download, this.path(name));
       } else {
-        if (!(await extractMember(name, download, source.member, staged))) {
+        if (!(await extractMember(name, stage.verified(download), source.member, () => stage.open(staged)))) {
           throw new Error(`${source.member} was not found in the ${name} archive`);
         }
-        renameSync(staged, this.path(name));
+        stage.promote(staged, this.path(name));
       }
       onProgress(name, 100);
     } finally {
-      removeQuietly(download);
-      removeQuietly(staged);
+      stage.cleanup();
     }
   }
 
   /** Streams the asset to disk and returns its SHA-256. */
-  private async download(name: BinName, url: string, dest: string, onPct: (pct: number) => void): Promise<string> {
+  private async download(name: BinName, url: string, openSink: () => Writable, onPct: (pct: number) => void): Promise<string> {
     const res = await this.get(name, url);
     if (!res.body) throw new Error(`could not download ${name}: empty answer`);
     const total = Number(res.headers.get('content-length') ?? 0);
@@ -263,7 +340,7 @@ export class Binaries {
       },
     });
     const source = Readable.fromWeb(res.body as unknown as WebReadableStream<Uint8Array>);
-    const failure = await pipeTracked(source, [measure], this.createWrite(dest));
+    const failure = await pipeTracked(source, [measure], openSink);
     if (failure !== null) {
       if (failure.side === 'read') throw new Error(`could not download ${name}: the connection was lost`, { cause: failure.error });
       if (failure.side === 'write') {

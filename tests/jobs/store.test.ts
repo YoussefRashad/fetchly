@@ -5,7 +5,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { DEFAULT_SETTINGS, normalizeSettings, Store } from '../../src/main/jobs/store';
 import { normalizeSettings as normalizeSettingsOfValidate } from '../../src/main/jobs/validate';
 import type { Group } from '../../src/shared/types';
-import { makeA3Job, makeJob, makeSettings } from '../helpers';
+import { makeA3Job, makeJob, makeSettings, unfixedFolders } from '../helpers';
 
 let dir: string;
 const DOWNLOADS = 'C:\\Users\\me\\Downloads';
@@ -641,4 +641,14 @@ describe('Store', () => {
     new Store(nested, DOWNLOADS).saveSnapshot({ jobs: [], groups: [] });
     expect(existsSync(join(nested, 'jobs.json'))).toBe(true);
   });
+});
+
+it.each(unfixedFolders)('loads a legacy %s job beside its healthy sibling and keeps the settings folder', (_label, folder) => {
+  const jobs = [makeJob({ dir: folder, state: 'paused', attempts: 2 }), makeJob({ dir })];
+  writeFileSync(join(dir, 'jobs.json'), JSON.stringify({ version: 1, jobs, groups: [] }));
+  writeFileSync(join(dir, 'settings.json'), JSON.stringify({ ...makeSettings(), downloadDir: folder }));
+  const loaded = new Store(dir, DOWNLOADS).load();
+  expect(loaded.recoveredCorrupt).toBeNull();
+  expect(loaded.snapshot).toEqual({ jobs, groups: [] });
+  expect(loaded.settings.downloadDir).toBe(folder);
 });

@@ -1,3 +1,4 @@
+import { systemTool } from './systemTool';
 import { execFile } from 'node:child_process';
 
 type Runner = (file: string, args: string[]) => Promise<void>;
@@ -42,7 +43,9 @@ const runPowerShell: Runner = (file, args) =>
  */
 export async function killStrays(binDir: string, run: Runner = runPowerShell): Promise<boolean> {
   try {
-    await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', strayKillScript(binDir)]);
+    const powershell = systemTool('powershell.exe');
+    if (!powershell) return false;
+    await run(powershell, ['-NoProfile', '-NonInteractive', '-Command', strayKillScript(binDir)]);
     return true;
   } catch {
     return false;

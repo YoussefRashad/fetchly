@@ -172,8 +172,9 @@ that is not a wire reply. See `critical-modules.md`, section 1.
   `getSettings`, `pairings`, `binaries`, `pickFolder` and `startupNotice` (`null` for a cancelled pick or no
   notice), and the four hand-off calls (`handoffTake` a `HandoffOffer` or `null`; `handoffShown`, `handoffDeclined`
   and `handoffClose` a boolean; a stale hand-off id is a raw `false`). `ErrorInfo` is `{ error, code?, detail? }`:
-  `error` is the English text, `code` an `ErrorCode`, `detail` the raw OS or tool message a detail code puts into
-  its text. `guarded()` in `src/main/ipc.ts` turns anything thrown into `{ ok: false }` (`describe`: `invalidLink`,
+  `error` is the English text, `code` an `ErrorCode`, and `detail` usually holds the raw OS or tool message.
+  The deletion preflight refusal below supplies its own localized detail.
+  `guarded()` in `src/main/ipc.ts` turns anything thrown into `{ ok: false }` (`describe`: `invalidLink`,
   `linkProblem` with the probe reason, else `unexpected` with the message as detail). Text without a code is still
   possible: install and yt-dlp update errors (`installBinaries`, `updateYtDlp`) stay English by design, an engine
   error status may carry none, and an unknown pairing-store refusal would be passed on as it is (`pairingRefusal`;
@@ -182,6 +183,23 @@ that is not a wire reply. See `critical-modules.md`, section 1.
   `reason`) and `ERROR_TEXT` the English text of every code that is not a `reason` (a `reason` code's `error` is
   the reason token), from which main builds those failures. Engine and server error statuses carry the same
   `code` (with `detail` or `port`).
+- Add and Settings save (`src/main/ipc.ts`) return `fail('chooseFolder')` for an unfixed destination, with
+  English text `Choose a download folder`. Add checks both the selected folder and any derived playlist folder.
+  A failed destination listing or a name allocation lookup error also returns `chooseFolder` before insertion.
+  Only an intentionally uncreated playlist child can use an empty listing on `ENOENT`.
+- Add also returns `chooseFolder` for destinations in the installer tree or of uncertain identity.
+  A stored job pointing there fails before launch with the existing folder reason. Remove with File
+  returns `folderNotFixed` and keeps the row. The Open Folder fallback requires a directory on disk.
+  A missing, unreadable or non-directory target returns `folderGone` without opening a shell path.
+- Remove with File keeps the row on `deleteFailed`. For a non-regular exact entry the detail is
+  `The selected item is not a regular file`. The window translates the whole refusal in Arabic.
+  Actual listing, lookup and removal errors retain their OS message, isolated in Arabic. An absent file
+  (`ENOENT`), a short alias alone or a different case-only file clears only the row.
+- For an unfixed stored folder, `openFolder` in `ipc.ts` returns `fail('folderNotFixed')` in any job state.
+  `openFile` checks for a done job with a file name first (`notFinished` otherwise). Remove with File checks
+  the folder only when deleting a done job's named file. `Queue.removeVerb` returns the failure through the
+  `job` IPC handler and keeps the row. All three refusals return `{ ok: false, code: 'folderNotFixed',
+  error: "Fetchly cannot use this download's folder" }`. The fixed code displays as `يتعذّر على Fetchly استخدام مجلد هذا التنزيل` in Arabic.
 - The window turns them into text in one place, `src/renderer/src/errors.ts` (`errorText`, `statusMessage`,
   `noticeText`), through `S.errors` in English and Arabic; `reason` codes go through `S.reasons`. A code the
   window does not know, or one missing its detail or port, shows the text as it came (English, inside one isolate
@@ -200,3 +218,7 @@ that is not a wire reply. See `critical-modules.md`, section 1.
 - Dialog errors: `<p className="error" role="alert">`.
 - Every failed or skipped item carries a reason (`Job.reason`; playlist entries `private`, `removed`,
   `unavailable`), shown as "failed: ..." or "skipped: ...". No silent failures.
+- Before sign-in, `composeExtras` (`src/main/extras.ts`) throws `ExtrasError(FOLDER_NOT_FIXED)` for an unfixed folder.
+  The queue writes `Fetchly cannot use this download's folder; add the link again and choose a folder` to `Job.reason`.
+  `queueLifecycle.ts` sends the failed job in `fetchly:changed`. The window's `reasonText` uses `S.reasons` to show
+  `يتعذّر على Fetchly استخدام مجلد هذا التنزيل؛ أضف الرابط مرة أخرى واختر مجلدًا` in Arabic.

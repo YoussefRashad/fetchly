@@ -1,6 +1,8 @@
+import { ytdlpEnvironment } from '../ytdlp/environment';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { readdirSync, rmSync, statSync } from 'node:fs';
-import { basename, join } from 'node:path';
+import { discardLeaf, finishedLeaf, sameRegularFile } from '../ownedLeaf';
+import { lstatSync, readdirSync, rmSync } from 'node:fs';
+import { join, win32 } from 'node:path';
 import type { WireCookie } from '../../shared/protocol';
 import type { Job } from '../../shared/types';
 import { GENERIC_FAILURE, UNSUPPORTED_SITE, WEB_PAGE } from '../appReason';
@@ -8,6 +10,7 @@ import { killTree } from '../killTree';
 import type { CookieFiles } from '../logins/cookieFile';
 import { safeClassify } from '../logins/safeReason';
 import type { ProbeHeaders } from '../probe';
+import { isFixedDir, isFullyQualified } from '../reservedDir';
 import { downloadArgs, heightProbeArgs, plainFileArgs } from '../ytdlp/args';
 import { classifyError, parseLine, parseProbe, type Classified } from '../ytdlp/parse';
 import type { Engine, EngineEvent, EngineListener, StartContext } from './engine';
@@ -19,6 +22,8 @@ export interface Exe {
 }
 
 export interface MediaEngineOptions {
+  getWorkFolder?: () => string;
+  deferRelease?: (callback: () => void) => void;
   /** Time limit of the height check before a Best download (ms). Default 30000. */
   probeTimeoutMs?: number;
   /** How long stop() waits for the process to end before it gives up (ms). Default 10000. */
@@ -39,7 +44,8 @@ export interface MediaEngineOptions {
 
 interface Running {
   /** The process that runs now: the height check first, then the download. */
-  child: ChildProcess;
+  child: ChildProcess | null;
+  releaseWithoutChild(): void;
   /** The pending stop. While set, the job's events are suppressed. */
   stopping: Promise<void> | null;
   /** Resolves when the engine released the job. */
@@ -60,28 +66,83 @@ const PROBE_OUTPUT_CAP = 64 * 1024 * 1024;
 const STOP_UNCONFIRMED = 'could not confirm that the download stopped';
 
 /** After `<baseName>`, the rest of a name yt-dlp gives to data that is not a finished download. */
-const PARTIAL_RESTS = [
-  /^\.(?:f\d+\.)?[a-z0-9]{1,5}(?:\.part(?:-Frag\d+(?:\.part)?)?|\.ytdl|\.part\.ytdl)$/iu,
-  /^\.f\d+\.[a-z0-9]{1,5}$/iu,
-];
+const PARTIAL_REST = /^\.((?:f\d+\.)?)([a-z0-9]{1,5})(\.part(?:-Frag\d+(?:\.part)?)?|\.ytdl|\.part\.ytdl)$/iu;
+const STREAM_REST = /^\.(f\d+\.)([a-z0-9]{1,5})$/iu;
 
-/** After `<baseName>`, the rest of a finished download's name. */
+/** Extensions eligible for the folder scan when yt-dlp reports no path. */
 const FINISHED_REST = /^\.(?:mp4|mkv|webm|m4a|mp3|opus|ogg|flac|wav|mov)$/iu;
 
-/** True when `fileName` begins with `baseName`, ignoring letter case (Windows names). */
+/** Directory listings may contain a case variant of the job's base. */
 function startsWithBase(fileName: string, baseName: string): boolean {
   return fileName.length > baseName.length && fileName.slice(0, baseName.length).toLowerCase() === baseName.toLowerCase();
 }
 
-/**
- * True when `fileName` is partial data of the job named `baseName`: a stream, a `.part`
- * (with its fragments) or a `.ytdl` file. Ignores letter case. The name of another job that
- * extends this one (`Clip.extra.mp4.part` for `Clip`) is not accepted.
- */
+/** A reported file must be in the job's folder and have its base name plus one extension. */
+function matchesReportedFile(job: MediaJob, path: string): boolean {
+  if (!isFullyQualified(path) || /[\\/]$/u.test(path)) return false;
+  const dir = win32.dirname(path);
+  if (dir === path || win32.resolve(dir) !== win32.resolve(job.dir)) return false;
+  const name = win32.basename(path);
+  return name.startsWith(job.baseName) && /^\.(?:[A-Za-z0-9]{1,10}|unknown_video)$/u.test(name.slice(job.baseName.length));
+}
+
+function partialRest(rest: string): RegExpExecArray | null {
+  return PARTIAL_REST.exec(rest) ?? STREAM_REST.exec(rest);
+}
+
+/** Selects partial-name candidates. Cleanup also checks spelling, identity and ambiguity. */
 export function isPartialOf(fileName: string, baseName: string): boolean {
   if (!startsWithBase(fileName, baseName)) return false;
-  const rest = fileName.slice(baseName.length);
-  return PARTIAL_RESTS.some((r) => r.test(rest));
+  return partialRest(fileName.slice(baseName.length)) !== null;
+}
+
+/** Selects expected names, rejecting ambiguous extension spellings before cleanup or adoption. */
+function ownedNames(dir: string, base: string, names: string[], partial: boolean): string[] {
+  const groups = new Map<string, { expected: string; listed: string[] }>();
+  for (const name of names) {
+    if (!startsWithBase(name, base)) continue;
+    const rest = name.slice(base.length);
+    let prefix = '';
+    let extension: string;
+    let marker = '';
+    if (partial) {
+      const match = partialRest(rest);
+      if (!match) continue;
+      prefix = match[1]!;
+      extension = match[2]!.toLowerCase();
+      marker = match[3] ?? '';
+    } else {
+      if (!FINISHED_REST.test(rest)) continue;
+      extension = rest.slice(1).toLowerCase();
+    }
+    const groupKey = name.slice(0, base.length) + '.' + prefix + extension + marker;
+    const group = groups.get(groupKey);
+    if (group) group.listed.push(name);
+    else {
+      const expected = base + '.' + prefix.toLowerCase() + extension + marker.toLowerCase().replace('-frag', '-Frag');
+      groups.set(groupKey, { expected, listed: [name] });
+    }
+  }
+
+  const owned = new Set<string>();
+  const ambiguous = new Set<string>();
+  for (const { expected, listed } of groups.values()) {
+    const first = listed[0]!;
+    try {
+      if (!listed.every(name => name === first || sameRegularFile(dir, first, name))) {
+        for (const name of listed) ambiguous.add(name);
+        continue;
+      }
+      const regular = listed.includes(expected)
+        ? lstatSync(join(dir, expected), { bigint: true }).isFile()
+        : sameRegularFile(dir, expected, first);
+      if (regular) owned.add(expected);
+    } catch {
+      // A group whose identity cannot be proved is unsafe even if another spelling matches.
+      for (const name of listed) ambiguous.add(name);
+    }
+  }
+  return [...owned].filter(name => !ambiguous.has(name));
 }
 
 const byLowerCase = (a: string, b: string): number => {
@@ -110,7 +171,7 @@ function classify(stderr: string, cookies: readonly WireCookie[] | null): Classi
   return cookies === null ? classifyError(stderr) : safeClassify(stderr);
 }
 
-/** A5 C24: a cookie file that could not be written, or a cookie process that could not be spawned. */
+/** A signed-in launch could not prepare its work folder or cookie file, or spawn the process. */
 const COOKIE_START_FAILED = { outcome: 'failed', reason: GENERIC_FAILURE, retryable: true } as const;
 
 /** The height a height check reports: a number, null for none, or 'unreadable'. */
@@ -136,7 +197,7 @@ export class MediaEngine implements Engine {
   constructor(
     private readonly ytdlp: Exe,
     private readonly ffmpegPath: string,
-    opts: MediaEngineOptions = {},
+    private readonly opts: MediaEngineOptions = {},
   ) {
     this.probeTimeoutMs = opts.probeTimeoutMs ?? 30000;
     this.stopTimeoutMs = opts.stopTimeoutMs ?? 10000;
@@ -156,6 +217,7 @@ export class MediaEngine implements Engine {
    * the check is ended and the job downloads with no known height (no `probed`, no error).
    * A5: a start with cookies gives each yt-dlp process its own cookie file (C24); a `file` job runs in plain-file mode,
    * only with a file name and a one-shot sign-in (C25).
+   * A synchronous cookie-free spawn failure releases the job with a non-retryable error.
    */
   start(job: Job, ctx: StartContext): void {
     /** What runs once the engine owns the job; null when this engine cannot run it. */
@@ -184,7 +246,8 @@ export class MediaEngine implements Engine {
     let resolveReleased!: () => void;
     let released = false;
     const entry: Running = {
-      child: undefined as unknown as ChildProcess, // set by the spawn below, before anything can read it
+      child: null,
+      releaseWithoutChild: () => release(null),
       stopping: null,
       released: new Promise((r) => (resolveReleased = r)),
     };
@@ -212,6 +275,10 @@ export class MediaEngine implements Engine {
     const entry = this.running.get(jobId);
     if (!entry) return Promise.resolve();
     if (entry.stopping !== null) return entry.stopping;
+    if (entry.child === null) {
+      entry.releaseWithoutChild();
+      return entry.released;
+    }
 
     const stopping = new Promise<void>((resolve, reject) => {
       const timer = setTimeout(() => {
@@ -228,32 +295,24 @@ export class MediaEngine implements Engine {
     return stopping;
   }
 
-  /**
-   * Stops the job, then deletes exactly its partial files. Rejects, deleting nothing, when the stop fails. A plain-file
-   * job's partial files are exactly `<fileName>.part` and `<fileName>.ytdl` (C27).
-   */
   async discard(job: Job): Promise<void> {
     await this.stop(job.id);
-    if (job.kind === 'file') {
-      if (job.fileName === null) return;
-      for (const name of [`${job.fileName}.part`, `${job.fileName}.ytdl`]) {
-        try {
-          rmSync(join(job.dir, name), { force: true });
-        } catch {
-          // A file still locked by a dying process is left behind rather than failing the cancel.
-        }
-      }
-      return;
-    }
-    if (job.baseName === null) return;
+    // Leave partials behind if cleanup could delete another folder's files.
+    if (!isFixedDir(job.dir)) return;
     let names: string[];
     try {
       names = readdirSync(job.dir);
     } catch {
-      return; // the folder is gone, so there is nothing to clean
+      return; // Cleanup is best effort after a confirmed stop.
     }
-    for (const name of names) {
-      if (!isPartialOf(name, job.baseName)) continue;
+    if (job.kind === 'file') {
+      if (job.fileName !== null) {
+        for (const suffix of ['.part', '.ytdl']) discardLeaf(job.dir, job.fileName + suffix, names);
+      }
+      return;
+    }
+    if (job.baseName === null) return;
+    for (const name of ownedNames(job.dir, job.baseName, names, true)) {
       try {
         rmSync(join(job.dir, name), { force: true });
       } catch {
@@ -263,22 +322,32 @@ export class MediaEngine implements Engine {
   }
 
   /** Starts yt-dlp. It carries header values on its command line, so no shell ever reads that line (plan 3.3). */
-  private spawnYtdlp(args: string[]): ChildProcess {
+  private spawnYtdlp(args: string[], cwd: string | undefined): ChildProcess {
     return spawn(this.ytdlp.command, [...this.ytdlp.prefixArgs, ...args], {
       shell: false,
       windowsHide: true,
+      cwd,
       stdio: ['ignore', 'pipe', 'pipe'],
       // Paths and titles must come back as UTF-8, whatever the console code page is.
-      env: { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1' },
+      env: { ...ytdlpEnvironment(), PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1' },
     });
   }
 
+  /** A work-folder failure releases on a later turn, unless stop already released the job. */
+  private launchFolder(jobId: string, entry: Running, release: Release, signedIn: boolean): string | undefined | null {
+    try {
+      return this.opts.getWorkFolder?.();
+    } catch {
+      entry.child = null;
+      const failure = signedIn ? COOKIE_START_FAILED : { outcome: 'failed', reason: GENERIC_FAILURE, retryable: false } as const;
+      (this.opts.deferRelease ?? setImmediate)(() => release({ jobId, type: 'error', ...failure }));
+      return null;
+    }
+  }
+
   /**
-   * Starts one yt-dlp process of a start and makes it the entry's child. With no cookies: spawnYtdlp, as before A5.
-   * With cookies (C18, C24): first a cookie file of its own (synchronously, so a stop right after start finds the
-   * child); no `cookieFiles`, a failed write or a synchronous spawn throw releases the job with GENERIC_FAILURE
-   * (retryable) and returns null, the file already removed. The file is removed at the process's `close`, or at once on
-   * an `error` with no pid; never read back. No `close` at all leaves it to the `tmp/` sweep.
+   * Records the child on success. A synchronous spawn failure releases immediately, retryably only with cookies.
+   * A work-folder failure defers release. Signed-in launches remove their cookie file on spawn failure or close.
    */
   private launch(
     jobId: string,
@@ -288,14 +357,20 @@ export class MediaEngine implements Engine {
     args: (cookieFile: string | null) => string[],
   ): ChildProcess | null {
     if (cookies === null) {
-      const child = this.spawnYtdlp(args(null));
-      entry.child = child;
-      return child;
+      const cwd = this.launchFolder(jobId, entry, release, false);
+      if (cwd === null) return null;
+      try {
+        entry.child = this.spawnYtdlp(args(null), cwd);
+        return entry.child;
+      } catch {
+        release({ jobId, type: 'error', outcome: 'failed', reason: GENERIC_FAILURE, retryable: false });
+        return null;
+      }
     }
     return this.launchSignedIn(jobId, entry, release, cookies, args);
   }
 
-  /** launch for a process given cookies: its own cookie file first (see launch). */
+  /** Each signed-in process gets its own cookie file after the working folder is ready. */
   private launchSignedIn(
     jobId: string,
     entry: Running,
@@ -303,6 +378,8 @@ export class MediaEngine implements Engine {
     cookies: readonly WireCookie[],
     args: (cookieFile: string) => string[],
   ): ChildProcess | null {
+    const cwd = this.launchFolder(jobId, entry, release, true);
+    if (cwd === null) return null;
     const failed = (): null => {
       release({ jobId, type: 'error', ...COOKIE_START_FAILED });
       return null;
@@ -323,7 +400,7 @@ export class MediaEngine implements Engine {
     };
     let child: ChildProcess;
     try {
-      child = this.spawnYtdlp(args(path));
+      child = this.spawnYtdlp(args(path), cwd);
     } catch {
       remove();
       return failed();
@@ -438,7 +515,8 @@ export class MediaEngine implements Engine {
         quality: job.quality,
         preferMp4Max1080: ctx.settings.preferMp4Max1080,
         subtitleLangs: job.subtitleLangs,
-        dir: job.dir,
+        // Resolve the output folder before launching yt-dlp in its work folder.
+        dir: win32.resolve(job.dir),
         baseName: job.baseName,
         ffmpegPath: this.ffmpegPath,
         rateLimitBytes: ctx.rateLimitBytes,
@@ -489,8 +567,13 @@ export class MediaEngine implements Engine {
       if (stdoutBuf !== '') onLine(stdoutBuf);
       if (entry.stopping !== null) return release(null);
       if (code !== 0) return release({ jobId: job.id, type: 'error', ...classify(stderr, cookies) });
-      const done = file ?? this.findFinished(job);
-      if (done) return release({ jobId: job.id, type: 'done', fileName: basename(done.path), actualHeight: done.height });
+      if (file === null) file = this.findFinished(job);
+      else if (!matchesReportedFile(job, file.path)) file = null;
+      else {
+        const leaf = finishedLeaf(job.dir, win32.basename(file.path));
+        file = leaf === null ? null : { path: join(job.dir, leaf), height: file.height };
+      }
+      if (file) return release({ jobId: job.id, type: 'done', fileName: win32.basename(file.path), actualHeight: file.height });
       release({ jobId: job.id, type: 'error', outcome: 'failed', reason: 'finished without a file', retryable: false });
     });
   }
@@ -509,7 +592,14 @@ export class MediaEngine implements Engine {
       return;
     }
     const child = this.launchSignedIn(job.id, entry, release, cookies, (cookieFile) =>
-      plainFileArgs({ url: job.url, dir: job.dir, fileName, cookieFile, rateLimitBytes: ctx.rateLimitBytes, headers: headersOf(ctx) }),
+      plainFileArgs({
+        url: job.url,
+        dir: win32.resolve(job.dir),
+        fileName,
+        cookieFile,
+        rateLimitBytes: ctx.rateLimitBytes,
+        headers: headersOf(ctx),
+      }),
     );
     if (child === null) return;
 
@@ -552,21 +642,15 @@ export class MediaEngine implements Engine {
         if (c.reason === UNSUPPORTED_SITE) return release({ jobId: job.id, type: 'error', outcome: 'failed', reason: WEB_PAGE, retryable: false });
         return release({ jobId: job.id, type: 'error', ...c });
       }
-      let saved: boolean;
-      try {
-        saved = statSync(join(job.dir, fileName)).isFile();
-      } catch {
-        saved = false; // gone, or never written
-      }
-      if (saved) return release({ jobId: job.id, type: 'done', fileName, actualHeight: null });
+      const saved = finishedLeaf(job.dir, fileName);
+      if (saved) return release({ jobId: job.id, type: 'done', fileName: saved, actualHeight: null });
       release({ jobId: job.id, type: 'error', outcome: 'failed', reason: 'finished without a file', retryable: false });
     });
   }
 
   /**
    * yt-dlp exits cleanly without printing a path when the file was already downloaded.
-   * Only a regular file named exactly `<baseName>.<ext>` with a media extension counts
-   * (letter case ignored); of several, the first by lower-cased name.
+   * Takes the first eligible regular file by lower-cased name.
    */
   private findFinished(job: MediaJob): { height: number | null; path: string } | null {
     let names: string[];
@@ -575,18 +659,9 @@ export class MediaEngine implements Engine {
     } catch {
       return null; // the folder is gone
     }
-    const candidates = names
-      .filter((n) => startsWithBase(n, job.baseName) && FINISHED_REST.test(n.slice(job.baseName.length)))
-      .sort(byLowerCase);
-    for (const name of candidates) {
-      const path = join(job.dir, name);
-      try {
-        if (statSync(path).isFile()) return { height: null, path };
-      } catch {
-        // gone since the listing
-      }
-    }
-    return null;
+    const candidates = ownedNames(job.dir, job.baseName, names, false).sort(byLowerCase);
+    const first = candidates[0];
+    return first === undefined ? null : { height: null, path: join(job.dir, first) };
   }
 
   private emit(ev: EngineEvent): void {

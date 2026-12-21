@@ -20,7 +20,13 @@ No credentials are used.
 - SHA-256 is computed while streaming and compared before anything is extracted; a mismatch throws
   `ChecksumMismatch`.
 - From a zip, yauzl extracts only the one named file.
-- The result is staged (`<name>.download`, `<name>.exe.new`) and renamed into `%APPDATA%\fetchly\bin`.
+- Each attempt creates a private `install-*` directory in `%APPDATA%\fetchly\bin`. Downloads and extracted
+  files use exclusive creation. Before a rename or cleanup, Fetchly checks the directory and the files
+  against the nonzero volume and file IDs captured at creation. Cleanup leaves unknown entries alone,
+  removes only empty staging directories and preserves the original error. A later attempt gets a fresh path.
+- Existing `<name>.download` and `<name>.exe.new` files in the root of `bin` remain untouched.
+  Add and engine start reserve the tool directory and its descendants, including aliases.
+  Checks run by path, so a concurrent replacement after the last check remains possible.
 - Installs run one at a time through a promise chain that never rejects.
 - The installed version is checked with `-version` (10 s timeout).
 

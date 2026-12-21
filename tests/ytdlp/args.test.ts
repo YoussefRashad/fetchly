@@ -1,10 +1,11 @@
-import { join } from 'node:path';
-import { cookieRunArgs, plainFileArgs } from '../../src/main/ytdlp/args';
+import { win32 } from 'node:path';
+import { cookieRunArgs, inFolder, literalTemplate, plainFileArgs } from '../../src/main/ytdlp/args';
 import { describe, expect, it } from 'vitest';
 import type { ProbeHeaders } from '../../src/main/probe';
 import { downloadArgs, FILE_PREFIX, headerArgs, heightProbeArgs, probeArgs, PROGRESS_PREFIX } from '../../src/main/ytdlp/args';
 import { reduceReferer } from '../../src/shared/protocol';
 import type { Quality } from '../../src/shared/types';
+import { expandPath, outputName, type Env } from './ytdlpModel';
 
 const URL = 'https://example.com/watch?v=1';
 
@@ -32,15 +33,165 @@ function valueOf(args: string[], flag: string): string | undefined {
 // `<=?` also keeps a format whose height is unknown; a known height stays capped.
 const AVC_1080 = 'bv*[height<=?1080][vcodec^=avc1]+ba[acodec^=mp4a]/bv*[height<=?1080]+ba/b[height<=?1080]';
 
+it('reproduces the Windows yt-dlp filename probe rows for -o and -P', () => {
+  const env = { FOO: 'EXPANDED', USERPROFILE: 'C:\\Users\\me', USERNAME: 'me' };
+  const field = '%(fetchly_nothing|)s';
+  const pair = field + field;
+  const rows: [string, string][] = [
+    ['a $FOO b.%(ext)s', 'C:\\out\\a EXPANDED b.mp4'],
+    ['a ${FOO} b.%(ext)s', 'C:\\out\\a EXPANDED b.mp4'],
+    ['a $$FOO b.%(ext)s', 'C:\\out\\a $EXPANDED b.mp4'],
+    ['a $$ b.%(ext)s', 'C:\\out\\a $$ b.mp4'],
+    ['a %FOO% b.%(ext)s', 'C:\\out\\a EXPANDED b.mp4'],
+    ['a %%FOO%% b.%(ext)s', 'C:\\out\\a %FOO% b.mp4'],
+    ['a %x $FOO b.%(ext)s', 'C:\\out\\a %x $FOO b.mp4'],
+    ['a $ FOO b.%(ext)s', 'C:\\out\\a $ FOO b.mp4'],
+    ["a'b $FOO.%(ext)s", "C:\\out\\a'b $FOO.mp4"],
+    ['~foo.%(ext)s', 'C:\\Users\\foo.mp4'],
+    ['a $' + pair + 'FOO b.%(ext)s', 'C:\\out\\a $FOO b.mp4'],
+    ['a $' + field + 'x %%FOO%% b.%(ext)s', 'C:\\out\\a $x %EXPANDED% b.mp4'],
+    ['a $' + pair + 'x %%FOO%% b.%(ext)s', 'C:\\out\\a $x %FOO% b.mp4'],
+    [pair + '~foo.%(ext)s', 'C:\\out\\~foo.mp4'],
+    // Skip both subtitle:x rows. yt-dlp parses a typed template in the first and cleans ':' to '#' in the second.
+  ];
+  for (const [template, expected] of rows) {
+    expect(win32.resolve(expandPath('C:/out', env), outputName(template, 'mp4', env)), template).toBe(expected);
+  }
+
+  const absoluteRows: [string, string][] = [
+    [pair + 'C:\\o\\a $' + pair + 'FOO b.%(ext)s', 'C:\\o\\a $FOO b.mp4'],
+    [pair + 'C:\\o\\~x.%(ext)s', 'C:\\o\\~x.mp4'],
+    [pair + "C:\\o\\it's $" + pair + 'FOO %%FOO%% b.%(ext)s', "C:\\o\\it's $FOO %FOO% b.mp4"],
+  ];
+  for (const [template, expected] of absoluteRows) {
+    expect(win32.resolve(outputName(template, 'mp4', env)), template).toBe(expected);
+  }
+
+  const pathRows: [string, string][] = [
+    ['C:/o/$FOO', 'C:\\o\\EXPANDED\\x.mp4'],
+    ['C:/o/%FOO%', 'C:\\o\\EXPANDED\\x.mp4'],
+    ['C:/o/$$FOO', 'C:\\o\\$FOO\\x.mp4'],
+    ['C:/o/%%FOO%%', 'C:\\o\\%FOO%\\x.mp4'],
+    ["C:/o/a'b/$FOO", "C:\\o\\a'b\\$FOO\\x.mp4"],
+    ['C:/o/a%b', 'C:\\o\\a%b\\x.mp4'],
+  ];
+  for (const [folder, expected] of pathRows) {
+    expect(win32.resolve(expandPath(folder, env), 'x.mp4'), folder).toBe(expected);
+  }
+});
+
+it('expands ~ using non-empty HOME before USERPROFILE', () => {
+  const env = { HOME: 'D:\\home', USERPROFILE: 'C:\\profile' };
+  expect(expandPath('~\\Clip', env)).toBe('D:\\home\\Clip');
+  expect(expandPath('~\\Clip', { ...env, HOME: '' })).toBe('C:\\profile\\Clip');
+});
+
+const roundTripEnv: Env = {
+  FOO: 'EXPANDED', TEMP: 'C:\\T$x%y', a: 'A\\', F: 'F%', a_1: 'X', USERPROFILE: 'C:\\Users\\me', USERNAME: 'me',
+};
+const adversarialNames = [
+  '$', 'x$', '$$', '${', '${a}', '$1', '$_', '$-', "'$a'", "'$a", '$%', '%$', '%%%', '~',
+  'a~', '~\\x', '%a%', "a'b'$a", '$TEMP', '%TEMP%', '$a_1', '~me', 'subtitle:x', 'a %x $FOO b',
+];
+
+function mulberry32(seed: number): () => number {
+  return () => {
+    seed = (seed + 0x6D2B79F5) >>> 0;
+    let value = Math.imul(seed ^ (seed >>> 15), seed | 1);
+    value ^= value + Math.imul(value ^ (value >>> 7), value | 61);
+    return ((value ^ (value >>> 14)) >>> 0) / 0x100000000;
+  };
+}
+
+describe('literalTemplate', () => {
+  it('emits the pinned templates for a dollar, a percent, a leading tilde and empty text', () => {
+    expect(literalTemplate("$TEMP")).toBe("%(fetchly_nothing|)s%(fetchly_nothing|)s$%(fetchly_nothing|)s%(fetchly_nothing|)sTEMP");
+    expect(literalTemplate("100%")).toBe("%(fetchly_nothing|)s%(fetchly_nothing|)s100%%");
+    expect(literalTemplate("~x")).toBe("%(fetchly_nothing|)s%(fetchly_nothing|)s~x");
+    expect(literalTemplate("")).toBe("%(fetchly_nothing|)s%(fetchly_nothing|)s");
+  });
+
+  function checkRoundTrip(name: string): void {
+    const template = literalTemplate(name);
+    expect(outputName(template + '.%(ext)s', 'mp4', roundTripEnv), name).toBe(name + '.mp4');
+    expect(outputName(template, 'zip', roundTripEnv), name).toBe(name);
+  }
+
+  it('round-trips adversarial names with and without an extension field', () => {
+    for (const name of adversarialNames) checkRoundTrip(name);
+  });
+
+  it('round-trips 2000 seeded strings with and without an extension field', () => {
+    const random = mulberry32(0x5EED);
+    const alphabet = "$%'~{}()|saFO\\_-1é ";
+    for (let sample = 0; sample < 2000; sample++) {
+      const length = Math.floor(random() * 13);
+      let name = '';
+      for (let i = 0; i < length; i++) name += alphabet.charAt(Math.floor(random() * alphabet.length));
+      checkRoundTrip(name);
+    }
+  });
+});
+
+describe('inFolder', () => {
+  it.each([
+    ['D:\\Dl', 'D:\\Dl\\Clip'],
+    ['D:\\', 'D:\\Clip'],
+    ['D:/Dl/', 'D:/Dl/Clip'],
+    ['\\\\server\\share', '\\\\server\\share\\Clip'],
+    ['\\\\files', '\\\\files\\Clip'],
+  ])('preserves the spelling of %s when adding a name', (dir, expected) => {
+    expect(inFolder(dir, 'Clip')).toBe(expected);
+  });
+});
+
+describe('builder output templates', () => {
+  const folders = ['D:\\Dl', 'D:\\%TEMP%\\x', 'D:\\$TEMP', "D:\\it's\\$a", 'D:\\'];
+  const acceptedNames = adversarialNames.filter(name => name !== '~\\x' && name !== 'subtitle:x');
+
+  it.each([
+    ['\\\\files', '\\\\files\\Clip'],
+    ['\\\\server\\share', '\\\\server\\share\\Clip'],
+    ['D:\\', 'D:\\Clip'],
+  ])('pins the media and plain-file -o values for %s', (dir, expectedPath) => {
+    const expected = '%(fetchly_nothing|)s%(fetchly_nothing|)s' + expectedPath;
+    const media = build({ kind: 'best' }, { dir, baseName: 'Clip' });
+    const plain = plainFileArgs({ url: URL, dir, fileName: 'Clip', cookieFile: 'temporary path', headers: null, rateLimitBytes: null });
+    expect(valueOf(media, '-o')).toBe(expected + '.%(ext)s');
+    expect(valueOf(plain, '-o')).toBe(expected);
+  });
+
+  it.each(['downloadArgs', 'plainFileArgs'] as const)('%s round-trips the folder and every accepted name', builder => {
+    for (const dir of folders) {
+      for (const name of acceptedNames) {
+        const media = builder === 'downloadArgs';
+        const args = media ? build({ kind: 'best' }, { dir, baseName: name }) :
+          plainFileArgs({ url: URL, dir, fileName: name, cookieFile: 'temporary path', headers: null, rateLimitBytes: null });
+        const template = valueOf(args, '-o');
+        if (template === undefined) throw new Error(builder + ' omitted -o for ' + name);
+        const path = inFolder(dir, name);
+        expect(outputName(template, media ? 'mp4' : 'zip', roundTripEnv), path).toBe(media ? path + '.mp4' : path);
+      }
+    }
+  });
+});
+
 describe('probeArgs', () => {
   it('asks for flat JSON, url after --', () => {
-    expect(probeArgs(URL, null)).toEqual(['-J', '--flat-playlist', '--no-warnings', '--', URL]);
+    expect(probeArgs(URL, null)).toEqual(['-J', '--flat-playlist', '--no-warnings', '--ignore-config', '--', URL]);
   });
+});
+
+it.each([null, 'cookie jar'])('probeArgs ignores user config exactly once with cookieFile %s', path => {
+  expect(probeArgs(URL, null, path).filter(arg => arg === '--ignore-config')).toHaveLength(1);
 });
 
 describe('heightProbeArgs', () => {
   it('asks for the full JSON of one video, url after --', () => {
-    expect(heightProbeArgs(URL, null)).toEqual(['-J', '--no-playlist', '--no-warnings', '--', URL]);
+    expect(heightProbeArgs(URL, null)).toEqual(['-J', '--no-playlist', '--no-warnings', '--ignore-config', '--', URL]);
+  });
+  it.each([null, 'temporary path'])('passes --ignore-config exactly once with cookieFile %s', path => {
+    expect(heightProbeArgs(URL, null, path).filter(arg => arg === '--ignore-config')).toHaveLength(1);
   });
 });
 
@@ -136,13 +287,13 @@ describe('downloadArgs options', () => {
   });
 
   it('writes into the folder under the given base name', () => {
-    expect(valueOf(args, '-P')).toBe('D:\\Dl');
-    expect(valueOf(args, '-o')).toBe('03 - Intro.%(ext)s');
+    expect(args).not.toContain('-P');
+    expect(valueOf(args, '-o')).toBe("%(fetchly_nothing|)s%(fetchly_nothing|)sD:\\Dl\\03 - Intro.%(ext)s");
     expect(valueOf(args, '--ffmpeg-location')).toBe('C:\\bin\\ffmpeg.exe');
   });
 
   it('escapes percent signs of the title in the output template', () => {
-    expect(valueOf(build({ kind: 'best' }, { baseName: '100% real' }), '-o')).toBe('100%% real.%(ext)s');
+    expect(valueOf(build({ kind: 'best' }, { baseName: "100% real" }), '-o')).toBe("%(fetchly_nothing|)s%(fetchly_nothing|)sD:\\Dl\\100%% real.%(ext)s");
   });
 
   it('asks for machine-readable progress and the final path', () => {
@@ -400,8 +551,15 @@ describe('C19a/C25 process argv', () => {
   // PLAN-QUESTION: C19a calls this an optional cookie path in DownloadOptions. C25 names the option cookieFile.
   const cookieFile = 'temporary path';
   const common = ['--cookies', cookieFile, '--ignore-config', '--no-cache-dir'];
-  const plain = { url: URL, dir: '100% dir', fileName: '50%.zip', rateLimitBytes: 42, headers, cookieFile };
+  const plain = { url: URL, dir: "D:\\100% dir", fileName: '50%.zip', rateLimitBytes: 42, headers, cookieFile };
   it('gives exactly the shared flags', () => expect(cookieRunArgs(cookieFile)).toEqual(common));
+  it.each([null, cookieFile])('downloadArgs passes --ignore-config exactly once with cookieFile %s', path => {
+    const args = build({ kind: 'best' }, { cookieFile: path });
+    expect(args.filter(arg => arg === '--ignore-config')).toHaveLength(1);
+  });
+  it('plainFileArgs passes --ignore-config exactly once', () => {
+    expect(plainFileArgs(plain).filter(arg => arg === '--ignore-config')).toHaveLength(1);
+  });
   it.each(['probe', 'height', 'download', 'plain'])('sets only the intended flags on %s', kind => {
     const download = kind === 'download';
     const args = kind === 'plain' ? plainFileArgs(plain) : download ? build({ kind: 'best' }, { headers, cookieFile }) :
@@ -414,7 +572,7 @@ describe('C19a/C25 process argv', () => {
   it('plain-file output is literal, resumable and uses the generic extractor', () => {
     const args = plainFileArgs(plain);
     const expected = {
-      '-o': join(plain.dir, plain.fileName).replaceAll('%', '%%'), '--limit-rate': '42',
+      '-o': "%(fetchly_nothing|)s%(fetchly_nothing|)sD:\\100%% dir\\50%%.zip", '--limit-rate': '42',
       '--retries': '3', '--use-extractors': 'generic', '--fixup': 'never'
     };
     for (const [key, value] of Object.entries(expected)) expect(valueOf(args, key)).toBe(value);

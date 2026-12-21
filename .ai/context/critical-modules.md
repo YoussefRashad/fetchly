@@ -188,11 +188,15 @@ Invariants: atomic writes; strict validation from known keys; an invalid file is
 ## 3. Tool downloads and process supervision
 
 Files: `src/main/binaries.ts`, `src/main/strays.ts`, `src/main/toolGate.ts`, `src/main/engines/*`,
-`src/main/engineHost.ts`. Details: `docs/integrations/`.
+`src/main/engineHost.ts`, `src/main/workFolder.ts`. Details: `docs/integrations/`.
 
 Invariants:
 - Tools come only from their GitHub release pages and are SHA-256 checked before extraction (aria2 against the
   pinned `ARIA2_ZIP_SHA256`; an empty value refuses the install). Installs are serialized.
+- Fetchly resolves PowerShell and taskkill under the inherited drive-rooted `SystemRoot`. It avoids
+  launching either by name. A missing or invalid root prevents stray cleanup and uses direct child kill
+  for termination. Every yt-dlp launch disables plugins and uses a verified work directory. An identity
+  mismatch fails that launch and retires its path for the rest of the run.
 - Pause counts only after the process has really stopped (`taskkill /T /F` for yt-dlp and ffmpeg); otherwise the
   user sees that the pause was not confirmed.
 - At start, leftover yt-dlp, ffmpeg and aria2c processes running from `%APPDATA%\fetchly\bin` are ended. If that
@@ -201,8 +205,10 @@ Invariants:
 
 ## 4. Files handed to the user
 
-File: `src/main/fileSafety.ts`. Every finished file gets a `Zone.Identifier` stream (zone 3, host URL without
-credentials) before the job is shown as done. Opening a runnable type (the `RUNNABLE` list: programs, scripts,
+Files: `src/main/fileSafety.ts`, `src/main/ownedLeaf.ts`. The engines verify listed regular files before
+completion. The queue checks again on Remove with File. Links and short aliases alone cannot establish
+ownership. The engine checks precede the separate best-effort attempt to write a `Zone.Identifier`
+stream (zone 3, host URL without credentials) before the job is shown as done. Opening a runnable type (the `RUNNABLE` list: programs, scripts,
 shortcuts, disk images) asks first.
 
 ## 5. Window

@@ -1,7 +1,13 @@
-import { describe, expect, it } from 'vitest';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, rmdirSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, win32 } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dirKey } from '../src/main/naming';
 import {
   creationPath,
+  folderIdentity,
+  isFixedDir,
   isReservedDir,
   isSpelledAsIs,
   makeDownloadDir,
@@ -9,6 +15,7 @@ import {
   MAX_MISSING_PARTS,
   STORE_NAMES,
   touchesAppData,
+  touchesToolDir,
   type DirFs,
   type DirStat,
   type MakeFs,
@@ -194,6 +201,32 @@ describe('isReservedDir', () => {
       const deep = `C:\\data\\${Array.from({ length: MAX_MISSING_PARTS }, (_, i) => `d${i}`).join('\\')}`;
       expect(isReservedDir(deep, RESERVED, fs)).toBe(false);
     });
+  });
+});
+
+describe('touchesToolDir', () => {
+  const bin = 'C:\\data\\bin';
+  const alias = 'D:\\alias';
+  const entries = { ...DATA, [bin]: dir(bin, 22n), [alias]: dir(alias, 22n) };
+
+  it('identifies the tools by volume and id, including existing children with another final spelling', () => {
+    const child = alias + '\\stage';
+    const { fs } = fakeFs({ ...entries, [child]: dir(child, 25n) });
+    for (const path of [alias, child, child + '\\new', 'c:/DATA/BIN/new']) {
+      expect(touchesToolDir(path, bin, fs)).toBe(true);
+    }
+  });
+
+  it('checks the missing suffix below an alias of the data folder and preserves literal stored names', () => {
+    const { fs } = fakeFs({ ...DATA, [alias]: dir(alias, 10n) });
+    expect(touchesToolDir(alias + '\\BIN\\part', bin, fs)).toBe(true);
+    expect(touchesToolDir(alias + '\\bin2', bin, fs)).toBe(false);
+    expect(touchesToolDir('C:\\data\\$old%\\bin', bin, fs)).toBe(false);
+  });
+
+  it('refuses an uncertain identity on either side', () => {
+    expect(touchesToolDir(alias, bin, fakeFs({ ...entries, [alias]: { kind: 'denied' } }).fs)).toBe(true);
+    expect(touchesToolDir('C:\\downloads', bin, fakeFs({ ...DATA, [bin]: { kind: 'denied' } }).fs)).toBe(true);
   });
 });
 
@@ -485,5 +518,132 @@ describe('makeDownloadDir lstat failure (NON-BLOCKING 2)', () => {
     };
     expect(makeDownloadDir('C:\\data\\v\\w', RESERVED, fs)).toBe('refused');
     expect(made.made).toEqual([v]);
+  });
+});
+
+const lookup = vi.hoisted(() => vi.fn(() => { throw new Error('unexpected filesystem lookup'); }));
+vi.mock('node:fs', async importOriginal => ({
+  ...await importOriginal<typeof import('node:fs')>(),
+  existsSync: lookup, lstatSync: lookup, statSync: lookup, realpathSync: Object.assign(lookup, { native: lookup }),
+}));
+
+describe('isFixedDir', () => {
+  beforeEach(() => { lookup.mockClear(); });
+  afterEach(() => {
+    expect(lookup).not.toHaveBeenCalled();
+  });
+  const longest = 'a'.repeat(MAX_DIR_LENGTH - 3);
+  const accepted = [
+    ['drive root', 'D:\\', 'D:\\n'],
+    ['forward slashes', 'D:/x', 'D:\\x\\n'],
+    ['parent part', 'd:\\a\\..\\b', 'd:\\b\\n'],
+    ['current part', 'D:\\.\\b', 'D:\\b\\n'],
+    ['share root', '\\\\server\\share', '\\\\server\\share\\n'],
+    ['UNC subfolder', '\\\\server\\share\\x\\', '\\\\server\\share\\x\\n'],
+    ['parents above a share root', '//server/share/../../', '\\\\server\\share\\n'],
+    ['literal dollar', 'D:\\a$b', 'D:\\a$b\\n'],
+    ['literal braces', 'D:\\a{b}', 'D:\\a{b}\\n'],
+    ['literal percent, tilde and Unicode', 'D:\\~صور\\%TEMP%', 'D:\\~صور\\%TEMP%\\n'],
+    ['maximum length', 'D:\\' + longest, 'D:\\' + longest + '\\n'],
+  ] as const;
+
+  it.each(accepted)('accepts %s', (_label, folder) => {
+    expect(isFixedDir(folder)).toBe(true);
+  });
+
+  const refused: [string, string][] = [
+    ['empty', ''], ['relative', 'Downloads'], ['current drive', '\\Downloads'], ['current drive slash', '/Downloads'],
+    ['bare drive', 'D:'], ['drive relative', 'D:x'], ['non-letter drive', '1:\\x'],
+    ['no UNC server', '\\\\'], ['no share', '\\\\files'], ['empty share', '\\\\files\\'],
+    ['three initial separators', '///server/share'], ['four initial separators', '\\\\\\\\server\\share'],
+    ['dot share', '\\\\server\\.'], ['parent share', '\\\\server\\..'], ['device', '\\\\.\\C:\\x'],
+    ['extended', '\\\\?\\C:\\x'], ['dot server', '\\\\.\\share'], ['parent server', '\\\\..\\share'],
+    ['part ends in dot', 'D:\\a.\\b'], ['part ends in space', 'D:\\a \\b'],
+    ['part ends in U+0085', 'D:\\a\u0085\\b'], ['part ends in U+001F', 'D:\\a\u001f\\b'],
+    ['rewritten server', '\\\\host.\\share'], ['rewritten share', '\\\\host\\share.\\child'],
+    ['leading space', ' D:\\x'], ['trailing space', 'D:\\x '], ['NUL in cancelled part', 'D:\\a\0\\..\\b'],
+    ['too long', 'D:\\' + longest + 'b'], ['incomplete substitution', 'D:\\a${b'], ['substitution', 'D:\\${HOME}'],
+    ...Array.from('<>:"|?*', (ch): [string, string] => ['part contains ' + ch, 'D:\\a' + ch + 'b\\child']),
+  ];
+
+  it.each(refused)('refuses %s', (_label, folder) => {
+    expect(isFixedDir(folder)).toBe(false);
+  });
+
+  function checkPaths(): void {
+    for (const [label, folder, expected] of accepted) {
+      expect(isFixedDir(folder), label).toBe(true);
+      expect(win32.join(folder, 'n'), label).toBe(expected);
+      expect(win32.resolve(folder, 'n'), label).toBe(expected);
+    }
+  }
+
+  function checkFrom(cwd: string): void {
+    const original = process.cwd();
+    try {
+      process.chdir(cwd);
+      checkPaths();
+    } finally {
+      process.chdir(original);
+    }
+  }
+
+  it('joins and resolves every accepted spelling to the expected path before and after chdir', () => {
+    checkPaths();
+    const other = mkdtempSync(join(tmpdir(), 'fetchly-cwd-'));
+    try {
+      checkFrom(other);
+    } finally {
+      rmdirSync(other);
+    }
+  });
+
+  it('keeps the same full paths on a second local drive', ({ skip }) => {
+    if (process.platform !== 'win32') return skip('Local Windows drives are unavailable');
+    const roots = execFileSync('powershell.exe', [
+      '-NoProfile', '-NonInteractive', '-Command',
+      '[IO.DriveInfo]::GetDrives() | Where-Object { $_.DriveType -in "Fixed","Removable","Ram","CDRom" -and $_.IsReady } | ForEach-Object { $_.Name }',
+    ], { encoding: 'utf8', windowsHide: true }).trim().split(/\r?\n/u);
+    const other = roots.find(root => root && root.toLowerCase() !== win32.parse(process.cwd()).root.toLowerCase());
+    if (!other) return skip('Only one ready local drive is available');
+    checkFrom(other);
+  });
+});
+
+describe('folderIdentity', () => {
+  it('identifies aliases by volume and file id, preserving the folded sequence of missing parts', () => {
+    const names = ['C:\\data', 'C:\\DATA', 'C:\\DATA~1', 'C:\\junction', '\\\\host\\share\\data'];
+    const { fs } = fakeFs({ ...DATA, [names[2]!]: dir(names[0]!, 10n),
+      [names[3]!]: { kind: 'link', real: names[0]!, dev: 7n, ino: 10n },
+      [names[4]!]: dir(names[4]!, 10n), 'C:\\other': dir('C:\\other', 11n), 'E:\\data': dir('E:\\data', 10n, 8n) });
+    const id = folderIdentity(names[0]!, fs);
+    expect(typeof id).toBe('string');
+    const missing = folderIdentity(join(names[0]!, 'New', 'ß'), fs);
+    expect(typeof missing).toBe('string');
+    for (const name of names) {
+      expect(folderIdentity(name, fs)).toBe(id);
+      expect(folderIdentity(join(name, 'NEW', 'SS'), fs)).toBe(missing);
+    }
+    expect(new Set([id, missing, folderIdentity('C:\\data\\SS\\NEW', fs),
+      folderIdentity('C:\\other', fs), folderIdentity('E:\\data', fs)]).size).toBe(5);
+  });
+
+  it('returns null for unavailable or inconsistent ids and beyond the missing-part limit', () => {
+    for (const [ino, dev] of [[0n, 7n], [10n, 0n], [11n, 7n], [10n, 8n]] as const) {
+      const { fs } = fakeFs({ ...DATA, 'C:\\alias': dir('C:\\data', ino, dev) });
+      expect(folderIdentity('C:\\alias', fs)).toBeNull();
+    }
+    const { fs } = fakeFs(DATA);
+    const atLimit = 'C:\\data' + '\\x'.repeat(MAX_MISSING_PARTS);
+    expect(typeof folderIdentity(atLimit, fs)).toBe('string');
+    expect(folderIdentity(atLimit + '\\x', fs)).toBeNull();
+  });
+
+  it('rejects unfixed paths before any disk call', () => {
+    const fs = { lstat: vi.fn(), realpath: vi.fn(), stat: vi.fn() };
+    for (const path of ['', '\\Downloads', 'D:100% Media', 'D:$Media', '\\\\server', 'D:\\' + 'a'.repeat(MAX_DIR_LENGTH)]) {
+      expect(folderIdentity(path, fs)).toBeNull();
+    }
+    for (const op of Object.values(fs)) expect(op).not.toHaveBeenCalled();
   });
 });

@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { ERROR_TEXT, type CodeOfKind } from '../shared/errors';
 import { isLanguageSetting, isThemeSetting } from '../shared/i18n';
@@ -29,9 +29,10 @@ import type { QueueAdd } from './jobs/queue';
 import { normalizeSettings } from './jobs/store';
 import type { OneShot } from './logins/oneShot';
 import { copyQuality, everyPosition, isAbsoluteDir, isLangList, isQuality } from './jobs/validate';
-import { folderName, sanitizeFileName } from './naming';
+import { AddRefused, folderName, sanitizeFileName } from './naming';
 import { InvalidUrl, ProbeError } from './probe';
-import { isReservedDir, makeDownloadDir, touchesAppData } from './reservedDir';
+import { isFixedDir, isReservedDir, makeDownloadDir, touchesAppData, touchesToolDir } from './reservedDir';
+import { isWorkFolder, wouldCreateWorkFolder } from './workFolder';
 import { FOUR_PAIRED_TEXT, NOT_LISTENING_TEXT, type PairingStore } from './server/pairing';
 import type { RunningServer } from './server/server';
 import { MAX_HEIGHTS } from './ytdlp/parse';
@@ -84,15 +85,14 @@ export interface HandlerDeps {
   /** A5 C19: holds a hand-off's one-shot cookies for the job `add` makes from it (main memory only). */
   oneShot: Pick<OneShot, 'hold'>;
   /**
-   * A5 review A5-09: the folder of the cookie files (`tmp/`), which the sweep empties of jar-named files; `add` refuses it
-   * as a download folder (`chooseFolder`), so no download lands there. Absent: nothing is reserved.
+   * Add refuses the cookie folder (`tmp/`) as a download destination.
    */
   reservedDir?: string;
   /**
-   * Fetchly's data folder (userData): `add` refuses it and any folder standing where the store writes its files
-   * (`touchesAppData`), so a download or a folder made for one never breaks a save. Absent: not checked.
+   * Add checks the destination against this folder, its store paths and the work directories.
    */
   appDataDir?: string;
+  getWorkFolder?: () => string;
 }
 
 /** An `add` for a hand-off that is not open and shown any more (A3, plan 10); a reason the window translates. */
@@ -281,15 +281,24 @@ export function createHandlers(deps: HandlerDeps) {
           if (!validProbe(req.probe, deps.validateUrl)) return fail('badRequest');
           probe = req.probe;
         }
-        if (!isAbsoluteDir(req.dir)) return fail('chooseFolder');
+        if (!isAbsoluteDir(req.dir) || !isFixedDir(req.dir)) return fail('chooseFolder');
         // The cookie folder is Fetchly's own: a download there could be swept (review A5-09).
         // A playlist downloads into a folder named after its title: that folder is checked and made too (A5-21).
-        const folders = probe.kind === 'playlist' ? [req.dir, join(req.dir, folderName(probe.title))] : [req.dir];
+        const folders = [req.dir];
+        if (probe.kind === 'playlist') {
+          const child = join(req.dir, folderName(probe.title));
+          if (!isFixedDir(child)) return fail('chooseFolder');
+          folders.push(child);
+        }
         const reserved = deps.reservedDir;
         if (reserved !== undefined && folders.some((folder) => isReservedDir(folder, reserved))) return fail('chooseFolder');
-        // The data folder itself, or a folder where a store file goes (a playlist titled `jobs.json.tmp`): refused too.
         const appData = deps.appDataDir;
-        if (appData !== undefined && folders.some((folder) => touchesAppData(folder, appData))) return fail('chooseFolder');
+        if (appData !== undefined && folders.some((folder) =>
+          touchesAppData(folder, appData) ||
+          touchesToolDir(folder, join(appData, 'bin')) ||
+          isWorkFolder(folder, appData, undefined, deps.getWorkFolder) ||
+          wouldCreateWorkFolder(folder, appData)
+        )) return fail('chooseFolder');
         if (!isLangList(req.subtitleLangs)) return fail('subtitleLangs');
         let quality: Quality | null = null;
         if (probe.kind !== 'file') {
@@ -322,7 +331,18 @@ export function createHandlers(deps: HandlerDeps) {
             if (made === 'refused') return fail('chooseFolder');
           }
         }
+        const listings = new Map<string, string[]>();
+        for (const folder of folders) {
+          try {
+            listings.set(folder, readdirSync(folder));
+          } catch (error) {
+            const uncreatedChild = deps.reservedDir === undefined && probe.kind === 'playlist' && folder !== req.dir;
+            if (!uncreatedChild || (error as NodeJS.ErrnoException | null)?.code !== 'ENOENT') return fail('chooseFolder');
+            listings.set(folder, []);
+          }
+        }
         const queued: QueueAdd = {
+          listings,
           url,
           probe,
           quality,
@@ -335,8 +355,13 @@ export function createHandlers(deps: HandlerDeps) {
           oneShotLogin: oneShot !== null,
         };
         // A5 C20: the cookies are held under the new job's id before the queue can start it.
-        if (oneShot === null) queue.add(queued);
-        else queue.add(queued, (id) => deps.oneShot.hold(id, oneShot));
+        try {
+          if (oneShot === null) queue.add(queued);
+          else queue.add(queued, (id) => deps.oneShot.hold(id, oneShot));
+        } catch (error) {
+          if (error instanceof AddRefused) return fail('chooseFolder');
+          throw error;
+        }
         if (handoffId !== null) deps.handoff.added(handoffId);
         return ok(null);
       }),
@@ -401,7 +426,7 @@ export function createHandlers(deps: HandlerDeps) {
         return await guarded(async () => {
           if (!isObject(s)) return fail('badRequest');
           if (!isLanguageSetting(s.language) || !isThemeSetting(s.theme)) return fail('badRequest');
-          if (!isAbsoluteDir(s.downloadDir)) return fail('chooseFolder');
+          if (!isAbsoluteDir(s.downloadDir) || !isFixedDir(s.downloadDir)) return fail('chooseFolder');
           if (!isQuality(s.defaultQuality)) return fail('badRequest');
           if (!isLangList(s.subtitleLangs)) return fail('subtitleLangs');
           // Tested as given, with no Number(...) coercion: "38917" is not a port (S14).
@@ -482,6 +507,7 @@ export function createHandlers(deps: HandlerDeps) {
       guarded(async () => {
         const job = deps.queue()?.snapshot().jobs.find((j) => j.id === jobId);
         if (!job || job.state !== 'done' || job.fileName === null) return fail('notFinished');
+        if (!isFixedDir(job.dir)) return fail('folderNotFixed');
         const path = join(job.dir, job.fileName);
         if (!existsSync(path)) return fail('fileGone');
         // A program, shortcut, script or disk image runs only after the user says yes.
@@ -494,12 +520,18 @@ export function createHandlers(deps: HandlerDeps) {
       guarded(async () => {
         const job = deps.queue()?.snapshot().jobs.find((j) => j.id === jobId);
         if (!job) return fail('badRequest');
+        if (!isFixedDir(job.dir)) return fail('folderNotFixed');
         const file = job.state === 'done' && job.fileName !== null ? join(job.dir, job.fileName) : null;
         if (file !== null && existsSync(file)) {
           deps.showItem(file);
           return ok(null);
         }
-        if (!existsSync(job.dir)) return fail('folderGone');
+        // shell.openPath also executes files. A stored directory may have been replaced.
+        try {
+          if (!statSync(job.dir).isDirectory()) return fail('folderGone');
+        } catch {
+          return fail('folderGone');
+        }
         await deps.openPath(job.dir);
         return ok(null);
       }),

@@ -1,10 +1,13 @@
 import { randomUUID } from 'node:crypto';
-import { readdirSync, rmSync } from 'node:fs';
+import { NotRegularFile, ownedLeaf } from '../ownedLeaf';
+import { lstatSync, readdirSync, rmSync } from 'node:fs';
 import { extname, join, win32 } from 'node:path';
-import { ERROR_TEXT, SAVE_FAILED_PREFIX } from '../../shared/errors';
+import { ERROR_TEXT, NOT_REGULAR_FILE, SAVE_FAILED_PREFIX } from '../../shared/errors';
 import type { AddRequest, Group, GroupVerb, Job, JobVerb, Result, Settings, Snapshot } from '../../shared/types';
 import { ExtrasError, type Engine, type EngineEvent, type RunExtras } from '../engines/engine';
-import { dirKey, folderName, freeName, itemBaseName, nameConflicts } from '../naming';
+import { AddRefused, dirKey, folderName, freeName, itemBaseName, nameConflicts } from '../naming';
+import { FOLDER_NOT_FIXED } from '../extras';
+import { folderIdentity, isFixedDir, touchesToolDir } from '../reservedDir';
 import { ACTIVE, canApply, transition, type JobEvent } from './state';
 import type { Store } from './store';
 import { isUsableDoneName } from './validate';
@@ -21,7 +24,11 @@ const COULD_NOT_START = 'could not start the download';
 
 const ok = (): Result<null> => ({ ok: true, value: null });
 /** A failure with a fixed code: its English text and the code. */
-const fail = (code: 'pauseNotConfirmed' | 'cancelNotConfirmed' | 'closing' | 'cutOff'): Result<null> => ({ ok: false, error: ERROR_TEXT[code], code });
+const fail = (code: 'pauseNotConfirmed' | 'cancelNotConfirmed' | 'closing' | 'cutOff' | 'folderNotFixed'): Result<null> => ({
+  ok: false,
+  error: ERROR_TEXT[code],
+  code,
+});
 const noop = (): void => undefined;
 
 /** A finite, non-negative number, else null. */
@@ -58,6 +65,9 @@ export interface Finished {
 }
 
 export interface QueueDeps {
+  /** The installed tools and their staging area. Supplied by the app for every queue. */
+  binDir?: string;
+  folderIdentity?: (dir: string) => string | null;
   store: Store;
   media: Engine;
   /** setRateLimit resolves true only when aria2 confirmed the limit; any other outcome counts as not sent. */
@@ -81,11 +91,13 @@ export interface QueueDeps {
 }
 
 /**
- * What Queue.add takes: an AddRequest the caller has checked, plus three fields only main supplies. All three
+ * What Queue.add takes: an AddRequest the caller has checked, plus fields only main supplies. All
  * are required, so no caller can forget them. referer and userAgent are stored as given: they must already
  * satisfy reduceReferer (equal to their own reduction) and isUserAgent, or be null.
  */
 export interface QueueAdd extends AddRequest {
+  /** One listing per exact destination spelling, consumed only during this call. */
+  listings: ReadonlyMap<string, readonly string[]>;
   referer: string | null;
   userAgent: string | null;
   /** Stored as given on a lone job; a playlist item always gets false. */
@@ -105,7 +117,7 @@ export function usesYtdlp(job: Job): boolean {
 /** The names already used in one folder during one `add` call. */
 interface FolderNames {
   claims: string[];
-  disk: string[];
+  disk: readonly string[];
 }
 
 export class Queue {
@@ -113,9 +125,11 @@ export class Queue {
   private groups: Group[];
   private settings: Settings;
   private readonly store: Store;
+  private readonly folderIdentity: (dir: string) => string | null;
   private readonly media: Engine;
   private readonly file: QueueDeps['file'];
   private readonly markDownloaded: (path: string, url: string) => void;
+  private readonly inToolDir?: (dir: string) => boolean;
   private readonly extrasFor: (job: Job) => RunExtras | null;
   private readonly now: () => number;
   private readonly setTimer: (fn: () => void, ms: number) => unknown;
@@ -148,9 +162,12 @@ export class Queue {
 
   constructor(deps: QueueDeps) {
     this.store = deps.store;
+    this.folderIdentity = deps.folderIdentity ?? folderIdentity;
     this.media = deps.media;
     this.file = deps.file;
     this.markDownloaded = deps.markDownloaded ?? (() => undefined);
+    const { binDir } = deps;
+    if (binDir !== undefined) this.inToolDir = dir => touchesToolDir(dir, binDir);
     this.extrasFor = deps.extrasFor;
     this.jobs = [...deps.initial.jobs];
     if (deps.straysCleared) this.jobs = this.jobs.map((j) => (j.interrupted ? { ...j, interrupted: false } : j));
@@ -198,6 +215,7 @@ export class Queue {
    * leaves the queue unchanged. It is never called for a playlist (A5 C20).
    */
   add(req: QueueAdd, onLoneJob?: (id: string) => void): void {
+    if (!req.listings.has(req.dir)) throw new AddRefused();
     const createdAt = this.now();
     const base = {
       url: req.url,
@@ -221,16 +239,36 @@ export class Queue {
     };
     const probe = req.probe;
     const folders = new Map<string, FolderNames>();
+    const identities = new Map<string, string | null>();
+    const identity = (dir: string): string | null => {
+      const cached = identities.get(dir);
+      if (cached !== undefined) return cached;
+      const id = isFixedDir(dir) ? this.folderIdentity(dir) : null;
+      identities.set(dir, id);
+      return id;
+    };
     /** A free name in `dir`; when `claim`, it joins the claims for the next item of this call. */
     const name = (dir: string, stem: string, ext: string, claim = true): string => {
-      const key = dirKey(dir);
-      let names = folders.get(key);
+      let names = folders.get(dir);
       if (!names) {
-        names = { claims: this.claimsIn(key), disk: this.diskNames(dir) };
-        folders.set(key, names);
+        const disk = req.listings.get(dir);
+        if (!disk) throw new AddRefused();
+        names = { claims: this.claimsIn(dir, identity), disk };
+        folders.set(dir, names);
       }
       const known = names;
-      const free = freeName(stem, ext, (n) => nameConflicts(n, known.claims, known.disk));
+      const free = freeName(stem, ext, candidate => {
+        if (nameConflicts(candidate, known.claims, known.disk)) return true;
+        if (probe.kind !== 'file') return false;
+        try {
+          // An existing long name can also be addressed by an unlisted short name.
+          lstatSync(join(dir, candidate));
+          return true;
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException | null)?.code === 'ENOENT') return false;
+          throw new AddRefused();
+        }
+      });
       if (claim) known.claims.push(free);
       return free;
     };
@@ -278,11 +316,10 @@ export class Queue {
       const selected = req.selectedIndexes === null ? null : new Set(req.selectedIndexes);
       // Pad by the size of the whole playlist so numbers match the site whatever was selected.
       const total = probe.entries.reduce((max, e) => Math.max(max, e.index), 0);
-      let added = 0;
+      const pending: Job[] = [];
       for (const entry of probe.entries) {
         if (!entry.unavailable && selected !== null && !selected.has(entry.index)) continue;
-        added += 1;
-        this.jobs.push({
+        pending.push({
           ...base,
           id: randomUUID(),
           groupId: group.id,
@@ -301,7 +338,8 @@ export class Queue {
           oneShotLogin: false,
         });
       }
-      if (added > 0) this.groups.push(group);
+      for (const job of pending) this.jobs.push(job);
+      if (pending.length > 0) this.groups.push(group);
     }
     this.commit();
   }
@@ -425,10 +463,16 @@ export class Queue {
   private async cancelVerb(id: string, announce: boolean): Promise<Result<null>> {
     const job = this.find(id);
     if (!job || job.state === 'done') return ok();
+    // Skipped rows hold no claim. Another download may already own this name.
+    if (job.state === 'skipped') return this.removeVerb(id, false);
     const wasTerminal = TERMINAL.has(job.state);
     this.cancelling.add(id);
     try {
-      await this.engineOf(job).discard(job);
+      const engine = this.engineOf(job);
+      // The destination can change while a writer stops. Check only after confirmation.
+      // The stop inside discard resolves immediately once the engine has released this job.
+      if (this.inToolDir) await engine.stop(id);
+      if (!this.inToolDir?.(job.dir)) await engine.discard(job);
     } catch {
       this.cancelling.delete(id);
       // The row stays; a queued job held back meanwhile may take a free slot again.
@@ -449,12 +493,13 @@ export class Queue {
     const job = this.find(id);
     if (!job || !TERMINAL.has(job.state)) return ok();
     if (withFile && job.state === 'done' && job.fileName !== null) {
+      if (!isFixedDir(job.dir) || this.inToolDir?.(job.dir)) return fail('folderNotFixed');
       try {
-        // No force and no recursive: a folder in the file's place is refused and left intact.
-        rmSync(join(job.dir, job.fileName));
+        const leaf = ownedLeaf(job.dir, job.fileName, readdirSync(job.dir));
+        if (leaf !== null) rmSync(join(job.dir, leaf));
       } catch (e) {
         if ((e as NodeJS.ErrnoException | null)?.code !== 'ENOENT') {
-          const detail = messageOf(e);
+          const detail = e instanceof NotRegularFile ? NOT_REGULAR_FILE : messageOf(e);
           return { ok: false, error: ERROR_TEXT.deleteFailed(detail), code: 'deleteFailed', detail };
         }
       }
@@ -696,6 +741,7 @@ export class Queue {
         if (!job) continue;
         let extras: RunExtras | null;
         try {
+          if (this.inToolDir?.(job.dir)) throw new ExtrasError(FOLDER_NOT_FIXED);
           extras = this.extrasFor(job);
         } catch (e) {
           // No text of another throw is forwarded: it may hold a path or a link.
@@ -835,26 +881,25 @@ export class Queue {
     }, forget);
   }
 
-  /** Names held in the folder with this key: every listed job that is not skipped, and every playlist folder in it. */
-  private claimsIn(key: string): string[] {
+  /** Reserve names in the same folder, including folders whose identity is uncertain. */
+  private claimsIn(dir: string, identity: (path: string) => string | null): string[] {
+    const key = dirKey(dir);
+    const sameFolder = (other: string): boolean => {
+      if (!isFixedDir(other) || dirKey(other) === key) return true;
+      const incoming = identity(dir);
+      const existing = identity(other);
+      return incoming === null || existing === null || incoming === existing;
+    };
     const claims: string[] = [];
     for (const j of this.jobs) {
-      if (j.state === 'skipped' || dirKey(j.dir) !== key) continue;
+      if (j.state === 'skipped' || !sameFolder(j.dir)) continue;
       const held = j.kind === 'media' ? j.baseName : j.fileName;
       if (held !== null) claims.push(held);
     }
     for (const g of this.groups) {
-      if (dirKey(win32.dirname(g.dir)) === key) claims.push(win32.basename(g.dir));
+      if (!isFixedDir(g.dir) || sameFolder(win32.dirname(g.dir))) claims.push(win32.basename(g.dir));
     }
     return claims;
-  }
-
-  private diskNames(dir: string): string[] {
-    try {
-      return readdirSync(dir);
-    } catch {
-      return []; // the folder does not exist yet, so nothing in it is taken
-    }
   }
 
   private engineOf(job: Job): Engine {
