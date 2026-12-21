@@ -1837,6 +1837,131 @@ it.each([200, 206])('review-1 #7: a %i file response keeps only safe integer siz
 const supplied = { ...cookie, domain: 'example.com', httpOnly: true };
 const signIn = { tools: 'chain' as const, cookies: [supplied] };
 const filesSpy = () => ({ write: vi.fn(() => 'fixture jar'), remove: vi.fn(), sweep: vi.fn() });
+
+describe('desktop ZIP probes', () => {
+  const url = 'https://example.com/files/My%20Archive.ZIP';
+  const desktop = { preferDirectFile: true };
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  it('uses one Range request and no process for a confirmed ZIP, keeping a safe Arabic leaf', async () => {
+    const response = new Response('x', { status: 206, headers: {
+      'Content-Type': 'Application/Zip; charset=binary',
+      'Content-Range': 'bytes 0-0/714',
+      'Content-Disposition': "attachment; filename*=UTF-8''..%2F%D9%85%D9%84%D9%81.zip",
+    } });
+    const cancel = vi.spyOn(response.body!, 'cancel');
+    const fetchImpl = vi.fn(async () => response);
+    const r = await start(desktop, { url, fetchImpl });
+    expect(r.spawn).not.toHaveBeenCalled();
+    expect(fetchImpl).toHaveBeenCalledExactlyOnceWith(url, expect.objectContaining({ headers: { Range: 'bytes=0-0' } }));
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(r.outcome.value).toEqual({ kind: 'file', fileName: 'ملف.zip', size: 714, resumable: true });
+  });
+
+  it('keeps the URL name and range semantics for binary servers ignoring Range', async () => {
+    const fetchImpl = stubFetch(200, { 'content-type': 'application/octet-stream', 'content-length': '9007199254740992' });
+    const r = await start(desktop, { url, fetchImpl });
+    expect(r.spawn).not.toHaveBeenCalled();
+    expect(r.outcome.value).toEqual({ kind: 'file', fileName: 'My Archive.ZIP', size: null, resumable: false });
+  });
+
+  it.each(['text/html', 'video/mp4', 'application/zip-extra', ''])('still detects media for ambiguous MIME %j', async type => {
+    const fetchImpl = vi.fn(stubFetch(200, { 'content-type': type }));
+    const r = await start(desktop, { url, fetchImpl });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(r.spawn).toHaveBeenCalledTimes(1);
+    await write(r.child, VIDEO_JSON);
+    await finish(r.child, 0);
+    expect(r.outcome.value).toEqual(VIDEO);
+  });
+
+  it.each(['redirect', 'different name'])('requires yt-dlp after a %s and reuses the Range result on generic direct', async mode => {
+    const response = new Response(null, { headers: {
+      'content-type': 'application/zip',
+      ...(mode === 'different name' ? { 'content-disposition': 'attachment; filename="clip.mp4"' } : {}),
+    } });
+    if (mode === 'redirect') Object.defineProperties(response, {
+      redirected: { value: true }, url: { value: 'https://cdn.example.com/moved.zip' },
+    });
+    const fetchImpl = vi.fn(async () => response);
+    const r = await start(desktop, { url, fetchImpl });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(r.spawn).toHaveBeenCalledTimes(1);
+    await write(r.child, '{"extractor":"generic","direct":true}');
+    await finish(r.child, 0);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(r.outcome.value).toMatchObject({ kind: 'file', fileName: mode === 'redirect' ? 'moved.zip' : 'clip.mp4' });
+  });
+
+  it('keeps the web page error on unsupported HTML without repeating the request', async () => {
+    const fetchImpl = vi.fn(stubFetch(200, { 'content-type': 'text/html' }));
+    const r = await start(desktop, { url, fetchImpl });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    r.child.stderr.write('ERROR: Unsupported URL: ' + url);
+    await finish(r.child, 1);
+    expect(r.outcome.error).toMatchObject({ reason: WEB_PAGE, fromFile: true });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not retry a failed request or launch the media tool', async () => {
+    const fetchImpl = vi.fn(stubFetch(404, { 'content-type': 'application/zip' }));
+    const r = await start(desktop, { url, fetchImpl });
+    expect(r.outcome.error).toMatchObject({ reason: 'server answered 404', fromFile: true });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(r.spawn).not.toHaveBeenCalled();
+  });
+
+  it('keeps the file timeout without retrying a stalled server', async () => {
+    const fetchImpl = vi.fn<typeof fetch>((_, init) => new Promise<Response>((_, reject) => {
+      init?.signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+    }));
+    const r = await start(desktop, { url, fetchImpl });
+    await advance(20000);
+    expect(r.outcome.error).toMatchObject({ reason: UNREACHABLE, fromFile: true });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(r.spawn).not.toHaveBeenCalled();
+  });
+
+  it('checks cancellation before the request and ignores a late successful response', async () => {
+    const controller = new AbortController();
+    const fetchImpl = vi.fn(async () => {
+      controller.abort();
+      return new Response(null, { headers: { 'content-type': 'application/zip' } });
+    });
+    for (let i = 0; i < 2; i++) {
+      const r = await start({ ...desktop, signal: controller.signal }, { url, fetchImpl });
+      expect(r.outcome.state).toBe('rejected');
+      expect(r.spawn).not.toHaveBeenCalled();
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it('leaves guarded, signed-in and non-desktop probes on the original path', async () => {
+    for (const opts of [
+      {}, { ...desktop, acceptFinalUrl: () => false }, { ...desktop, headers: { referer: REFERER, userAgent: UA } },
+      { ...desktop, signIn, cookieFiles: filesSpy() },
+    ]) {
+      const fetchImpl = vi.fn(stubFetch(200, { 'content-type': 'application/zip' }));
+      const r = await start(opts, { url, fetchImpl });
+      expect(fetchImpl).not.toHaveBeenCalled();
+      expect(r.spawn).toHaveBeenCalledTimes(1);
+      await write(r.child, VIDEO_JSON);
+      await finish(r.child, 0);
+      expect(r.outcome.value).toEqual(VIDEO);
+    }
+  });
+
+  it.each(['watch?v=movie.zip', 'item.zip/watch', 'clip.mp4', 'movie.zip?download=1', 'movie.zip#watch'])('ignores ambiguous URL %s', async path => {
+    const fetchImpl = vi.fn(stubFetch(200, { 'content-type': 'application/zip' }));
+    const r = await start(desktop, { url: 'https://example.com/' + path, fetchImpl });
+    expect(fetchImpl).not.toHaveBeenCalled();
+    await write(r.child, VIDEO_JSON);
+    await finish(r.child, 0);
+    expect(r.outcome.value).toEqual(VIDEO);
+  });
+});
+
 describe('C18 probe process lifetime', () => {
   beforeEach(() => { vi.useFakeTimers(); });
   afterEach(() => vi.useRealTimers());

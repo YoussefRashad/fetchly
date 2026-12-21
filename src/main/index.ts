@@ -1,31 +1,37 @@
 import { randomBytes } from 'node:crypto';
 import { closeSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, rmSync, statSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
-import { app, BrowserWindow, dialog, ipcMain, powerMonitor, shell, type MessageBoxOptions, type Tray } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, powerMonitor, screen, shell, type MessageBoxOptions, type Tray } from 'electron';
 import { resolveLang, type Lang } from '../shared/i18n';
 import type { AppStatus, Settings } from '../shared/types';
 import { applyTheme, followThemeBackground, windowBackground } from './appearance';
-import { Binaries } from './binaries';
+import { Binaries, MaintenanceBusy } from './binaries';
+import { portableUpdates } from './portableUpdates';
+import { updateActions } from './updateActions';
+import { createDockWindow } from './dockWindow';
 import { EngineHost } from './engineHost';
 import { FileEngine, startAria2 } from './engines/file';
 import { MediaEngine } from './engines/media';
 import { createResolver } from './fallback';
 import { markFromInternet } from './fileSafety';
 import { createHandoff, type Handoffs } from './handoff';
-import { createHandlers, type Handlers } from './ipc';
+import { createHandlers, ipcHandler, type Handlers } from './ipc';
 import type { Queue } from './jobs/queue';
 import { Store } from './jobs/store';
 import { createCookieFiles } from './logins/cookieFile';
 import { createOneShot } from './logins/oneShot';
 import { a5Extras, killThenSweep, resolverProbe } from './logins/wiring';
+import { desktopProbePrefix } from './linkChecks';
 import { probeUrl, validateUrl } from './probe';
 import { createQueueLifecycle } from './queueLifecycle';
 import { a3Routes } from './server/handoffRoutes';
 import { createPairingStore, loadPairingFile, savePairingFile } from './server/pairing';
 import { a1Routes, register } from './server/routes';
 import { productionDeps, start as startServer, type RunningServer } from './server/server';
+import { settingsWriter } from './settingsWriter';
 import { attachQueue, createTray, refreshTray, type ShellActions } from './shell';
 import { shellStrings } from './shellStrings';
+import { startupNotice } from './shellText';
 import { killStrays } from './strays';
 import { ToolGate } from './toolGate';
 import { goneIfCurrent, showRecovered } from './windowRecovery';
@@ -36,12 +42,22 @@ let tray: Tray | null = null;
 /** Starts the tools and owns the queue; null until main() ran. */
 let host: EngineHost<Queue> | null = null;
 let quitting = false;
+let stopInstalls: (() => Promise<void>) | undefined;
+let restoreSavedTheme: (() => void) | null = null;
 /** Stops the browser server (its synchronous part closes the listener); null until it started. */
 let stopServer: (() => Promise<void>) | null = null;
 /** Writes the pairing list if a write is still pending; never throws. null until main() loaded it. */
 let flushPairings: (() => void) | null = null;
 /** The browser hand-off slot; null until main() made it. */
 let handoff: Handoffs | null = null;
+
+const dock = createDockWindow(
+  () => win,
+  bounds => screen.getDisplayMatching(bounds).workArea,
+  state => {
+    if (win && !win.isDestroyed() && !win.webContents.isCrashed()) send('fetchly:dock', state);
+  },
+);
 
 function createWindow(): BrowserWindow {
   const w = new BrowserWindow({
@@ -66,10 +82,24 @@ function createWindow(): BrowserWindow {
     return { action: 'deny' };
   });
   w.webContents.on('will-navigate', (e) => e.preventDefault());
+  w.webContents.on('did-start-navigation', (event) => {
+    if (win === w && event.isMainFrame && !event.isSameDocument) {
+      restoreSavedTheme?.();
+      dock.recover();
+    }
+  });
   // A crashed renderer or a destroyed window can no longer show a hand-off dialog (hiding is no such event). Only the
   // current window's events count: a window that was replaced never ends a newer offer.
-  w.webContents.on('render-process-gone', goneIfCurrent(() => win, w, () => handoff?.windowGone()));
-  w.on('closed', goneIfCurrent(() => win, w, () => handoff?.windowGone()));
+  const gone = (): void => {
+    restoreSavedTheme?.();
+    dock.recover();
+    handoff?.windowGone();
+  };
+  w.webContents.on('render-process-gone', goneIfCurrent(() => win, w, gone));
+  w.on('closed', goneIfCurrent(() => win, w, gone));
+  const refit = goneIfCurrent(() => win, w, dock.checkPosition);
+  w.on('moved', refit);
+  w.on('restore', refit);
   // Closing the window only hides it: downloads keep running, and Quit lives in the tray menu.
   w.on('close', (e) => {
     if (quitting) return;
@@ -85,6 +115,7 @@ function createWindow(): BrowserWindow {
 
 /** Shows the window: a new one if there is none or it was destroyed, the same one reloaded if its renderer crashed. */
 function showWindow(): void {
+  dock.recover();
   win = showRecovered(win, createWindow);
 }
 
@@ -95,19 +126,17 @@ function send(channel: string, ...args: unknown[]): void {
 async function main(): Promise<void> {
   const userData = app.getPath('userData');
   const getWorkFolder = createWorkFolder(userData);
-  const store = new Store(userData, app.getPath('downloads'));
+  const store = new Store(userData, () => app.getPath('downloads'));
   const loaded = store.load();
   let settings: Settings = loaded.settings;
-  applyTheme(settings.theme);
+  // A reload or crash can discard Settings before React runs its preview cleanup.
+  restoreSavedTheme = () => applyTheme(settings.theme);
+  restoreSavedTheme();
   followThemeBackground(() => win);
   const lang = (): Lang => resolveLang(settings.language, app.getLocale());
-  /** The set-aside jobs file; the notice is worded when the window asks, in the language of that moment. */
-  let setAside: string | null = loaded.recoveredCorrupt;
 
   // The browser pairings, for the effective port only (S12); an unreadable file is set aside with a notice.
   const loadedPairings = loadPairingFile(userData, settings.serverPort);
-  /** The pairing file that could not be read (undefined: none), worded after the jobs notice, like it. */
-  let pairingAside: string | null | undefined = loadedPairings.aside;
   const serverDeps = productionDeps();
   /** The started server; null until start() resolved, so the store sees no `listening` before that. */
   let runningServer: RunningServer | null = null;
@@ -127,6 +156,7 @@ async function main(): Promise<void> {
 
   const binDir = join(userData, 'bin');
   const binaries = new Binaries(binDir, { getWorkFolder });
+  stopInstalls = () => binaries.shutdown();
   // The start-up cleanup ends every tool started from binDir; the window's own tool runs
   // (probe, version check, yt-dlp update) wait for it instead of being ended by it.
   const tools = new ToolGate();
@@ -259,31 +289,58 @@ async function main(): Promise<void> {
   powerMonitor.on('suspend', () => pairing.cancel());
 
   const trayActions: ShellActions = { showWindow, queue: () => engines.queue(), quit: () => app.quit() };
+  const pickFolder = async () => {
+    if (!win) return null;
+    const picked = await dialog.showOpenDialog(win, { properties: ['openDirectory', 'createDirectory'] });
+    return picked.canceled ? null : (picked.filePaths[0] ?? null);
+  };
+  const idle = () => {
+    const queue = engines.queue();
+    return !quitting && !!queue && engines.status().state === 'ready' &&
+      !queue.snapshot().jobs.some(j => ['queued', 'probing', 'downloading', 'merging'].includes(j.state));
+  };
   const handlers: Handlers = createHandlers({
+    dock,
+    updates: updateActions({
+      installed: app.getVersion(),
+      portable: portableUpdates(app.getVersion()),
+      video: () => tools.shared(() => binaries.checkVideoUpdate()),
+      folder: pickFolder,
+      // Keep startup cleanup out, but do not put link probes behind large asset downloads.
+      maintain: () => tools.shared(async () => {
+        try {
+          await binaries.updateComponents(idle);
+          return 'updated';
+        } catch (error) {
+          return error instanceof MaintenanceBusy ? 'busy' : 'failed';
+        }
+      }),
+    }),
     queue: () => engines.queue(),
     status: appStatus,
     retryEngines: () => engines.retry(),
     getSettings: () => settings,
-    saveSettings: (s) => {
-      settings = s;
-      store.saveSettings(s);
-      applyTheme(s.theme);
-      if (tray) refreshTray(tray, trayActions, lang());
-    },
+    previewTheme: applyTheme,
+    saveSettings: settingsWriter(
+      (s) => store.saveSettings(s),
+      (s) => { settings = s; },
+      (s) => {
+        applyTheme(s.theme);
+        if (tray) refreshTray(tray, trayActions, lang());
+      },
+    ),
     validateUrl,
-    probe: (url) => tools.shared(() => probeUrl(url, { command: binaries.path('yt-dlp'), prefixArgs: [] }, undefined, undefined, { getWorkFolder })),
+    probe: (url, signal) => tools.shared(() =>
+      probeUrl(url, { command: binaries.path('yt-dlp'), prefixArgs: desktopProbePrefix(url) }, fetch, 30000,
+        { signal, preferDirectFile: true, getWorkFolder })),
     binaries: {
       status: () => tools.shared(() => binaries.status()),
       ensureAll: (onProgress) => binaries.ensureAll(onProgress),
-      updateYtDlp: () => tools.shared(() => binaries.updateYtDlp()),
+      updateYtDlp: () => tools.shared(() => binaries.updateYtDlp(idle)),
     },
     onInstallProgress: (name, pct) => send('fetchly:installProgress', name, pct),
     afterInstall: () => engines.start(),
-    pickFolder: async () => {
-      if (!win) return null;
-      const picked = await dialog.showOpenDialog(win, { properties: ['openDirectory', 'createDirectory'] });
-      return picked.canceled ? null : (picked.filePaths[0] ?? null);
-    },
+    pickFolder,
     openPath: async (path) => {
       const error = await shell.openPath(path);
       if (error !== '') throw new Error(error);
@@ -304,16 +361,7 @@ async function main(): Promise<void> {
       return answer.response === 0;
     },
     showItem: (path) => shell.showItemInFolder(path),
-    startupNotice: () => {
-      const t = shellStrings(lang());
-      const parts = [
-        setAside === null ? null : t.corruptNotice(setAside),
-        pairingAside === undefined ? null : t.pairingNotice(pairingAside),
-      ].filter((p): p is string => p !== null);
-      setAside = null;
-      pairingAside = undefined;
-      return parts.length === 0 ? null : parts.join(' ');
-    },
+    startupNotice: startupNotice(lang, loaded.recoveredCorrupt, loadedPairings.aside, settings.downloadDir),
     pairing,
     server: {
       status: () => server.status(),
@@ -346,9 +394,11 @@ async function main(): Promise<void> {
   });
 
   for (const [name, handler] of Object.entries(handlers)) {
-    ipcMain.handle(`fetchly:${name}`, (_event, ...args: unknown[]) => (handler as (...a: unknown[]) => unknown)(...args));
+    ipcMain.handle(`fetchly:${name}`, ipcHandler(name, handler as (...a: unknown[]) => unknown, () => win));
   }
 
+  screen.on('display-removed', dock.displayChanged);
+  screen.on('display-metrics-changed', dock.displayChanged);
   showWindow();
   tray = createTray(trayActions, lang);
 
@@ -374,6 +424,7 @@ if (!app.requestSingleInstanceLock()) {
     flushPairings?.();
     // No hand-off can arrive now. A running probe is aborted (its tree kill outlives the app) and not awaited.
     handoff?.quit();
+    const installsStopped = stopInstalls?.();
     const cap = new Promise<void>((r) => setTimeout(r, 5000));
     const tidy = (async () => {
       try {
@@ -383,6 +434,6 @@ if (!app.requestSingleInstanceLock()) {
         await host?.daemon()?.stop();
       }
     })().catch(() => undefined);
-    void Promise.race([tidy, cap]).then(() => app.exit(0));
+    void Promise.race([Promise.all([tidy, installsStopped]), cap]).then(() => app.exit(0));
   });
 }

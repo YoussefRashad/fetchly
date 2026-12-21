@@ -19,8 +19,15 @@ export function InstallScreen({ onInstalled }: Props) {
   async function install() {
     setBusy(true);
     setError(null);
-    const res = await window.fetchly.installBinaries();
-    setBusy(false);
+    let res;
+    try {
+      res = await window.fetchly.installBinaries();
+    } catch {
+      setError(S.installUnconfirmed);
+      return;
+    } finally {
+      setBusy(false);
+    }
     if (res.ok) onInstalled();
     else setError(errorText(res));
   }

@@ -80,8 +80,9 @@ describe('extension/manifest.json (section 2, DV2)', () => {
     expect(read('extension/manifest.json')).not.toMatch(/<all_urls>|"\*:\/\/|"file:|"ftp:|"wss?:/u);
   });
 
-  it('has the version of package.json, and it is a Chrome-valid version (one to four dot-separated integers)', () => {
-    expect(m['version']).toBe(json('package.json')['version']);
+  it('keeps the numeric desktop version in the Chrome manifest, including on desktop betas', () => {
+    const desktop = String(json('package.json')['version']);
+    expect(m['version']).toBe(desktop.replace(/-beta\.[1-9]\d{0,8}$/u, ''));
     expect(String(m['version'])).toMatch(/^(0|[1-9]\d{0,4})(\.(0|[1-9]\d{0,4})){0,3}$/u);
   });
 

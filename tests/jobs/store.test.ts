@@ -17,6 +17,54 @@ beforeEach(() => {
 const group: Group = { id: 'g1', title: 'Course', url: 'https://example.com/list', dir: 'D:\\Dl\\Course', createdAt: 1 };
 
 describe('Store', () => {
+  describe('Windows Downloads lookup at startup', () => {
+    function unavailable(): never {
+      throw new Error('Downloads lookup failed');
+    }
+
+    it('keeps a configured folder without querying Windows or rewriting settings', () => {
+      const saved = JSON.stringify({ language: 'ar', downloadDir: 'D:\\تنزيلات\\كتب' });
+      writeFileSync(join(dir, 'settings.json'), saved);
+      let lookups = 0;
+      const { settings } = new Store(dir, () => { lookups++; return unavailable(); }).load();
+      expect(settings).toMatchObject({ language: 'ar', downloadDir: 'D:\\تنزيلات\\كتب' });
+      expect(lookups).toBe(0);
+      expect(readFileSync(join(dir, 'settings.json'), 'utf8')).toBe(saved);
+    });
+
+    it('uses the redirected Windows folder when the configured path is invalid', () => {
+      writeFileSync(join(dir, 'settings.json'), JSON.stringify({ theme: 'dark', downloadDir: 'relative' }));
+      const { settings } = new Store(dir, () => '\\\\server\\share\\Downloads').load();
+      expect(settings).toMatchObject({ theme: 'dark', downloadDir: join('\\\\server\\share\\Downloads', 'Fetchly') });
+    });
+
+    it('requires a folder choice without creating files if the first lookup throws', () => {
+      const { settings } = new Store(dir, unavailable).load();
+      expect(settings.downloadDir).toBe('');
+      expect(readdirSync(dir)).toEqual([]);
+    });
+
+    it('never persists the temporary empty folder and recovers on the next launch', () => {
+      const store = new Store(dir, unavailable);
+      expect(() => store.saveSettings(store.load().settings)).toThrow();
+      expect(readdirSync(dir)).toEqual([]);
+      expect(new Store(dir, () => DOWNLOADS).load().settings.downloadDir).toBe(join(DOWNLOADS, 'Fetchly'));
+    });
+
+    it('preserves other settings and existing job destinations if Windows cannot supply a default', () => {
+      const job = makeJob({ dir: 'E:\\Videos', state: 'paused' });
+      writeFileSync(join(dir, 'jobs.json'), JSON.stringify({ version: 1, jobs: [job], groups: [] }));
+      writeFileSync(join(dir, 'settings.json'), JSON.stringify({ language: 'ar', downloadDir: 1 }));
+      const { snapshot, settings } = new Store(dir, unavailable).load();
+      expect(settings).toMatchObject({ language: 'ar', downloadDir: '' });
+      expect(snapshot.jobs).toEqual([job]);
+    });
+
+    it.each(['', 'Downloads', 'D:Downloads', '\\Downloads'])('does not guess a destination from "%s"', path => {
+      expect(new Store(dir, () => path).load().settings.downloadDir).toBe('');
+    });
+  });
+
   it('round-trips jobs and groups', () => {
     const job = makeJob({ state: 'done', fileName: 'a.mp4', groupId: 'g1' });
     new Store(dir, DOWNLOADS).saveSnapshot({ jobs: [job], groups: [group] });

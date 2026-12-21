@@ -16,6 +16,12 @@ const job = (kind: JobKind, state: JobState, bytesDone: number, bytesTotal: numb
 const parts = (done: string | null, total: string | null, unit: string, approx: boolean): SizeParts => ({ done, total, unit, approx });
 
 describe('sizeParts: the table, cell by cell', () => {
+  it('uses the measured media output, never the size of the last stream', () => {
+    const done = { ...job('media', 'done', TOTAL, TOTAL), fileName: 'test.mp4' };
+    expect(sizeParts({ ...done, finalBytes: 82 * MB })).toEqual(parts(null, '82', 'MB', false));
+    expect(sizeParts({ ...done, finalBytes: 0 })).toBeNull();
+    expect(sizeParts({ ...done, finalBytes: 82 * MB, state: 'merging' })).toBeNull();
+  });
   it.each(['downloading', 'paused'] as const)('%s with a known total: done in the total unit, a media total marked approximate', (state) => {
     expect(sizeParts(job('file', state, DONE, TOTAL))).toEqual(parts('12.4', '310', 'MB', false));
     expect(sizeParts(job('media', state, DONE, TOTAL))).toEqual(parts('12.4', '310', 'MB', true));

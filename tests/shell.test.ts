@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { shellStrings } from '../src/main/shellStrings';
-import { finishedMessage, trayIconBitmap, trayTooltip } from '../src/main/shellText';
+import { finishedMessage, startupNotice, trayIconBitmap, trayTooltip } from '../src/main/shellText';
 import { makeJob } from './helpers';
 
 describe('finishedMessage', () => {
@@ -65,6 +65,24 @@ describe('finishedMessage and trayTooltip in Arabic', () => {
     const s = { jobs: [makeJob({ state: 'downloading' })], groups: [] };
     expect(trayTooltip(s, 'en')).toBe(trayTooltip(s));
     expect(trayTooltip(s)).toBe('Fetchly · 1 downloading');
+  });
+});
+
+describe('startupNotice', () => {
+  it('asks once for a folder in the language active on read, keeping both recovery notices', () => {
+    let language: 'en' | 'ar' = 'en';
+    const read = startupNotice(() => language, 'jobs.backup', null, '');
+    language = 'ar';
+    const message = read();
+    expect(message).toContain(shellStrings('ar').corruptNotice('jobs.backup'));
+    expect(message).toContain(shellStrings('ar').pairingNotice(null));
+    expect(message).toContain('الإعدادات');
+    expect(read()).toBeNull();
+  });
+
+  it('explains how to set a missing folder and stays silent for a configured one', () => {
+    expect(startupNotice(() => 'en', null, undefined, '')()).toContain('Settings');
+    expect(startupNotice(() => 'en', null, undefined, 'E:\\Media')()).toBeNull();
   });
 });
 

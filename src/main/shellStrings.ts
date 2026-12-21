@@ -2,7 +2,7 @@ import { fsi, type Lang } from '../shared/i18n';
 
 /**
  * Text the main process shows itself: tray menu and tooltip, notifications, the runnable-file and port-change
- * dialogs, and the start-up notices (jobs file, pairing file).
+ * dialogs, and the start-up notices (jobs file, pairing file, download folder).
  */
 const EN = {
   trayOpen: 'Open',
@@ -24,6 +24,7 @@ const EN = {
   runnableDetail: 'Open it only if you trust the site it came from.',
   runnableOpen: 'Open',
   runnableCancel: 'Cancel',
+  downloadsNotice: 'Windows couldn’t locate the Downloads folder. Choose a folder in Settings or when adding a download.',
   corruptNotice: (path: string) => `The saved download list could not be read and was set aside as ${path}. The list starts empty.`,
   /** The pairing file could not be read: `aside` is where it went, null when it could not be moved. */
   pairingNotice: (aside: string | null) =>
@@ -59,6 +60,7 @@ const AR: ShellStrings = {
   runnableDetail: 'افتحه فقط إذا كنت تثق بالموقع الذي جاء منه.',
   runnableOpen: 'فتح',
   runnableCancel: 'إلغاء',
+  downloadsNotice: 'تعذّر على ويندوز تحديد مجلد التنزيلات. اختر مجلدًا في الإعدادات أو عند إضافة تنزيل.',
   corruptNotice: (path) => `تعذّرت قراءة قائمة التنزيلات المحفوظة، فنُقلت جانبًا باسم ${fsi(path)}. تبدأ القائمة فارغة.`,
   pairingNotice: (aside) =>
     aside === null

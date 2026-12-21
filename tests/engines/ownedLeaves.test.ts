@@ -40,6 +40,7 @@ beforeEach(() => {
     if (value === undefined) throw fault('ENOENT');
     if (value === 'denied') throw fault('EACCES');
     return {
+      size: options?.bigint ? 10n : 10,
       dev: options?.bigint ? 1n : 1, ino: options?.bigint ? value : Number(value),
       isFile: () => typeof value === 'bigint', isSymbolicLink: () => value === 'link',
       isDirectory: () => value === 'directory',

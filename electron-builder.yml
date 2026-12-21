@@ -11,10 +11,14 @@ files:
   - '!out/**/*.map'
   # The exe icon, made by scripts/app-icon.mjs; it belongs to the exe, not inside the app.
   - '!out/app-icon/**'
+  - '!out/notices/**'
   # React is bundled into out/renderer by Vite; the main process never loads it.
   - '!node_modules/react/**'
   - '!node_modules/react-dom/**'
   - '!node_modules/scheduler/**'
+extraResources:
+  - from: out/notices/NOTICES.txt
+    to: NOTICES.txt
 asar: true
 # No native modules to rebuild.
 npmRebuild: false

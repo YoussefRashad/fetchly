@@ -149,15 +149,15 @@ describe('bannerIcon (6.3)', () => {
 });
 
 describe('errorCircle (4.5, DV-5)', () => {
-  it('is the last of ICON_NAMES, the 23rd, after C1\'s 22', () => {
-    expect(ICON_NAMES).toHaveLength(23);
-    expect(ICON_NAMES[ICON_NAMES.length - 1]).toBe('errorCircle');
+  it('remains the 23rd of ICON_NAMES, after C1\'s 22', () => {
+    expect(ICON_NAMES).toHaveLength(30);
+    expect(ICON_NAMES.slice(23)).toEqual(['pulse', 'atlas', 'motion', 'motionOff', 'sound', 'muted', 'plus']);
     expect(ICON_NAMES.indexOf('errorCircle')).toBe(22);
   });
 
-  it('has the last entry of ICONS', () => {
+  it('keeps its original geometry entry alongside the new icons', () => {
     const keys = Object.keys(ICONS);
-    expect(keys).toHaveLength(23);
+    expect(keys).toHaveLength(30);
     expect(keys[keys.length - 1]).toBe('errorCircle');
   });
 

@@ -101,7 +101,7 @@ describe('toast components (6.6 checks 1-5)', () => {
   });
   it('AddDialog uses the probe tile and remembers successful adds before closing', () => {
     const source = code('components/AddDialog.tsx');
-    contains(source, ['<Thumb', 'probeThumb(probe)', 'if (res.ok) { onAdded(); onClose(); }']);
+    contains(source, ['<Thumb', 'probeThumb(probe)', "if (res?.ok) { onAdded(); onClose(); batch?.finish('added'); }"]);
     contains(source, ['<img'], false);
     inOrder(source, ['className="probe-thumb"', '<Thumb']);
   });
@@ -110,7 +110,8 @@ describe('toast components (6.6 checks 1-5)', () => {
     expect(source).toMatch(/return \( <div className="toasts" role="status" aria-atomic="false"/);
     contains(source, ['interface Props {', 'onMouseEnter=', 'onMouseLeave=', 'onFocus=', 'onBlur=', 'className="toast"', 'className="toast-thumb"', '<Thumb', 'eventThumb(', 'toastTitle(', 'toastParts(', 'dir="auto"', '<bdi>', 'aria-label={S.toast.dismiss}', '<Icon name="close"', 'onDismiss(toast.id)', 'key={toast.id}']);
     contains(source, ['useEffect', 'setTimeout', 'performance', '.live', 'style='], false);
-    expect(propNames(toasts).sort()).toEqual(['onDismiss', 'onPause', 'thumbs', 'toasts']);
+    expect(propNames(toasts).sort()).toEqual(['onAction', 'onDismiss', 'onPause', 'thumbs', 'toasts']);
+    contains(source, ['onAction(toast,', 'data-toast-action="show"', 'data-toast-action="dismiss"', 'S.openFile', 'S.openFolder']);
   });
   it('the cancel context provides the default IPC call', () => {
     contains(code(context), ['createContext', 'export const GroupCancelContext', "window.fetchly.group(groupId, 'cancel')"]);
@@ -128,7 +129,8 @@ describe('App (6.6.6)', () => {
     const app = code('App.tsx');
     count(app, 'setSnapshot(', 1);
     inOrder(app, ['const receive = useCallback(', 'receiveStep(prevSnapshot.current, next, cancelMarks.current)', 'prevSnapshot.current = next', 'setSnapshot(next)']);
-    contains(app, ['window.fetchly.onChanged(receive)', 'receive(await window.fetchly.snapshot())']);
+    contains(app, ['window.fetchly.onChanged(receive)']);
+    inOrder(app, ['const next = await window.fetchly.snapshot()', 'if (prevSnapshot.current === before) receive(next)']);
     contains(app, ['onChanged(setSnapshot)', 'setSnapshot(await'], false);
   });
   it('holds and releases finishes through the single visibility listener', () => {

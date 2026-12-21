@@ -48,6 +48,13 @@ A failed `pairing.json` write keeps the change in memory and retries on the next
 - `jobs.json`: `version` must be absent or 1. One invalid job or group, a duplicate id or a group id with no group
   makes the whole file invalid; it is renamed to `jobs.json.corrupt-<ms>`, the app starts with an empty list and
   says so. Out-of-range meters fall back to 0 or null instead. Empty groups are dropped.
+- Version 1 can include `finalBytes` for a completed media job. Fetchly records
+  the size from the regular file check after the final move or merge. This
+  measurement is independent of the last stream's progress counters. The
+  reader keeps a positive safe integer only for a completed media job with
+  a usable filename. Missing, malformed or misplaced values are ignored.
+  Older files load unchanged. Older builds drop this optional field on save.
+  To roll back, use the earlier build. Only the recorded media size is lost.
 - A job saved in an active state (`probing`, `downloading`, `merging`) loads as `paused` with `interrupted: true`.
 - A3 (M1) added three `Job` fields: `referer`, `userAgent` and `oneShotLogin`. An absent key loads as `null`, `null` and
   `false`. A Referer or User-Agent that is not valid loads as `null`. A non-boolean `oneShotLogin` makes the file

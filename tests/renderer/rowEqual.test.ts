@@ -6,6 +6,7 @@
 // Every pair below is built from ONE job (makeJob gives each call a new id and createdAt), so only the stated field differs.
 import { describe, expect, it } from 'vitest';
 import { sameRow } from '../../src/renderer/src/model/rowEqual';
+import { sameRowProps } from '../../src/renderer/src/rows';
 import type { Job, JobLive } from '../../src/shared/types';
 import { makeJob, makeLive } from '../helpers';
 
@@ -48,6 +49,16 @@ const LIVE_CHANGED: Record<keyof JobLive, unknown> = {
 
 /** One job to derive every pair from. */
 const BASE: Job = makeJob();
+
+describe('gallery memoization', () => {
+  const row = { job: BASE, live: undefined, today: 20261220, onError: () => {} };
+  const sources = [undefined, null, 'https://images.example/a', 'https://images.example/b'];
+  it.each(sources)('updates only on a view or source change with unchanged job data (from %s)', (from) => {
+    for (const to of sources) {
+      expect(sameRowProps({ ...row, thumbSrc: from }, { ...row, thumbSrc: to })).toBe(from === to);
+    }
+  });
+});
 /** A job equal to BASE except for `over`. */
 const v = (over: Record<string, unknown>): Job => ({ ...BASE, ...over }) as Job;
 

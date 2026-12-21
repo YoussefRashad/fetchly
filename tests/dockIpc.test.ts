@@ -1,0 +1,102 @@
+import { describe, expect, it, vi } from 'vitest';
+import { createHandlers, ipcHandler, type HandlerDeps } from '../src/main/ipc';
+import type { DockMode, FetchlyApi } from '../src/shared/types';
+import { makeSettings } from './helpers';
+
+function frame() {
+  return { isDestroyed: () => false, detached: false };
+}
+function windowFake() {
+  return { isDestroyed: () => false, webContents: { mainFrame: frame(), isDestroyed: () => false, isCrashed: () => false } };
+}
+
+// Subscribe callbacks do not cross ipcMain.handle. Every Dock invocation does.
+type DockCalls = {
+  [K in keyof FetchlyApi as Lowercase<K> extends `${string}dock${string}`
+    ? ReturnType<FetchlyApi[K]> extends Promise<unknown> ? K : never
+    : never]: Parameters<FetchlyApi[K]>
+};
+const dockCalls: DockCalls = { getDock: [], setDock: ['compact', 5], setDockSpeed: [5120] };
+
+describe.each(Object.keys(dockCalls))('%s registration', (name) => {
+  it('requires the live window and main frame at invocation, before passing any arguments', async () => {
+    let current = windowFake();
+    const sender = current.webContents;
+    const event = { sender, senderFrame: sender.mainFrame };
+    const fn = vi.fn();
+    const invoke = ipcHandler(name, fn, () => current);
+    const bad = { ok: false, code: 'badRequest' };
+    expect(await invoke({ ...event, senderFrame: null })).toMatchObject(bad);
+    expect(await invoke({ ...event, senderFrame: frame() })).toMatchObject(bad);
+    expect(await invoke({ ...event, sender: windowFake().webContents })).toMatchObject(bad);
+    sender.mainFrame.detached = true;
+    expect(await invoke(event)).toMatchObject(bad);
+    sender.mainFrame = frame();
+    event.senderFrame.detached = false;
+    expect(await invoke(event)).toMatchObject(bad);
+    current = windowFake();
+    expect(await invoke({ sender, senderFrame: sender.mainFrame })).toMatchObject(bad);
+    const live = { sender: current.webContents, senderFrame: current.webContents.mainFrame };
+    current.isDestroyed = () => true;
+    expect(await invoke(live)).toMatchObject(bad);
+    current.isDestroyed = () => false;
+    current.webContents.isCrashed = () => true;
+    expect(await invoke(live)).toMatchObject(bad);
+    current.webContents.isCrashed = () => false;
+    expect(fn).not.toHaveBeenCalled();
+    await invoke(live, 'compact', 4);
+    expect(fn).toHaveBeenCalledExactlyOnceWith('compact', 4);
+  });
+});
+
+it.each(['resetDock', 'dockMove'])('guards future %s invocations before dispatch', async name => {
+  const invoke = ipcHandler(name, () => 'dispatched', () => null);
+  expect(await invoke({ sender: {}, senderFrame: null })).toMatchObject({ ok: false, code: 'badRequest' });
+});
+
+it('preload exposes typed calls, strips the event and unsubscribes the same listener', async () => {
+  const expose = vi.fn();
+  const ipcRenderer = { invoke: vi.fn(), on: vi.fn(), removeListener: vi.fn() };
+  vi.doMock('electron', () => ({ contextBridge: { exposeInMainWorld: expose }, ipcRenderer }));
+  try {
+    await import('../src/preload/index');
+    const api: FetchlyApi = expose.mock.calls[0]![1];
+    expect(expose).toHaveBeenCalledWith('fetchly', api);
+    for (const name of Object.keys(dockCalls) as (keyof DockCalls)[]) {
+      await Reflect.apply(api[name], api, dockCalls[name]);
+      expect(ipcRenderer.invoke).toHaveBeenLastCalledWith(`fetchly:${name}`, ...dockCalls[name]);
+    }
+    expect(ipcRenderer.invoke).toHaveBeenCalledTimes(Object.keys(dockCalls).length);
+    const changed = vi.fn();
+    const stop = api.onDock(changed);
+    const listener = ipcRenderer.on.mock.calls[0]![1];
+    const state = { mode: 'compact', revision: 6 };
+    listener({}, state);
+    expect(changed).toHaveBeenCalledExactlyOnceWith(state);
+    stop();
+    expect(ipcRenderer.removeListener).toHaveBeenCalledExactlyOnceWith('fetchly:dock', listener);
+  } finally {
+    vi.doUnmock('electron');
+  }
+});
+
+it('leaves existing handler signatures alone', async () => {
+  const fn = vi.fn();
+  await ipcHandler('job', fn, () => null)({ sender: {}, senderFrame: null }, 'id', 'pause');
+  expect(fn).toHaveBeenCalledExactlyOnceWith('id', 'pause');
+});
+
+it('checks arity, mode and revision before handing off to native code', async () => {
+  const state = { mode: 'full', revision: 4 } as const;
+  const dock = { state: () => state, request: vi.fn((mode: DockMode, revision: number) => revision === 4 ? { mode, revision: 5 } : null) };
+  const h = createHandlers({ dock, getSettings: () => makeSettings() } as unknown as HandlerDeps);
+  expect(await h.getDock()).toEqual({ ok: true, value: state });
+  expect(await h.getDock(undefined)).toMatchObject({ ok: false });
+  for (const args of [[], ['compact'], ['full', 4, true], ['mini', 4], ['expanded', '4'], [4, 4],
+    [{ mode: 'compact' }, 4], ['compact', -1], ['expanded', 4.1], ['compact', NaN], ['expanded', Infinity]]) {
+    expect(await h.setDock(...args)).toMatchObject({ ok: false, code: 'badRequest' });
+  }
+  expect(dock.request).not.toHaveBeenCalled();
+  expect(await h.setDock('expanded', 3)).toMatchObject({ ok: false });
+  expect(await h.setDock('compact', 4)).toEqual({ ok: true, value: { mode: 'compact', revision: 5 } });
+});

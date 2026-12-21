@@ -3,7 +3,7 @@
 //
 // Fields enumerated (src/renderer/src/errors.ts): errorText(ErrorInfo { error, code?, detail? }),
 // statusMessage(error variant of EngineStatus { message, code?, detail? } or ServerStatus { message, code?, port? }),
-// saveErrorText(text), noticeText(Notice = string | ErrorInfo), settingsOutcome(Result<Settings>).
+// saveErrorText(text), noticeText(Notice = string | ErrorInfo | local key), settingsOutcome(Result<Settings>).
 // "The code is unknown, so the English text is shown" is tested for: absent; inconsistent (not a string, a prototype
 // name, a name of `errors` that is not a code, a detail code without a usable detail, a port code in errorText,
 // portUnusable without a whole-number port, linkProblem on a status); boundary (empty detail, stray detail on a fixed
@@ -458,6 +458,16 @@ describe('noticeText', () => {
 
   it('an ErrorInfo without a code shows its text as sent', () => {
     expect(both(() => noticeText({ error: 'TEXT-AS-SENT' }))).toEqual(other('TEXT-AS-SENT'));
+  });
+
+  it('an extra local property on an IPC error cannot select a renderer translation', () => {
+    const sent = info({ error: 'TEXT-AS-SENT', local: 'commandFailed' });
+    expect(both(() => noticeText(sent))).toEqual(other('TEXT-AS-SENT'));
+  });
+
+  it('translates a rejected startup warning check when the language changes', () => {
+    const kept: Notice = { local: 'startupNoticeFailed' };
+    expect(both(() => noticeText(kept))).toEqual(['Couldn’t check for startup warnings.', 'تعذّر التحقق من تحذيرات بدء التشغيل.']);
   });
 
   it('a notice kept as a value is translated when it is rendered: setLanguage moves it to Arabic', () => {

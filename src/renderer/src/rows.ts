@@ -2,7 +2,8 @@ import { S } from './strings';
 import { matchesFilter, type Filter, type GroupView } from './format';
 import { sameRow } from './model/rowEqual';
 import type { BarView, LaneRow } from './model/laneView';
-import type { ErrorInfo, Group, Job, JobLive, Snapshot } from '../../shared/types';
+import type { Group, Job, JobLive, Snapshot } from '../../shared/types';
+import type { QueueError } from './errors';
 
 /**
  * Pure rules of the list's rows, with text: what the list shows, the words of a lane, the playlist status, the day
@@ -113,12 +114,14 @@ export function dayStamp(ms: number): number {
 
 export interface RowProps {
   job: Job;
+  /** Undefined in Pulse, null for a local Atlas tile, or an accepted image URL. */
+  thumbSrc?: string | null;
   live: JobLive | undefined;
   today: number;
-  onError(info: ErrorInfo): void;
+  onError(info: QueueError): void;
 }
 
-/** True exactly when today and onError are the same, and the jobs and the live entries are equal by value (sameRow). */
+/** Compare the resolved image, so changing one session entry only invalidates rows using that image. */
 export function sameRowProps(a: RowProps, b: RowProps): boolean {
-  return a.today === b.today && a.onError === b.onError && sameRow(a.job, b.job, a.live, b.live);
+  return a.thumbSrc === b.thumbSrc && a.today === b.today && a.onError === b.onError && sameRow(a.job, b.job, a.live, b.live);
 }

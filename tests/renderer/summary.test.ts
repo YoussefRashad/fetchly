@@ -2,10 +2,20 @@
 // (+) = a row the plan adds. "derived" = not a table row: it enumerates a rule (every state) or a stated boundary.
 // OD-2: a non-finite byte count is "not known"; a non-finite or negative speed adds 0 to a total.
 import { describe, expect, it } from 'vitest';
-import { summary, type Summary } from '../../src/renderer/src/model/summary';
+import { summary, summaryTime, type Summary } from '../../src/renderer/src/model/summary';
 import { streamFraction, wholeJobFraction } from '../../src/shared/progress';
 import type { Job, JobState } from '../../src/shared/types';
 import { makeJob, makeLive } from '../helpers';
+
+describe('summaryTime', () => {
+  const units = { hours: 'h', minutes: 'm', seconds: 's' };
+  it.each([[0, '0s'], [54, '54s'], [60, '1m'], [72, '1m 12s'], [3600, '1h'], [3603, '1h 3s'], [3725, '1h 2m 5s']] as const)(
+    'labels the units of %i seconds', (seconds, expected) => expect(summaryTime(seconds, units)).toBe(expected),
+  );
+  it('keeps Western digits for Arabic durations', () => {
+    expect(summaryTime(3725, { hours: 'س', minutes: 'د', seconds: 'ث' })).toBe('1س 2د 5ث');
+  });
+});
 
 const MB = 1024 ** 2;
 

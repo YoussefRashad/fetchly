@@ -1,0 +1,49 @@
+import { views, type Presentation, type View } from '../model/presentation';
+import { S } from '../strings';
+import { Icon } from './Icon';
+
+interface Props {
+  presentation: Presentation;
+  setView(view: View): void;
+  toggleMotion(): void;
+  toggleSound(): void;
+  soundFailed: boolean;
+  osReduced: boolean;
+  openDock(): void;
+  dockDisabled: boolean;
+}
+
+export function ViewControls({ presentation, setView, toggleMotion, toggleSound, soundFailed, osReduced, openDock, dockDisabled }: Props) {
+  const sound = soundFailed ? S.retrySound : S.sound;
+  const motion = osReduced ? S.osMotion : S.motion;
+  const motionEnabled = presentation.motion && !osReduced;
+  return (
+    <>
+      <div role="group" aria-label={S.view} className="view-switch">
+        {views.map(view => (
+          <button type="button" key={view} data-control={view} aria-pressed={presentation.view === view}
+            onClick={() => setView(view)} title={S[view]}>
+            <Icon name={view} size={18} />{S[view]}
+          </button>
+        ))}
+      </div>
+      <div className="preferences">
+        <button type="button" data-control="dock" aria-label={S.dock.enter} title={S.dock.enter}
+          onClick={openDock} disabled={dockDisabled}>
+          <Icon name="open" size={18} /><span>{S.dockLabel}</span>
+        </button>
+        <button type="button" data-control="motion" aria-pressed={motionEnabled}
+          title={motion} aria-label={motionEnabled ? S.motionOn : S.motionOff} aria-description={osReduced ? motion : undefined} disabled={osReduced} onClick={toggleMotion}>
+          <Icon name={motionEnabled ? 'motion' : 'motionOff'} size={18} />
+          <span>{S.motionLabel}</span><i aria-hidden="true" className="toggle-track" />
+        </button>
+        <button type="button" data-control="sound" aria-pressed={presentation.sound}
+          title={sound} aria-label={soundFailed ? S.soundOff + '. ' + sound : presentation.sound ? S.soundOn : S.soundOff} onClick={toggleSound}>
+          <Icon name={presentation.sound ? 'sound' : 'muted'} size={18} />
+          <span>{S.soundLabel}</span><i aria-hidden="true" className="toggle-track" />
+        </button>
+        {soundFailed && <span role="status" className="sound-failure">{S.retrySound}</span>}
+      </div>
+    </>
+  );
+}

@@ -147,6 +147,9 @@ export function downloadArgs(o: DownloadOptions): string[] {
     '--no-warnings',
     '--continue',
     '--no-overwrites',
+    // after_move passes the final path through a pipe read as UTF-8, even on Windows.
+    '--encoding',
+    'utf-8',
     '--retries',
     '3',
     '--ffmpeg-location',

@@ -90,6 +90,7 @@ const roundTripEnv: Env = {
   FOO: 'EXPANDED', TEMP: 'C:\\T$x%y', a: 'A\\', F: 'F%', a_1: 'X', USERPROFILE: 'C:\\Users\\me', USERNAME: 'me',
 };
 const adversarialNames = [
+  'مقطع $TEMP %TEMP%', '%(ext)s', '%(fetchly_nothing|)s', '100% شرح ${FOO}',
   '$', 'x$', '$$', '${', '${a}', '$1', '$_', '$-', "'$a'", "'$a", '$%', '%$', '%%%', '~',
   'a~', '~\\x', '%a%', "a'b'$a", '$TEMP', '%TEMP%', '$a_1', '~me', 'subtitle:x', 'a %x $FOO b',
 ];
@@ -277,6 +278,12 @@ describe('downloadArgs format', () => {
 });
 
 describe('downloadArgs options', () => {
+  it('FR17.3 requests UTF-8 for after_move paths on Windows even on a legacy output code page', () => {
+    const args = build({ kind: 'best' }, { baseName: 'اختبار اسم الملف' });
+    expect(valueOf(args, '--encoding')).toBe('utf-8');
+    expect(valueOf(args, '-o')).toBe(literalTemplate('D:\\Dl\\اختبار اسم الملف') + '.%(ext)s');
+  });
+
   const args = build({ kind: 'best' });
 
   it('always downloads one item, resumably, without overwriting', () => {
@@ -551,7 +558,7 @@ describe('C19a/C25 process argv', () => {
   // PLAN-QUESTION: C19a calls this an optional cookie path in DownloadOptions. C25 names the option cookieFile.
   const cookieFile = 'temporary path';
   const common = ['--cookies', cookieFile, '--ignore-config', '--no-cache-dir'];
-  const plain = { url: URL, dir: "D:\\100% dir", fileName: '50%.zip', rateLimitBytes: 42, headers, cookieFile };
+  const plain = { url: URL, dir: 'D:\\100% dir', fileName: '50%.zip', rateLimitBytes: 42, headers, cookieFile };
   it('gives exactly the shared flags', () => expect(cookieRunArgs(cookieFile)).toEqual(common));
   it.each([null, cookieFile])('downloadArgs passes --ignore-config exactly once with cookieFile %s', path => {
     const args = build({ kind: 'best' }, { cookieFile: path });

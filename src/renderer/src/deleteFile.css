@@ -1,0 +1,76 @@
+.backdrop.delete-backdrop {
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+
+.dialog.delete-dialog {
+  width: min(450px, 100%);
+  padding: 22px;
+  gap: 14px;
+  border-radius: 16px;
+  box-shadow: 0 16px 48px rgb(0 0 0 / 18%);
+}
+
+.delete-dialog h2 {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 1.3rem;
+}
+
+.delete-dialog h2 svg {
+  color: var(--bad);
+}
+
+.delete-detail {
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+
+.delete-detail p,
+.delete-detail dd {
+  margin: 0;
+}
+
+.delete-detail dl {
+  margin: 16px 0 0;
+  padding-block: 14px;
+  border-block: 1px solid var(--line);
+}
+
+.delete-detail dt {
+  color: var(--muted);
+  font-size: 0.92rem;
+}
+
+.delete-detail dd:first-of-type {
+  font-weight: 600;
+  margin-block-end: 10px;
+}
+
+.delete-detail bdi {
+  white-space: pre-wrap;
+}
+
+.delete-dialog .dialog-actions {
+  flex: none;
+  margin: 0;
+}
+
+.delete-dialog button {
+  min-height: 38px;
+  padding-inline: 16px;
+}
+
+.delete-dialog .delete-confirm {
+  color: var(--on-accent);
+  background: var(--bad);
+  border-color: var(--bad);
+  font-weight: 600;
+}
+
+.delete-dialog .delete-confirm:hover:not(:disabled) {
+  border-color: var(--bad);
+  background: color-mix(in srgb, var(--bad) 85%, var(--ink));
+}

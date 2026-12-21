@@ -133,6 +133,24 @@ function realKey(at: Located & { kind: 'found' }): string {
 }
 
 /**
+ * Queue reservations must follow junctions, mapped drives and missing subfolders. Always retain the
+ * lexical key, even for old jobs on offline volumes. Scope this cache to one scan: folder identities
+ * can change between requests. This is not an authorization check (use isReservedDir for that).
+ */
+export function directoryKeys(fs: DirFs = nodeDirFs): (dir: string) => readonly string[] {
+  const cache = new Map<string, readonly string[]>();
+  return (dir) => {
+    const cached = cache.get(dir);
+    if (cached) return cached;
+    const keys = [dirKey(dir)];
+    const at = isFixedDir(dir) ? locate(dir, fs) : UNKNOWN;
+    if (at.kind === 'found') keys.push(realKey(at), `id:${at.dev}:${at.ino}:${at.missing.join('\\')}`);
+    cache.set(dir, keys);
+    return keys;
+  };
+}
+
+/**
  * Review A5-09: whether `dir` is, or may be, the reserved cookie folder. Fail closed: true when the spellings match,
  * when both name the same folder on disk (same final path, or the same volume and file id of the nearest existing
  * ancestor with the same missing parts, which also catches a UNC share of a local folder, S2), and when the identity

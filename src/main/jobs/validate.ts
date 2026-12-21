@@ -165,6 +165,7 @@ function parseJob(raw: unknown, groupIds: ReadonlySet<string>): Job | null {
     Number.isFinite(createdAt);
   if (!valid) return null;
 
+  const finalBytes = r['finalBytes'];
   // Built from known keys only, so nothing unknown is carried into the next save.
   // The meters only describe progress: a value out of range becomes its neutral value
   // instead of setting the whole list aside. The Referer and the User-Agent follow the
@@ -183,6 +184,8 @@ function parseJob(raw: unknown, groupIds: ReadonlySet<string>): Job | null {
     baseName: baseName as string | null,
     fileName: fileName as string | null,
     index: index as number | null,
+    ...(media && state === 'done' && typeof fileName === 'string' && isUsableDoneName(fileName) &&
+      typeof finalBytes === 'number' && Number.isSafeInteger(finalBytes) && finalBytes > 0 ? { finalBytes } : {}),
     bytesDone: meter(r['bytesDone']) ?? 0,
     bytesTotal: meter(r['bytesTotal']),
     speed: meter(r['speed']) ?? 0,

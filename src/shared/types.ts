@@ -41,6 +41,8 @@ export interface Job {
   fileName: string | null;
   /** 1-based position in its group, null outside a group */
   index: number | null;
+  /** Measured size of a finished media file, when known. Progress meters refer to its last stream. */
+  finalBytes?: number;
   bytesDone: number;
   bytesTotal: number | null;
   speed: number;
@@ -111,6 +113,11 @@ export interface PlaylistEntry {
   reason: EntryReason | null;
 }
 
+export interface ProbePreview {
+  title: string;
+  thumbnail: string | null;
+}
+
 export type ProbeResult =
   | { kind: 'media'; title: string; thumbnail: string | null; heights: number[] }
   | { kind: 'playlist'; title: string; entries: PlaylistEntry[] }
@@ -173,7 +180,7 @@ export interface ErrorInfo {
   detail?: string;
 }
 
-/** `warning`: it worked, but something after it did not (setSettings only). */
+/** `warning`: the settings were saved, but applying them failed. */
 export type Result<T> = { ok: true; value: T; warning?: ErrorInfo } | ({ ok: false } & ErrorInfo);
 
 /**
@@ -224,9 +231,32 @@ export interface PairingsView {
   unsaved: boolean;
 }
 
+export const DOCK_MODES = ['full', 'compact', 'expanded'] as const;
+export type DockMode = (typeof DOCK_MODES)[number];
+export const DOCK_SPEEDS: readonly number[] = [0, 2048, 5120, 10240];
+export interface DockState {
+  mode: DockMode;
+  revision: number;
+}
+
 /** What the window may ask the main process to do. Exposed as `window.fetchly`. */
+export type PortableOffer = { state: 'available'; version: string } | { state: 'empty' | 'current' | 'unknown' };
+export type PortableResult = 'saved' | 'cancelled' | 'exists' | 'failed' | 'unavailable';
+export interface UpdateReport {
+  installed: string;
+  portable: PortableOffer;
+  video: 'available' | 'current' | 'unknown';
+}
+export type MaintenanceResult = 'updated' | 'busy' | 'failed';
+
 export interface FetchlyApi {
-  probe(url: string): Promise<Result<ProbeResult>>;
+  getDock(): Promise<Result<DockState>>;
+  setDock(mode: DockMode, revision: number): Promise<Result<DockState>>;
+  onDock(cb: (state: DockState) => void): () => void;
+  setDockSpeed(kbps: number): Promise<Result<Settings>>;
+  probe(url: string, token?: number): Promise<Result<ProbeResult>>;
+  previewProbe(token: number): Promise<ProbePreview | null>;
+  cancelProbe(token: number): Promise<Result<null>>;
   add(req: AddRequest): Promise<Result<null>>;
   job(id: string, verb: JobVerb): Promise<Result<null>>;
   group(id: string, verb: GroupVerb): Promise<Result<null>>;
@@ -234,6 +264,8 @@ export interface FetchlyApi {
   /** Returns the function that stops listening. */
   onChanged(cb: (s: Snapshot) => void): () => void;
   getSettings(): Promise<Settings>;
+  /** Only changes the native palette. null restores the latest saved preference. */
+  previewTheme(theme: ThemeSetting | null): Promise<Result<null>>;
   setSettings(s: Settings): Promise<Result<Settings>>;
   pickFolder(): Promise<string | null>;
   openFile(jobId: string): Promise<Result<null>>;
@@ -242,6 +274,9 @@ export interface FetchlyApi {
   installBinaries(): Promise<Result<null>>;
   onInstallProgress(cb: (name: BinName, pct: number) => void): () => void;
   updateYtDlp(): Promise<Result<string>>;
+  checkUpdates(): Promise<Result<UpdateReport>>;
+  downloadPortable(): Promise<Result<PortableResult>>;
+  updateComponents(): Promise<Result<MaintenanceResult>>;
   /** A one-time message about something that happened at startup, or null. */
   startupNotice(): Promise<string | null>;
   /** The state of the download tools and the last save error. */

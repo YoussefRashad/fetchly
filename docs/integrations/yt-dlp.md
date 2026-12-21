@@ -24,7 +24,20 @@ a stream, cookies may appear on ffmpeg's command line. File lifetime and cleanup
 |---|---|---|
 | Link probe (`probeArgs`) | `-J --flat-playlist --no-warnings [--cookies <path>] --ignore-config [--no-cache-dir] [--add-headers Referer:<r>] [--add-headers User-Agent:<ua>] -- <url>`, run with `spawn`, 64 MiB stdout cap | 30 s; on "unsupported site" or a generic direct link, falls back to an HTTP Range probe (20 s) |
 | Height probe (`heightProbeArgs`) | `-J --no-playlist --no-warnings [--cookies <path>] --ignore-config [--no-cache-dir] [--add-headers Referer:<r>] [--add-headers User-Agent:<ua>] -- <url>`, before a Best download with no known height. Both probes pass `--ignore-config` exactly once, with or without a cookie file. | 30 s |
-| Download (`downloadArgs`) | `--no-playlist --newline --progress --no-warnings --continue --no-overwrites --retries 3`, `--ffmpeg-location`, `-o <literal dir\base>.%(ext)s`, with `inFolder` concatenating the folder and base name and `literalTemplate` escaping the result, a `FETCHLY_PROGRESS` progress template, `--print after_move:FETCHLY_FILE ...`, format and merge flags, optional subtitles and `--limit-rate`, `--ignore-config` on every download, then the optional `--add-headers Referer:<r>` and `--add-headers User-Agent:<ua>` elements, then `-- <url>` | none (stopped by the user or the queue) |
+| Download (`downloadArgs`) | `--no-playlist --newline --progress --no-warnings --continue --no-overwrites --encoding utf-8 --retries 3`, `--ffmpeg-location`, `-o <literal dir\base>.%(ext)s`, with `inFolder` concatenating the folder and base name and `literalTemplate` escaping the result, a `FETCHLY_PROGRESS` progress template, `--print after_move:FETCHLY_FILE ...`, format and merge flags, optional subtitles and `--limit-rate`, `--ignore-config` on every download, then the optional `--add-headers Referer:<r>` and `--add-headers User-Agent:<ua>` elements, then `-- <url>` | none (stopped by the user or the queue) |
+
+**Desktop link checks.** For a single public YouTube URL accepted by
+`src/shared/youtube.ts`, the desktop metadata probe adds
+`--socket-timeout 4 --no-check-formats --extractor-retries 1`. Four seconds
+limits each socket wait. The overall process still has its 30 s deadline.
+A height in the result does not guarantee that a stream can be downloaded.
+Height checks, downloads, browser hand-offs and signed-in checks keep their usual arguments.
+
+For an ordinary desktop HTTP(S) path ending in `.zip` with no credentials, query or fragment,
+the one-byte Range request runs first. A direct 200 or 206 with a ZIP or octet-stream MIME type
+and a ZIP file name can open Add immediately. A redirect or ambiguous type or name still goes
+through yt-dlp. The fallback reuses the first response headers. A failed request reports its
+file error without an automatic retry.
 
 **Plain-file mode.** For a file job that used cookies, `plainFileArgs` runs yt-dlp on one
 connection with `--use-extractors generic`, `--fixup never`, `--continue` and `--ignore-config`. It never passes
@@ -111,13 +124,17 @@ last. Ties keep the extension's order.
 ## Output parsing
 
 `parseLine` reads the progress lines, the final file line and `[Merger]` / `[ExtractAudio]` lines (shown as
-merging). On exit 0, `matchesReportedFile` checks the media `after_move` path. It must be fully qualified, name
+merging). Fetchly requests UTF-8 so Windows preserves Arabic names in the output pipe. On exit 0, `reportedName` checks the media `after_move` path. It must be fully qualified, name
 a file below the root and have no trailing separator. Its resolved parent must exactly equal the resolved job folder.
-The leaf must start with the job’s exact base name, followed by one extension of 1–10 ASCII letters or digits
+The leaf must start with the job’s exact base name, followed by a supported media extension
 or the exact fallback `unknown_video`. For `Clip`, a report of `Clip.MP4`, `Clip.avi` or `Clip.unknown_video`
-passes the spelling check. A parsed path that fails the check ends the job with `finished without a file`, without a retry, scan
+passes the spelling check. A legacy Windows report that dropped Arabic letters from a bare or numbered title
+can identify only the reserved Arabic name. The stripped path must be missing or an empty regular file.
+Fetchly never adopts or marks that stripped path. A parsed path that fails the check ends the job with `finished without a file`, without a retry, scan
 or Mark-of-the-Web. If `parseLine` supplied no file path, `findFinished` scans for a regular file with a known media extension.
 
+Media output must also have a supported extension and be nonempty. Before applying the Windows internet mark,
+Fetchly checks the file again to avoid creating an empty file if the original has disappeared.
 After a valid report, Fetchly lists the job folder once and checks the leaf with `lstat`. Signed-in plain files
 use the same check on the requested name. An exact regular file wins. A case-only rename requires matching
 nonzero volume and file IDs for both regular files. Fetchly records the listed spelling. A short alias alone,

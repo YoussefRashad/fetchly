@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dirKey } from '../src/main/naming';
 import {
   creationPath,
+  directoryKeys,
   folderIdentity,
   isFixedDir,
   isReservedDir,
@@ -77,6 +78,38 @@ const dir = (real: string, ino: bigint, dev = 7n): Entry => ({ kind: 'dir', real
 /** C:\data exists; the reserved folder C:\data\tmp is missing unless a case adds it. */
 const DATA = { 'C:\\': dir('C:\\', 5n), 'C:\\data': dir('C:\\data', 10n) };
 const RESERVED = 'C:\\data\\tmp';
+
+describe('directoryKeys', () => {
+  it('keeps only a lexical reservation for unfixed legacy paths without touching disk', () => {
+    const { fs, calls } = fakeFs({});
+    const keys = directoryKeys(fs);
+    for (const path of ['D:relative', '\\Downloads', 'D:\\invalid?']) {
+      expect(keys(path)).toEqual([dirKey(path)]);
+    }
+    expect(calls.lstat).toBe(0);
+  });
+
+  it('matches missing paths by real spelling or volume and file ID, caching only within a scan', () => {
+    const { fs, calls } = fakeFs({
+      'C:\\real': dir('C:\\real', 10n),
+      'C:\\alias': { kind: 'link', real: 'C:\\real', dev: 7n, ino: 10n },
+      'D:\\mapped': dir('D:\\mapped', 10n),
+      'E:\\other': dir('E:\\other', 10n, 8n),
+      'E:\\offline': { kind: 'denied' },
+    });
+    const keys = directoryKeys(fs);
+    const here = keys('C:\\real\\Missing\\Album');
+    const count = calls.lstat;
+    expect(keys('C:\\real\\Missing\\Album')).toEqual(here);
+    expect(calls.lstat).toBe(count);
+    expect(keys('C:\\alias\\missing\\album')).toContain(dirKey('C:\\real\\missing\\album'));
+    const matches = (path: string) => keys(path).some((k) => here.includes(k));
+    expect(matches('D:\\mapped\\missing\\ALBUM')).toBe(true);
+    expect(matches('D:\\mapped\\Album')).toBe(false);
+    expect(matches('E:\\other\\missing\\Album')).toBe(false);
+    expect(keys('E:\\offline')).toContain(dirKey('E:\\offline'));
+  });
+});
 
 describe('isReservedDir', () => {
   describe('refuses (true)', () => {

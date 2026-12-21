@@ -400,6 +400,12 @@ export function rowOf(page, job) {
  * so among rows of that name the one that has this button is taken.
  */
 export async function jobButton(page, job, label) {
+  if (['Cancel', 'Remove from list', 'Delete file'].includes(label)) {
+    const row = rowsNamed(page, job).and(page.locator('[data-queue-id=' + JSON.stringify(job.id) + ']'));
+    await row.locator('[data-action=more]').click();
+    await row.getByRole('menuitem', { name: label, exact: true }).click();
+    return;
+  }
   const button = (scope) => scope.getByRole('button', { name: label, exact: true });
   await button(rowsNamed(page, job).filter({ has: button(page) }).first()).click();
 }
@@ -412,6 +418,7 @@ export async function openSettings(page) {
 /** The tool versions as the Settings dialog shows them. */
 export async function settingsVersions(page) {
   await openSettings(page);
+  await page.locator('.dialog .update-details summary').click();
   await page.waitForSelector('.dialog ul.tools li');
   await waitFor(async () => (await page.locator('.dialog ul.tools li').count()) === 3, { timeout: 15000, what: 'three tools in Settings' });
   const items = await page.locator('.dialog ul.tools li').allTextContents();

@@ -1,30 +1,47 @@
+import type { ReactNode } from 'react';
 import type { Filter } from '../format';
 import { RAIL_ENTRIES, countText } from '../frame';
 import { S } from '../strings';
 import { Icon } from './Icon';
 import { LogoMark } from './LogoMark';
 
-interface Props {
+interface FilterProps {
   filter: Filter;
   counts: Record<Filter, number>;
   onFilter(f: Filter): void;
+}
+
+interface Props {
+  children: ReactNode;
   onOpenSettings(): void;
+  settingsDisabled?: boolean;
+  updateAvailable?: boolean;
   /** True while a dialog is open: the rail can then take no focus and no click. */
   inert: boolean;
 }
 
 /**
- * The rail on the start side: the mark, the five filters with their counts, and Settings. The DOM is the same at
- * every width; below 900px the CSS shows icons and badges only. Each filter's name is its aria-label at every width,
- * and its exact count is its description.
+ * Keep navigation outside the scrollable queue and the filter order after the link field.
  */
-export function Rail({ filter, counts, onFilter, onOpenSettings, inert }: Props) {
+export function Rail({ children, onOpenSettings, inert, settingsDisabled, updateAvailable }: Props) {
   return (
     <nav className="rail" aria-label={S.railLabel} inert={inert}>
       <div className="rail-brand">
-        <LogoMark />
+        <LogoMark size={32} />
         <span className="rail-name">{S.appName}</span>
       </div>
+      {children}
+      <button type="button" className="rail-item rail-settings" disabled={settingsDisabled} aria-label={S.settings} aria-description={updateAvailable ? S.updates.badge : undefined} title={updateAvailable ? S.updates.badge : S.settings} data-update={updateAvailable || undefined} onClick={onOpenSettings}>
+        <Icon name="gear" size={19} /><span>{S.settings}</span>
+      </button>
+    </nav>
+  );
+}
+
+export function QueueFilters({ filter, counts, onFilter }: FilterProps) {
+  return (
+    <div className="queue-heading">
+      <h1 tabIndex={-1}>{S.downloads}</h1>
       <div className="rail-filters" role="group" aria-label={S.filterGroup}>
         {RAIL_ENTRIES.map(({ filter: f, icon }) => {
           const n = counts[f];
@@ -35,7 +52,7 @@ export function Rail({ filter, counts, onFilter, onOpenSettings, inert }: Props)
               className="rail-item"
               aria-pressed={f === filter}
               aria-label={S.filters[f]}
-              title={S.filters[f]}
+              title={f === 'downloading' ? S.downloadingFilterHint : S.filters[f]}
               aria-describedby={`rail-count-${f}`}
               onClick={() => onFilter(f)}
             >
@@ -45,16 +62,12 @@ export function Rail({ filter, counts, onFilter, onOpenSettings, inert }: Props)
                 <bdi dir="ltr">{countText(n)}</bdi>
               </span>
               <span className="sr-only" id={`rail-count-${f}`}>
-                {S.railCount(n)}
+                {S.railCount(n)}{f === 'downloading' && ` · ${S.downloadingFilterHint}`}
               </span>
             </button>
           );
         })}
       </div>
-      <button type="button" className="rail-item rail-settings" aria-label={S.settings} title={S.settings} onClick={onOpenSettings}>
-        <Icon name="gear" />
-        <span className="rail-label">{S.settings}</span>
-      </button>
-    </nav>
+    </div>
   );
 }

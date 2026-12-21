@@ -25,6 +25,7 @@ export type FlashEvent =
   | { type: 'animationCancel' }
   /** The reduced-motion query now matches, or matched when its listener started. */
   | { type: 'reduce' }
+  | { type: 'motionOff' }
   /** The row's contents are now skipped by content-visibility, or were when the overlay's listener started. */
   | { type: 'skip' };
 
@@ -34,6 +35,8 @@ export const FLASH_IDLE: FlashState = Object.freeze({ phase: 'idle', finishAt: 0
 /** The next state. Pure; returns the same object when nothing changes, and FLASH_IDLE itself whenever it settles. */
 export function flashStep(state: FlashState, event: FlashEvent, now: number): FlashState {
   switch (event.type) {
+    case 'motionOff':
+      return FLASH_IDLE;
     case 'state': {
       // A second finish is not reachable: the row flashes once (section 11).
       if (state.phase !== 'idle') return state;

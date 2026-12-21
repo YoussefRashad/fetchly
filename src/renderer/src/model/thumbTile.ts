@@ -1,4 +1,4 @@
-import type { ProbeResult } from '../../../shared/types';
+import type { Job, ProbeResult } from '../../../shared/types';
 import type { FinishedEvent } from './finished';
 import type { IconName } from './icons';
 import { acceptThumbnail, thumbFor } from './thumbnail';
@@ -16,15 +16,23 @@ export function probeThumb(probe: ProbeResult): ThumbView {
   return { src: null, icon: 'file' };
 }
 
-/**
- * A toast's box. A playlist has no thumbnail (stack tile). A job shows the thumbnail remembered for its url, on a tile
- * whose icon repeats the non-done branches of laneView's kindIcon (kindIcon returns `check` for every done job; C6 6.4).
- */
+/** A URL may have belonged to another job. Only a standalone media job can borrow its session image. */
+function jobSource(thumbs: Map<string, string>, job: Job): string | null {
+  return job.kind === 'media' && job.groupId === null ? thumbFor(thumbs, job) : null;
+}
+
+/** Undefined omits the tile in Pulse. In Atlas, null draws the local file or media icon. */
+export function gallerySource(thumbs: Map<string, string> | null, job: Job): string | null | undefined {
+  return thumbs === null ? undefined : jobSource(thumbs, job);
+}
+
+/** Use the file type even when the row's status icon has changed to a completion check. */
+export function tileIcon(job: Job): IconName {
+  if (job.kind === 'file') return 'file';
+  return job.quality?.kind === 'audio' ? 'music' : 'film';
+}
+
 export function eventThumb(event: FinishedEvent, thumbs: Map<string, string>): ThumbView {
   if (event.kind === 'group') return { src: null, icon: 'stack' };
-  const job = event.job;
-  const src = thumbFor(thumbs, job);
-  if (job.kind === 'file') return { src, icon: 'file' };
-  if (job.quality?.kind === 'audio') return { src, icon: 'music' };
-  return { src, icon: 'film' };
+  return { src: jobSource(thumbs, event.job), icon: tileIcon(event.job) };
 }

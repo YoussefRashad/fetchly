@@ -79,9 +79,15 @@ apply. `probing`, `downloading` and `merging` are active: they hold a queue slot
 ## After a crash
 
 A job that was active loads as `paused` with `interrupted: true` (cut off). If the leftover-process cleanup
-succeeded at start, the mark is cleared. Otherwise resume is refused with the cut-off message until the user
+succeeded at start, the mark is cleared. Otherwise resume and cancellation are refused with the cut-off message until the user
 confirms the processes are gone (`confirmStraysGone`, offered by the `cutOff` banner). Auto-resume at start
-(`autoResumeOnStart`) passes over cut-off jobs.
+(`autoResumeOnStart`) passes over cut-off jobs. Group cancellation checks every member before discarding any files.
+
+## Shared destinations
+
+A queued download reserves its name even before the first byte exists. The queue compares folder spellings, resolved paths and filesystem identities, including a missing suffix below the nearest existing parent. This keeps a Windows junction from bypassing an existing file or playlist reservation.
+
+Older snapshots can already contain two jobs with overlapping destinations. Conflicting queued jobs stay paused. Resume, retry and disk deletion are refused while another job owns the same name. Cancelling a conflicting job stops its writer and removes its row without discarding the shared partial files. Remove the redundant row before resuming the remaining job.
 
 ## Every failure says why
 

@@ -1,13 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import { NotRegularFile, ownedLeaf } from '../ownedLeaf';
-import { lstatSync, readdirSync, rmSync } from 'node:fs';
+import { existsSync, lstatSync, readdirSync, rmSync } from 'node:fs';
 import { extname, join, win32 } from 'node:path';
 import { ERROR_TEXT, NOT_REGULAR_FILE, SAVE_FAILED_PREFIX } from '../../shared/errors';
 import type { AddRequest, Group, GroupVerb, Job, JobVerb, Result, Settings, Snapshot } from '../../shared/types';
 import { ExtrasError, type Engine, type EngineEvent, type RunExtras } from '../engines/engine';
 import { AddRefused, dirKey, folderName, freeName, itemBaseName, nameConflicts } from '../naming';
 import { FOLDER_NOT_FIXED } from '../extras';
-import { folderIdentity, isFixedDir, touchesToolDir } from '../reservedDir';
+import { directoryKeys, folderIdentity, isFixedDir, touchesToolDir } from '../reservedDir';
 import { ACTIVE, canApply, transition, type JobEvent } from './state';
 import type { Store } from './store';
 import { isUsableDoneName } from './validate';
@@ -24,12 +24,17 @@ const COULD_NOT_START = 'could not start the download';
 
 const ok = (): Result<null> => ({ ok: true, value: null });
 /** A failure with a fixed code: its English text and the code. */
-const fail = (code: 'pauseNotConfirmed' | 'cancelNotConfirmed' | 'closing' | 'cutOff' | 'folderNotFixed'): Result<null> => ({
+const fail = (code: 'pauseNotConfirmed' | 'cancelNotConfirmed' | 'closing' | 'cutOff' | 'folderNotFixed' | 'badRequest'): Result<null> => ({
   ok: false,
   error: ERROR_TEXT[code],
   code,
 });
 const noop = (): void => undefined;
+
+function claimedName(job: Job): string | null {
+  if (job.state === 'skipped') return null;
+  return job.kind === 'media' ? job.baseName : job.fileName;
+}
 
 /** A finite, non-negative number, else null. */
 function count(v: number | null): number | null {
@@ -171,6 +176,11 @@ export class Queue {
     this.extrasFor = deps.extrasFor;
     this.jobs = [...deps.initial.jobs];
     if (deps.straysCleared) this.jobs = this.jobs.map((j) => (j.interrupted ? { ...j, interrupted: false } : j));
+    // A legacy snapshot may already have queued two owners of the same partial files.
+    // Hold them before the first schedule; cancelling one releases the remaining owner's name.
+    const keys = directoryKeys();
+    this.jobs = this.jobs.map((job) => job.state === 'queued' && this.sharedDestination(job, keys)
+      ? transition(job, { type: 'pause' }) : job);
     this.groups = [...deps.initial.groups];
     this.settings = deps.settings;
     this.now = deps.now ?? Date.now;
@@ -201,6 +211,28 @@ export class Queue {
   onSaveState(listener: (error: string | null) => void): void {
     this.saveListeners.push(listener);
     listener(this.saveError);
+  }
+
+  /** Playlist folders can be reused, but never take a destination claimed by a job. */
+  reservesPath(fullPath: string): boolean {
+    // Recursive creation may also take a pending file's name in a missing parent.
+    const keys = directoryKeys();
+    const folders = new Map<string, string>();
+    let path = win32.resolve(fullPath);
+    for (;;) {
+      const parent = win32.dirname(path);
+      if (parent === path) break;
+      for (const key of keys(parent)) folders.set(key, win32.basename(path));
+      if (existsSync(parent)) break;
+      path = parent;
+    }
+    return this.jobs.some((job) => {
+      const name = claimedName(job);
+      return name !== null && keys(job.dir).some((key) => {
+        const folder = folders.get(key);
+        return folder !== undefined && nameConflicts(folder, [name], []);
+      });
+    });
   }
 
   setSettings(s: Settings): void {
@@ -353,16 +385,20 @@ export class Queue {
   /** One verb per member, each on its member's chain; the first error, else ok. */
   async group(id: string, verb: GroupVerb): Promise<Result<null>> {
     if (this.closed) return fail('closing');
-    const members = this.jobs.filter((j) => j.groupId === id).map((j) => j.id);
-    const results = await Promise.all(members.map((m) => this.enqueue(m, () => this.runVerb(m, verb, true))));
+    const members = this.jobs.filter((j) => j.groupId === id);
+    // Check every member before scheduling any destructive work, including removal of completed rows.
+    if (verb === 'cancel' && members.some((j) => j.interrupted)) return fail('cutOff');
+    const keys = directoryKeys();
+    const results = await Promise.all(members.map((m) => this.enqueue(m.id, () => this.runVerb(m.id, verb, true, keys))));
     return results.find((r) => !r.ok) ?? ok();
   }
 
   /** Resumes every paused job that was not cut off. */
   resumeAllPaused(): void {
     if (this.closed) return;
+    const keys = directoryKeys();
     for (const job of this.jobs) {
-      if (job.state === 'paused') void this.enqueue(job.id, () => this.resumeVerb(job.id, true));
+      if (job.state === 'paused') void this.enqueue(job.id, () => this.resumeVerb(job.id, true, keys));
     }
   }
 
@@ -404,18 +440,18 @@ export class Queue {
     return result;
   }
 
-  private runVerb(id: string, verb: JobVerb, inGroup: boolean): Promise<Result<null>> {
+  private runVerb(id: string, verb: JobVerb, inGroup: boolean, keys?: ReturnType<typeof directoryKeys>): Promise<Result<null>> {
     switch (verb) {
       case 'pause':
         return this.pauseVerb(id);
       case 'resume':
-        return this.resumeVerb(id, inGroup);
+        return this.resumeVerb(id, inGroup, keys);
       case 'retry':
-        return this.retryVerb(id);
+        return this.retryVerb(id, keys);
       case 'cancel':
         // A group cancel removes finished members' rows and keeps their files; it announces nothing.
         if (inGroup && this.find(id)?.state === 'done') return this.removeVerb(id, false);
-        return this.cancelVerb(id, !inGroup);
+        return this.cancelVerb(id, !inGroup, keys);
       case 'remove':
         return this.removeVerb(id, false);
       case 'removeWithFile':
@@ -443,36 +479,54 @@ export class Queue {
   }
 
   /** `skipCutOff`: a group resume and resumeAllPaused pass over a cut-off job instead of refusing. */
-  private async resumeVerb(id: string, skipCutOff: boolean): Promise<Result<null>> {
+  private async resumeVerb(id: string, skipCutOff: boolean, keys?: ReturnType<typeof directoryKeys>): Promise<Result<null>> {
     const job = this.find(id);
     if (!job || !canApply(job, 'resume')) return ok();
     if (job.interrupted) return skipCutOff ? ok() : fail('cutOff');
+    if (this.sharedDestination(job, keys)) return fail('badRequest');
     this.apply(id, { type: 'resume' });
     this.commit();
     return ok();
   }
 
-  private async retryVerb(id: string): Promise<Result<null>> {
+  private async retryVerb(id: string, keys?: ReturnType<typeof directoryKeys>): Promise<Result<null>> {
     const job = this.find(id);
     if (!job || !canApply(job, 'retry')) return ok();
+    if (this.sharedDestination(job, keys)) return fail('badRequest');
     this.apply(id, { type: 'retry' });
     this.commit();
     return ok();
   }
 
-  private async cancelVerb(id: string, announce: boolean): Promise<Result<null>> {
+  /** A legacy snapshot may hold two rows for the same destination through different junctions. */
+  private sharedDestination(job: Job, keys = directoryKeys()): boolean {
+    const name = claimedName(job);
+    if (name === null) return false;
+    return this.jobs.some((other) => {
+      if (job.id === other.id) return false;
+      const held = claimedName(other);
+      return held !== null && nameConflicts(name, [held], [])
+        && keys(job.dir).some((key) => keys(other.dir).includes(key));
+    });
+  }
+
+  private async cancelVerb(id: string, announce: boolean, keys?: ReturnType<typeof directoryKeys>): Promise<Result<null>> {
     const job = this.find(id);
     if (!job || job.state === 'done') return ok();
+    // A newly started engine cannot stop an unverified writer from an earlier process.
+    if (job.interrupted) return fail('cutOff');
     // Skipped rows hold no claim. Another download may already own this name.
     if (job.state === 'skipped') return this.removeVerb(id, false);
     const wasTerminal = TERMINAL.has(job.state);
     this.cancelling.add(id);
     try {
       const engine = this.engineOf(job);
-      // The destination can change while a writer stops. Check only after confirmation.
-      // The stop inside discard resolves immediately once the engine has released this job.
-      if (this.inToolDir) await engine.stop(id);
-      if (!this.inToolDir?.(job.dir)) await engine.discard(job);
+      // After stopping a real writer, refresh both folder guards in case a junction changed.
+      if (this.inToolDir) {
+        await engine.stop(id);
+        if (!this.inToolDir(job.dir) && !this.sharedDestination(job)) await engine.discard(job);
+      } else if (this.sharedDestination(job, keys)) await engine.stop(id);
+      else await engine.discard(job);
     } catch {
       this.cancelling.delete(id);
       // The row stays; a queued job held back meanwhile may take a free slot again.
@@ -494,6 +548,7 @@ export class Queue {
     if (!job || !TERMINAL.has(job.state)) return ok();
     if (withFile && job.state === 'done' && job.fileName !== null) {
       if (!isFixedDir(job.dir) || this.inToolDir?.(job.dir)) return fail('folderNotFixed');
+      if (this.sharedDestination(job)) return fail('badRequest');
       try {
         const leaf = ownedLeaf(job.dir, job.fileName, readdirSync(job.dir));
         if (leaf !== null) rmSync(join(job.dir, leaf));
@@ -600,6 +655,10 @@ export class Queue {
           this.markDownloaded(join(job.dir, ev.fileName), job.url);
         } catch {
           // best effort: a drive that cannot hold the mark never fails the download
+        }
+        const { finalBytes } = ev;
+        if (job.kind === 'media' && finalBytes !== undefined && Number.isSafeInteger(finalBytes) && finalBytes > 0) {
+          next.finalBytes = finalBytes;
         }
         this.replace({ ...next, bytesDone: next.bytesTotal ?? next.bytesDone });
         this.announcingOnce(() => {
@@ -892,9 +951,8 @@ export class Queue {
     };
     const claims: string[] = [];
     for (const j of this.jobs) {
-      if (j.state === 'skipped' || !sameFolder(j.dir)) continue;
-      const held = j.kind === 'media' ? j.baseName : j.fileName;
-      if (held !== null) claims.push(held);
+      const held = claimedName(j);
+      if (held !== null && sameFolder(j.dir)) claims.push(held);
     }
     for (const g of this.groups) {
       if (!isFixedDir(g.dir) || sameFolder(win32.dirname(g.dir))) claims.push(win32.basename(g.dir));

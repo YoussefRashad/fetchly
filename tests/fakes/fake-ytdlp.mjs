@@ -36,14 +36,14 @@ const valueOf = (flag) => {
   return i === -1 ? null : args[i + 1];
 };
 
-// Only test-created jars reach this fake. Record the observed rows, then mimic yt-dlp's rewrite.
+// Only test-created jars reach this fake. Tests use the log as a signal that the rewrite finished.
 const cookiePath = valueOf('--cookies');
 let fixtureValue = '';
 if (cookiePath) {
   const original = readFileSync(cookiePath, 'utf8');
   fixtureValue = original.split('\n').find(line => line.includes('\t'))?.split('\t')[6] ?? '';
-  if (process.env.FAKE_YTDLP_COOKIE_LOG) appendFileSync(process.env.FAKE_YTDLP_COOKIE_LOG, JSON.stringify({ path: cookiePath, original }) + '\n');
   writeFileSync(cookiePath, original.replaceAll('#HttpOnly_', '').replace(/\r?\n/gu, '\r\n'));
+  if (process.env.FAKE_YTDLP_COOKIE_LOG) appendFileSync(process.env.FAKE_YTDLP_COOKIE_LOG, JSON.stringify({ path: cookiePath, original }) + '\n');
 }
 const scenario = process.env.FAKE_YTDLP ?? 'ok';
 if (process.env.FAKE_YTDLP_ARGS) appendFileSync(process.env.FAKE_YTDLP_ARGS, `${JSON.stringify(args)}\n`);

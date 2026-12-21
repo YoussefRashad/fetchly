@@ -8,6 +8,7 @@ export const TOAST_MAX = 3;
 
 /** What can stop the countdown: the pointer over a toast, focus inside the region, or an open dialog. */
 export type ToastPause = 'hover' | 'focus' | 'dialog';
+export type ToastAction = 'show' | 'openFile' | 'openFolder';
 
 export interface ShownToast {
   id: number;

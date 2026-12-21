@@ -1,0 +1,56 @@
+.file-menu {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  padding: 5px;
+  inline-size: min(208px, 100vw - 12px);
+  max-block-size: calc(100vh - 12px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  color: var(--ink);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  box-shadow: 0 6px 28px rgb(0 0 0 / 18%), 0 1px 4px rgb(0 0 0 / 10%);
+}
+.file-menu [role='menuitem'] {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  width: 100%;
+  min-height: 36px;
+  padding: 5px 11px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  text-align: start;
+  color: var(--ink);
+  font: inherit;
+}
+.file-menu [role='menuitem']:is(:hover, :focus-visible) {
+  color: var(--accent);
+  background: var(--tint);
+  border-color: transparent;
+  outline-offset: -2px;
+}
+.file-menu [data-menu-action='removeWithFile'],
+.file-menu [data-menu-action='cancel'] {
+  color: var(--bad);
+  margin-block-start: 9px;
+  position: relative;
+}
+.file-menu :is([data-menu-action='removeWithFile'], [data-menu-action='cancel'])::before {
+  content: '';
+  position: absolute;
+  inset: -6px 8px auto;
+  height: 1px;
+  background: var(--line);
+}
+.file-menu :is([data-menu-action='removeWithFile'], [data-menu-action='cancel']):is(:hover, :focus-visible) {
+  color: var(--bad);
+  background: color-mix(in srgb, var(--bad) 10%, var(--surface));
+}
+@media (forced-colors: active) {
+  .file-menu { border-color: CanvasText; }
+  .file-menu [role='menuitem']:is(:hover, :focus-visible) { outline: 2px solid Highlight; }
+}

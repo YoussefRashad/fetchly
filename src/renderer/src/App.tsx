@@ -1,19 +1,34 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { dirOf, resolveLang } from '../../shared/i18n';
-import type { AppStatus, HandoffOffer, ProbeResult, Settings, Snapshot } from '../../shared/types';
+import type { AddRequest, AppStatus, HandoffOffer, Job, ProbeResult, Quality, Settings, Snapshot } from '../../shared/types';
+import { queueAnchor, restoreQueueAnchor, watchToastPlacement, type QueueAnchor } from './queueViewport';
 import { banners, type BannerAction } from './banners';
+import { useDockWindow } from './useDockWindow';
+import { usePasteBatch } from './usePasteBatch';
+import { FetchlyDock } from './components/FetchlyDock';
 import { AddDialog } from './components/AddDialog';
 import { Banners } from './components/Banners';
+import { DeleteFileDialog, RequestDeleteContext } from './components/DeleteFileDialog';
+import { deleteTarget, stillDeletable, type DeleteTarget } from './model/deleteFile';
+import { runQueueCommand } from './queueCommand';
 import { GroupCancelContext } from './components/groupCancelContext';
 import { InstallScreen } from './components/InstallScreen';
 import { JobList } from './components/JobList';
-import { Rail } from './components/Rail';
+import { GalleryContext } from './components/galleryContext';
+import { MotionContext } from './components/motionContext';
+import { ViewControls } from './components/ViewControls';
+import { defaults, effectiveReduced, type Presentation, type View } from './model/presentation';
+import { useSound } from './useSound';
+import { QueueFilters, Rail } from './components/Rail';
+import { LanguageContext } from './components/languageContext';
 import { SettingsDialog } from './components/SettingsDialog';
 import { ShowAllContext } from './components/showAllContext';
+import { ActionHint } from './components/ActionHint';
 import { SummaryStrip } from './components/SummaryStrip';
 import { Toasts } from './components/Toasts';
+import { useToastActions } from './useToastActions';
 import { UrlBar } from './components/UrlBar';
-import { noticeText, type Notice } from './errors';
+import { noticeText, type Notice, type QueueError } from './errors';
 import { filterCounts, type Filter } from './format';
 import { isDocumentHidden, sectionForOpens } from './frame';
 import {
@@ -30,9 +45,11 @@ import {
   type PasteTrack,
 } from './handoffModel';
 import { dueOnVisible, holdHidden, holdWaiting, type HeldFinish } from './model/finished';
+import { useUpdates } from './useUpdates';
 import { summary } from './model/summary';
 import type { SettingsSection } from './model/settingsSection';
 import { rememberThumb } from './model/thumbnail';
+import type { UrlDraft } from './model/urlDraft';
 import {
   TOASTS_EMPTY,
   markCancel,
@@ -48,31 +65,90 @@ import {
 } from './model/toasts';
 import { S, setLanguage } from './strings';
 
+type Adding = { quality?: Quality; url: string; probe: ProbeResult; handoffId: string | null; batchId?: string; retry?: AddRequest };
+
 export function App() {
+  const [view, setView] = useState<View>(defaults.view);
+  const [motion, setMotion] = useState(defaults.motion);
+  const [osReduced, setOsReduced] = useState(() => window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+  const { enabled, failed, toggle, receiveSound } = useSound();
+  const presentation: Presentation = { view, motion, sound: enabled };
+  const motionState = useMemo(() => ({ motion, reduced: effectiveReduced(motion, osReduced) }), [motion, osReduced]);
+  const [galleryThumbs, setGalleryThumbs] = useState(() => new Map<string, string>());
+  const anchor = useRef<QueueAnchor | null>(null);
+
+  useEffect(() => {
+    const query = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const sync = () => setOsReduced(query.matches);
+    query.addEventListener('change', sync);
+    sync();
+    return () => query.removeEventListener('change', sync);
+  }, []);
+
+  function switchView(next: View) {
+    if (next === view) return;
+    anchor.current = queueAnchor();
+    setView(next);
+  }
+
+  useLayoutEffect(() => {
+    const saved = anchor.current;
+    anchor.current = null;
+    if (!saved) return;
+    const restore = () => restoreQueueAnchor(saved);
+    restore();
+    const frame = requestAnimationFrame(restore);
+    return () => cancelAnimationFrame(frame);
+  }, [view]);
+
   const [snapshot, setSnapshot] = useState<Snapshot>({ jobs: [], groups: [] });
+  const [deletion, setDeletion] = useState<DeleteTarget | null>(null);
+  const deleting = useRef(false);
+  const [hasSnapshot, setHasSnapshot] = useState(false);
   const [settings, setSettings] = useState<Settings | null>(null);
+  const [dockCommandError, setDockCommandError] = useState<QueueError | null>(null);
+  const [completed, setCompleted] = useState(0);
   const [status, setStatus] = useState<AppStatus | null>(null);
+  const [startup, setStartup] = useState<'loading' | 'failed' | 'retrying'>('loading');
   const [filter, setFilter] = useState<Filter>('all');
   // handoffId: the browser hand-off this dialog shows; null for a link pasted in the bar.
-  const [adding, setAdding] = useState<{ url: string; probe: ProbeResult; handoffId: string | null } | null>(null);
+  const [adding, setAdding] = useState<Adding | null>(null);
   // null: Settings is closed. Open: the section to scroll to, null for the top.
-  const [settingsAt, setSettingsAt] = useState<{ section: SettingsSection | null } | null>(null);
+  const [pendingSave, setPendingSave] = useState<Settings | null>(null);
+  const updates = useUpdates();
+  const [settingsAt, setSettingsAt] = useState<{ section: SettingsSection | null; language?: Settings['language'] } | null>(null);
+  const previewLanguage = useCallback((language: Settings['language']) => {
+    setSettingsAt(open => open && open.language !== language ? { ...open, language } : open);
+  }, []);
   const [pastedProbe, setPastedProbe] = useState(false);
+  // Keep the bar mounted through language changes so the current probe stays cancellable.
+  const [draft, setDraft] = useState<UrlDraft>({ text: '', revision: 0, failure: null });
   // A value, not text: an ErrorInfo is translated at render, so it follows a language change (C3).
   const [message, setMessage] = useState<Notice | null>(null);
   const [pending, setPending] = useState<BannerAction | null>(null);
 
-  // The language is known once the settings are; everything below reads S in it.
-  const lang = settings === null ? null : resolveLang(settings.language, navigator.language);
-  if (lang !== null) setLanguage(lang);
+  // A failed settings read still needs a localized recovery screen.
+  const savedLang = resolveLang(settings?.language ?? 'system', navigator.language);
+  const lang = settingsAt?.language ? resolveLang(settingsAt.language, navigator.language) : savedLang;
+  setLanguage(lang);
+  const dock = useDockWindow(setSettings);
+  const docked = dock.mode !== 'full';
+  useEffect(() => {
+    if (docked || !dockCommandError) return;
+    setMessage(dockCommandError);
+    setDockCommandError(null);
+  }, [docked, dockCommandError]);
+  const saveLocked = dock.save !== 'idle';
+  const settingsDisabled = saveLocked || docked || dock.moving;
+  const dropping = useRef(false);
+  const [drop, setDrop] = useState<{ text: string; uriList: boolean } | null>(null);
 
   useLayoutEffect(() => {
-    if (lang === null) return;
     document.documentElement.lang = lang;
     document.documentElement.dir = dirOf(lang);
   }, [lang]);
 
-  // C6: everything the toasts need lives here, above the key={lang} subtree, so a language change loses none of it.
+  // Toasts survive both previewing and committing a language.
   // Thumbnails remembered for media added in this session, keyed by the job's url (4.2).
   const thumbs = useRef<Map<string, string>>(new Map());
   // The snapshot the next one is diffed against; the first is diffed against the empty one, which gives no event (7.7).
@@ -83,6 +159,14 @@ export function App() {
   const cancelMarks = useRef<ReadonlySet<string>>(new Set());
   const toastsRef = useRef<ToastState>(TOASTS_EMPTY);
   const [toasts, setToasts] = useState<ToastState>(TOASTS_EMPTY);
+
+  // Hover and focus pause the timer and copy the shown list. Keep the same
+  // placement watcher through those updates so Dismiss stays under the pointer.
+  const showingToasts = toasts.shown.length > 0;
+  useLayoutEffect(() => {
+    const stack = document.querySelector<HTMLElement>('.toasts');
+    if (showingToasts && stack) return watchToastPlacement(stack);
+  }, [showingToasts, lang, docked]);
 
   /** The one way the toast state changes: the ref is the truth (read by handlers), the state re-renders. */
   const updateToasts = useCallback((next: ToastState) => {
@@ -103,6 +187,7 @@ export function App() {
   const receive = useCallback(
     (next: Snapshot) => {
       const seenAt = performance.now();
+      const previous = prevSnapshot.current;
       const step = receiveStep(prevSnapshot.current, next, cancelMarks.current);
       prevSnapshot.current = next;
       cancelMarks.current = step.marks;
@@ -113,19 +198,30 @@ export function App() {
         hideToasts();
       }
       if (step.events.length > 0) {
+        setCompleted(count => count + 1);
         if (isDocumentHidden(document.visibilityState)) {
           held.current = holdHidden(held.current, step.events, seenAt);
         } else {
           updateToasts(toastArrive(toastsRef.current, step.events.map((event) => ({ event, seenAt })), seenAt));
         }
       }
+      setDeletion(target => target && stillDeletable(target, next.jobs) ? target : null);
       setSnapshot(next);
+      setHasSnapshot(true);
+      receiveSound(previous, next, step.events);
     },
-    [hideToasts, updateToasts],
+    [hideToasts, updateToasts, receiveSound],
   );
 
+  const readId = useRef(0);
   const refresh = useCallback(async () => {
-    receive(await window.fetchly.snapshot());
+    const id = ++readId.current;
+    const before = prevSnapshot.current;
+    const next = await window.fetchly.snapshot();
+    // A newer read owns the result. A push during this read already updated the queue.
+    if (id !== readId.current) return false;
+    if (prevSnapshot.current === before) receive(next);
+    return true;
   }, [receive]);
 
   /** Sends a group cancel, marking the playlist first so its group finish is not toasted (4.4). */
@@ -156,7 +252,27 @@ export function App() {
   // settles later reads the value as it is then.
   const pasteTrack = useRef<PasteTrack>(NO_PASTE);
 
-  const openAdding = useCallback((next: { url: string; probe: ProbeResult; handoffId: string | null }) => {
+  const requestDelete = useCallback((job: Job) => {
+    if (deleting.current || model.current.adding || model.current.settingsOpen) return;
+    const target = deleteTarget(job);
+    if (target && stillDeletable(target, prevSnapshot.current.jobs)) setDeletion(target);
+  }, []);
+
+  function confirmDeletion(target: DeleteTarget) {
+    setDeletion(null);
+    if (deleting.current || model.current.adding || !stillDeletable(target, prevSnapshot.current.jobs)) return;
+    const { id } = target;
+    deleting.current = true;
+    void runQueueCommand(
+      { kind: 'job', id, jobIds: [id], verb: 'removeWithFile' },
+      () => window.fetchly.job(id, 'removeWithFile'),
+      setMessage,
+    ).finally(() => { deleting.current = false; });
+  }
+
+  const openAdding = useCallback((next: Adding) => {
+    // A late link check or browser offer takes priority. Never restore a stale confirmation.
+    setDeletion(null);
     model.current = { ...model.current, adding: { handoffId: next.handoffId } };
     setAdding(next);
   }, []);
@@ -172,7 +288,7 @@ export function App() {
 
   /**
    * UrlBar's probe started: a new probe that no earlier offer supersedes. Its token names it in its end and its result,
-   * which may arrive after a remount (a language change) and after a newer probe started.
+   * which may arrive after cancellation or a newer probe start.
    */
   const onProbeStart = useCallback((): PasteToken => {
     pasteTrack.current = pasteStarted(pasteTrack.current);
@@ -180,10 +296,37 @@ export function App() {
     return latestPaste(pasteTrack.current);
   }, []);
 
-  /** UrlBar's probe with this token ended. Only the probe started last clears the running flag. */
+  /** Only the latest start clears the running flag. A superseded probe cannot report an error either. */
   const onProbeEnd = useCallback((token: PasteToken) => {
     if (isLatestPaste(pasteTrack.current, token)) setPastedProbe(false);
+    return onPastedProbe(model.current, pasteTrack.current, token) === 'open';
   }, []);
+
+  const invalidateProbe = useCallback(() => {
+    const token = latestPaste(pasteTrack.current);
+    if (token) void window.fetchly.cancelProbe(token).catch(() => undefined);
+    pasteTrack.current = pasteStarted(pasteTrack.current);
+    onProbeEnd(latestPaste(pasteTrack.current));
+  }, [onProbeEnd]);
+  const inspectQueue = useCallback(async () => {
+    setFilter('all');
+    // Move focus with the user's action. A late IPC reply must never interrupt typing.
+    const trigger = document.activeElement;
+    requestAnimationFrame(() => {
+      if (document.activeElement === trigger || document.activeElement === document.body) {
+        document.querySelector<HTMLElement>('.rail-filters .rail-item')?.focus();
+      }
+    });
+    return await refresh() && !model.current.adding && !model.current.settingsOpen;
+  }, [refresh]);
+  const batch = usePasteBatch({ snapshot: prevSnapshot, onProbeStart, onProbeEnd, openAdding, invalidateProbe, onInspect: inspectQueue });
+  const { preempt, acceptDrop } = batch;
+
+  useEffect(() => {
+    if (!drop || docked || adding || model.current.adding || settingsAt) return;
+    setDrop(null);
+    acceptDrop(drop.text, drop.uriList);
+  }, [drop, docked, adding, settingsAt, acceptDrop]);
 
   const applyOffer = useCallback(
     (offer: HandoffOffer | null) => {
@@ -194,14 +337,15 @@ export function App() {
       if (action.kind === 'decline') void window.fetchly.handoffDeclined(action.id).catch(() => undefined);
       // A replace closes the old hand-off dialog without handoffClose: its slot has already ended.
       if (action.kind === 'open' || action.kind === 'replace') {
+        preempt();
         openAdding({ url: action.offer.url, probe: action.offer.probe, handoffId: action.offer.handoffId });
       }
     },
-    [openAdding],
+    [openAdding, preempt],
   );
 
   // The model needs the status, so taking waits for it. An event missed before that is recovered by the take.
-  const loaded = status !== null && settings !== null;
+  const loaded = status !== null && settings !== null && hasSnapshot;
   useEffect(() => {
     if (!loaded) return;
     // A failed take is ignored: the next event, or main's deadline, settles the hand-off.
@@ -215,25 +359,41 @@ export function App() {
    * A pasted link was read: its dialog opens, unless a hand-off dialog is open or opened while it ran, even if that
    * dialog has closed since, or a newer pasted probe started since (the link then stays in the bar).
    */
-  function onProbed(url: string, probe: ProbeResult, token: PasteToken): boolean {
+  function onProbed(url: string, probe: ProbeResult, token: PasteToken, quality?: Quality): boolean {
     if (onPastedProbe(model.current, pasteTrack.current, token) === 'drop') return false;
-    openAdding({ url, probe, handoffId: null });
+    openAdding({ url, probe, handoffId: null, quality });
     return true;
   }
 
+  // Retry only missing state. A push can also fill a gap while the reads are in flight.
+  const load = useCallback(async (need: { status: boolean; settings: boolean; snapshot: boolean }) => {
+    const results = await Promise.allSettled([
+      need.status && window.fetchly.status().then(setStatus),
+      need.settings && window.fetchly.getSettings().then(setSettings),
+      need.snapshot && refresh(),
+    ]);
+    if (results.some(result => result.status === 'rejected')) setStartup('failed');
+  }, [refresh]);
+
+  const started = useRef(false);
   useEffect(() => {
     const stopChanged = window.fetchly.onChanged(receive);
     // Subscribe first, then ask: the status is state, so whichever answer arrives last is current.
     const stopStatus = window.fetchly.onStatus(setStatus);
-    void window.fetchly.status().then(setStatus);
-    void refresh();
-    void window.fetchly.getSettings().then(setSettings);
-    void window.fetchly.startupNotice().then((n) => n && setMessage(n));
+    if (!started.current) {
+      started.current = true;
+      void load({ status: true, settings: true, snapshot: true });
+      // Main consumes this notice on read. Never repeat it on retry or StrictMode effect replay.
+      void window.fetchly.startupNotice().then(
+        notice => { if (notice) setMessage(notice); },
+        () => setMessage({ local: 'startupNoticeFailed' }),
+      );
+    }
     return () => {
       stopChanged();
       stopStatus();
     };
-  }, [refresh, receive]);
+  }, [load, receive]);
 
   /**
    * The page was hidden or shown (C6 4.6). Hidden: shown toasts go and are not held (R10); waiting ones are held with
@@ -277,7 +437,11 @@ export function App() {
 
   // While a dialog is open the rail and the frame are inert: Tab and clicks cannot reach the list, the strip, the banners
   // or the rail behind it.
-  const dialogOpen = settingsAt !== null || adding !== null;
+  const dialogOpen = settingsAt !== null || adding !== null || batch.visible || deletion !== null;
+  const toastAction = useToastActions(snapshot, filter, setFilter, setMessage, dialogOpen || docked);
+  const requestSettings = (section: SettingsSection | null) => {
+    if (!settingsDisabled) setSettingsAt({ section });
+  };
 
   // An open dialog pauses every shown toast's countdown; it does not stop a finish from taking a free slot (4.5).
   useEffect(() => {
@@ -288,7 +452,7 @@ export function App() {
   // No dependency, so the context value is the same on every render.
   const showAll = useCallback(() => {
     setFilter('all');
-    document.querySelector<HTMLElement>('nav.rail .rail-item')?.focus();
+    document.querySelector<HTMLElement>('.rail-filters .rail-item')?.focus();
   }, []);
 
   async function runBannerAction(action: BannerAction) {
@@ -297,19 +461,35 @@ export function App() {
     try {
       const res = await window.fetchly[action]();
       if (!res.ok) setMessage(res);
+    } catch {
+      setMessage({ local: 'commandFailed' });
     } finally {
       setPending(null);
     }
   }
 
-  if (status === null || lang === null || settings === null) return null;
+  if (status === null || settings === null || !hasSnapshot) {
+    if (startup === 'loading') return null;
+    return (
+      <StartupFailure
+        retrying={startup === 'retrying'}
+        onRetry={() => {
+          setStartup('retrying');
+          void load({ status: status === null, settings: settings === null, snapshot: !hasSnapshot });
+        }}
+      />
+    );
+  }
   if (status.engine.state === 'notInstalled') {
     return (
       <InstallScreen
         key={lang}
         onInstalled={() => {
-          void window.fetchly.status().then(setStatus);
-          void refresh();
+          // The pre-install queue can be empty. Retry these reads without repeating installation.
+          setStartup('loading');
+          setStatus(current => current?.engine.state === 'notInstalled' ? null : current);
+          setHasSnapshot(false);
+          void load({ status: true, settings: false, snapshot: true });
         }}
       />
     );
@@ -319,24 +499,59 @@ export function App() {
   const totals = summary(snapshot.jobs);
 
   return (
-    <div className="app" key={lang}>
-      <Rail filter={filter} counts={counts} onFilter={setFilter} onOpenSettings={() => setSettingsAt({ section: null })} inert={dialogOpen} />
+    <div className="app" data-docked={docked || undefined} data-view={view} data-filter={filter} data-reduced={motionState.reduced || undefined}>
+      {!dialogOpen && !docked && <ActionHint />}
+      <Rail updateAvailable={updates.available} onOpenSettings={() => requestSettings(updates.available ? 'tools' : null)} settingsDisabled={settingsDisabled} inert={dialogOpen}>
+        <ViewControls presentation={presentation} setView={switchView} toggleMotion={() => setMotion(value => !value)}
+          openDock={() => {
+            batch.interruptInspection();
+            void dock.move('compact');
+          }} dockDisabled={dialogOpen || pastedProbe || dock.moving || saveLocked || !!drop}
+          toggleSound={toggle} soundFailed={failed} osReduced={osReduced} />
+      </Rail>
 
       <div className="frame" inert={dialogOpen}>
-        <UrlBar onProbeStart={onProbeStart} onProbeEnd={onProbeEnd} onProbed={onProbed} shortcutEnabled={adding === null && settingsAt === null} />
-        <SummaryStrip summary={totals} />
+        <SummaryStrip summary={totals} view={view} reduced={motionState.reduced} modal={dialogOpen} />
+        <UrlBar
+          defaultQuality={settings.defaultQuality}
+          draft={draft}
+          setDraft={setDraft}
+          onProbeStart={onProbeStart}
+          onProbeEnd={onProbeEnd}
+          onProbed={onProbed}
+          shortcutEnabled={!dialogOpen && !docked && !dock.moving}
+          {...batch.urlProps}
+        />
+        {!docked && dock.notice && (
+          <div className="dock-feedback" role="status">
+            <span>{dock.notice}</span>
+            {dock.save === 'unconfirmed'
+              ? <button type="button" onClick={() => void dock.speed()}>{S.dockReadRetry}</button>
+              : <button type="button" onClick={dock.dismiss}>{S.close}</button>}
+          </div>
+        )}
+        <QueueFilters filter={filter} counts={counts} onFilter={setFilter} />
         <Banners
           banners={banners(status, snapshot)}
+          settingsDisabled={settingsDisabled}
           pending={pending}
           message={message === null ? null : noticeText(message)}
           onAction={(action) => void runBannerAction(action)}
-          onOpenSettings={(opens) => setSettingsAt({ section: sectionForOpens(opens) })}
+          onOpenSettings={(opens) => requestSettings(sectionForOpens(opens))}
           onCloseMessage={() => setMessage(null)}
         />
         <main>
           <ShowAllContext value={showAll}>
             <GroupCancelContext value={cancelGroup}>
-              <JobList snapshot={snapshot} filter={filter} onError={setMessage} />
+              <MotionContext value={motionState}>
+                <GalleryContext value={view === 'atlas' ? galleryThumbs : null}>
+                  <LanguageContext value={lang}>
+                    <RequestDeleteContext value={requestDelete}>
+                      <JobList snapshot={snapshot} filter={filter} onError={setMessage} />
+                    </RequestDeleteContext>
+                  </LanguageContext>
+                </GalleryContext>
+              </MotionContext>
             </GroupCancelContext>
           </ShowAllContext>
         </main>
@@ -344,15 +559,41 @@ export function App() {
 
       <Toasts
         toasts={toasts}
+        onAction={toastAction}
         thumbs={thumbs.current}
         onPause={(reason, on) => updateToasts(toastPause(toastsRef.current, reason, on, performance.now()))}
         onDismiss={(id) => updateToasts(toastDismiss(toastsRef.current, id, performance.now()))}
       />
 
+      {dock.mode !== 'full' && (
+        <FetchlyDock mode={dock.mode} snapshot={snapshot} settings={settings} reduced={motionState.reduced}
+          speedLocked={dock.save === 'unconfirmed'} moving={dock.moving} saving={dock.save === 'pending'}
+          completed={completed} notice={dock.notice} onDismissNotice={dock.dismiss}
+          onCommandError={setDockCommandError} commandError={dockCommandError}
+          onMode={mode => void dock.move(mode)}
+          onSpeed={kbps => { if (!saveLocked) void dock.speed(kbps); }}
+          onDropLinks={(text, uriList) => {
+            if (dropping.current) return;
+            dropping.current = true;
+            void dock.move('full').then(restored => {
+              dropping.current = false;
+              if (restored) setDrop({ text, uriList });
+            });
+          }} />
+      )}
+      {batch.review}
+      {deletion && (
+        <DeleteFileDialog target={deletion} cancel={() => setDeletion(null)} confirm={() => confirmDeletion(deletion)} />
+      )}
+
       {settingsAt && (
         <SettingsDialog
+          updates={updates}
           settings={settings}
           onSaved={setSettings}
+          onPreviewLanguage={previewLanguage}
+          pendingSave={pendingSave}
+          onPendingSave={setPendingSave}
           onNotice={setMessage}
           initialSection={settingsAt.section}
           onClose={() => setSettingsAt(null)}
@@ -364,7 +605,11 @@ export function App() {
       {adding && (
         <AddDialog
           // A new hand-off is a new dialog, with its own acknowledgement.
-          key={adding.handoffId ?? 'own'}
+          key={adding.handoffId ?? adding.batchId ?? 'own'}
+          {...batch.addProps(adding.batchId, adding.probe)}
+          requestedQuality={adding.quality}
+          retry={adding.retry}
+          onUncertain={batch.parkSingle}
           url={adding.url}
           probe={adding.probe}
           handoffId={adding.handoffId}
@@ -372,9 +617,26 @@ export function App() {
           // Bound to this render's handoffId, the same value as the handoffId prop beside it, so every onClose a dialog
           // holds (its mount-time acknowledgement included) closes only that dialog (NB1).
           onClose={() => closeAdding(adding.handoffId)}
-          onAdded={() => rememberThumb(thumbs.current, adding.url, adding.probe.kind === 'media' ? adding.probe.thumbnail : null)}
+          onAdded={() => {
+            if (adding.retry) batch.clearSingle();
+            rememberThumb(thumbs.current, adding.url, adding.probe.kind === 'media' ? adding.probe.thumbnail : null);
+            setGalleryThumbs(new Map(thumbs.current));
+          }}
         />
       )}
     </div>
+  );
+}
+
+function StartupFailure({ retrying, onRetry }: { retrying: boolean; onRetry(): void }) {
+  return (
+    <main className="install">
+      <div className="install-card">
+        <p role="alert">{S.startupFailed}</p>
+        <button type="button" className="primary" disabled={retrying} onClick={onRetry}>
+          {S.retry}
+        </button>
+      </div>
+    </main>
   );
 }

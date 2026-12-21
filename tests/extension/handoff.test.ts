@@ -2709,6 +2709,56 @@ describe('both listeners registered together: each of the five worker-side messa
   });
 });
 
+describe('In-flight hand-off results stay with the original page', () => {
+  function setup() {
+    const chrome = createFakeChrome();
+    let update: (id: number, changes: { status?: string; url?: string }) => void = () => undefined;
+    let remove: (id: number) => void = () => undefined;
+    Object.assign(chrome.tabs, {
+      onUpdated: { addListener: (fn: typeof update) => { update = fn; } },
+      onRemoved: { addListener: (fn: typeof remove) => { remove = fn; } },
+    });
+    const r = rig({ chrome });
+    let release: (v: unknown) => void = () => undefined;
+    r.state.answer = () => new Promise(resolve => { release = resolve; });
+    return { r, update, remove, release: (value: unknown) => release(value) };
+  }
+
+  it.each(['button', 'iframe', 'menu'])('drops a late %s result after navigation', async source => {
+    const { r, update, release } = setup();
+    if (source === 'menu') await r.click({ linkUrl: PAGE_URL });
+    else await r.send(HANDOFF, { ...tabSender(r.chrome, { frameId: source === 'iframe' ? 5 : 0 }), documentId: 'original' });
+    expect(r.calls).toHaveLength(1);
+    if (source === 'menu') update(7, { url: 'https://new.example/' });
+    else update(7, { status: 'loading' }); // includes a reload at the same URL
+    release(source === 'button' ? refused(429, 'busy') : OK_ACCEPTED);
+    await flush();
+    expect(r.chrome.tabs.sent).toEqual([]);
+  });
+
+  it('invalidates closed tabs and still delivers subsequent hand-offs in a reused tab', async () => {
+    const { r, remove, release } = setup();
+    await r.click({ linkUrl: PAGE_URL });
+    remove(7);
+    r.clock.advance(3001);
+    r.answer(OK_ACCEPTED);
+    await r.click({ linkUrl: PAGE_URL });
+    release(refused(429, 'busy'));
+    await flush();
+    expect(r.toasts()).toEqual([{ type: 'fetchly:track', requestId: RID }]);
+  });
+
+  it.each([0, 5])('only targets a document ID when it belongs to the top frame (frame %i)', async frameId => {
+    const { r, update, release } = setup();
+    await r.send(HANDOFF, { ...tabSender(r.chrome, { frameId }), documentId: 'original' });
+    update(8, { status: 'loading' });
+    update(7, { status: 'complete' });
+    release(OK_ACCEPTED);
+    await flush();
+    expect(r.chrome.tabs.sent[0]?.options).toEqual(frameId === 0 ? { frameId: 0, documentId: 'original' } : { frameId: 0 });
+  });
+});
+
 describe('A4b button selection and local body-size retry', () => {
   const selected: Candidate[] = ['second', 'first'].map((name) => ({
     url: 'https://cdn.example/' + name,

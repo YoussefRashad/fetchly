@@ -70,20 +70,55 @@ const PARTIAL_REST = /^\.((?:f\d+\.)?)([a-z0-9]{1,5})(\.part(?:-Frag\d+(?:\.part
 const STREAM_REST = /^\.(f\d+\.)([a-z0-9]{1,5})$/iu;
 
 /** Extensions eligible for the folder scan when yt-dlp reports no path. */
-const FINISHED_REST = /^\.(?:mp4|mkv|webm|m4a|mp3|opus|ogg|flac|wav|mov)$/iu;
+const FINISHED_REST = /^\.(?:mp4|mkv|webm|m4a|mp3|opus|ogg|flac|wav|mov)$/i;
 
-/** Directory listings may contain a case variant of the job's base. */
+// Additional original containers yt-dlp can keep without merging or remuxing.
+// Require an explicit after_move report for these, never guess them during a scan.
+const ORIGINAL_MEDIA_EXT = /^\.(?:3gp|3g2|aac|aiff|asf|avi|flv|m2ts|m4v|mka|mpeg|mpg|oga|ogv|ts|vob|weba|wma|wmv)$/i;
+
+interface SavedMedia {
+  fileName: string;
+  finalBytes: number;
+}
+
+function savedMedia(dir: string, fileName: string): SavedMedia | null {
+  try {
+    const info = lstatSync(join(dir, fileName));
+    return info.isFile() && info.size > 0 ? { fileName, finalBytes: info.size } : null;
+  } catch {
+    return null;
+  }
+}
+
+/** True when `fileName` begins with `baseName`, ignoring letter case (Windows names). */
 function startsWithBase(fileName: string, baseName: string): boolean {
   return fileName.length > baseName.length && fileName.slice(0, baseName.length).toLowerCase() === baseName.toLowerCase();
 }
 
-/** A reported file must be in the job's folder and have its base name plus one extension. */
-function matchesReportedFile(job: MediaJob, path: string): boolean {
-  if (!isFullyQualified(path) || /[\\/]$/u.test(path)) return false;
+/** Only an absolute report from this folder can identify a completed file. */
+function reportedName(job: MediaJob, path: string): string | null {
+  if (!isFullyQualified(path) || /[\\/]$/u.test(path)) return null;
   const dir = win32.dirname(path);
-  if (dir === path || win32.resolve(dir) !== win32.resolve(job.dir)) return false;
+  if (dir === path || win32.resolve(dir) !== win32.resolve(job.dir)) return null;
   const name = win32.basename(path);
-  return name.startsWith(job.baseName) && /^\.(?:[A-Za-z0-9]{1,10}|unknown_video)$/u.test(name.slice(job.baseName.length));
+  const dot = name.lastIndexOf('.');
+  if (dot === -1) return null;
+  const ext = name.slice(dot);
+  if (!FINISHED_REST.test(ext) && !ORIGINAL_MEDIA_EXT.test(ext) && ext !== '.unknown_video') return null;
+  const expected = job.baseName + ext;
+  if (name === expected) return expected;
+
+  // Older Windows pipes sometimes dropped Arabic letters. Recover only this precise
+  // loss from a bare title or a numbered collision, never a different real file.
+  const stripped = job.baseName.replace(/\p{Script=Arabic}/gu, '');
+  if (!/^ *(?:\(\d+\))?$/u.test(stripped) || name !== stripped + ext) return null;
+  try {
+    const info = lstatSync(join(job.dir, name));
+    if (!info.isFile() || info.size !== 0) return null;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return null;
+  }
+  return expected;
 }
 
 function partialRest(rest: string): RegExpExecArray | null {
@@ -567,13 +602,8 @@ export class MediaEngine implements Engine {
       if (stdoutBuf !== '') onLine(stdoutBuf);
       if (entry.stopping !== null) return release(null);
       if (code !== 0) return release({ jobId: job.id, type: 'error', ...classify(stderr, cookies) });
-      if (file === null) file = this.findFinished(job);
-      else if (!matchesReportedFile(job, file.path)) file = null;
-      else {
-        const leaf = finishedLeaf(job.dir, win32.basename(file.path));
-        file = leaf === null ? null : { path: join(job.dir, leaf), height: file.height };
-      }
-      if (file) return release({ jobId: job.id, type: 'done', fileName: win32.basename(file.path), actualHeight: file.height });
+      const saved = this.findFinished(job, file);
+      if (saved) return release({ jobId: job.id, type: 'done', ...saved, actualHeight: file?.height ?? null });
       release({ jobId: job.id, type: 'error', outcome: 'failed', reason: 'finished without a file', retryable: false });
     });
   }
@@ -649,19 +679,29 @@ export class MediaEngine implements Engine {
   }
 
   /**
-   * yt-dlp exits cleanly without printing a path when the file was already downloaded.
-   * Takes the first eligible regular file by lower-cased name.
+   * Validate the after_move path and keep its height. On Windows the tool can lose
+   * non-ASCII characters while printing a path even when the file itself is intact.
+   * Use the job's own directory and reserved stem for every lookup. With no report
+   * (already downloaded), keep the first valid file by lower-cased name.
    */
-  private findFinished(job: MediaJob): { height: number | null; path: string } | null {
+  private findFinished(job: MediaJob, reported: { height: number | null; path: string } | null): SavedMedia | null {
+    if (reported) {
+      const expected = reportedName(job, reported.path);
+      if (expected === null) return null;
+      const leaf = finishedLeaf(job.dir, expected);
+      return leaf === null ? null : savedMedia(job.dir, leaf);
+    }
     let names: string[];
     try {
       names = readdirSync(job.dir);
     } catch {
-      return null; // the folder is gone
+      return null;
     }
-    const candidates = ownedNames(job.dir, job.baseName, names, false).sort(byLowerCase);
-    const first = candidates[0];
-    return first === undefined ? null : { height: null, path: join(job.dir, first) };
+    for (const name of ownedNames(job.dir, job.baseName, names, false).sort(byLowerCase)) {
+      const saved = savedMedia(job.dir, name);
+      if (saved) return saved;
+    }
+    return null;
   }
 
   private emit(ev: EngineEvent): void {

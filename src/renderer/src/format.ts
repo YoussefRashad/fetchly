@@ -1,4 +1,5 @@
 import type { Job, JobVerb } from '../../shared/types';
+import type { LaneView } from './model/laneView';
 import type { Summary } from './model/summary';
 import { S, type Strings } from './strings';
 
@@ -118,6 +119,17 @@ export function statusParts(job: Job): string[] {
   }
 }
 
+/** Segment maps have no numeric percentage. Keep it in the status for those rows. */
+export function rowStatus(job: Job, view: LaneView): string[] {
+  const parts = statusParts(job);
+  const pct = percent(job);
+  if (pct !== null && view.rows.some(row => row.kind === 'bar' && row.percent === pct)) {
+    if (job.state === 'downloading') parts[0] = S.status.downloading;
+    if (job.state === 'paused') parts[0] = S.status.paused;
+  }
+  return parts;
+}
+
 export function statusText(job: Job): string {
   return statusParts(job).join(' · ');
 }
@@ -182,8 +194,14 @@ export function sizeParts(job: Job): SizeParts | null {
       return job.bytesDone > 0 ? progress() : null;
     case 'queued':
     case 'probing':
-    case 'done':
       return totalOnly();
+    case 'done': {
+      if (!media) return totalOnly();
+      const bytes = job.finalBytes;
+      if (bytes === undefined || !Number.isSafeInteger(bytes) || bytes <= 0) return null;
+      const unit = unitOf(bytes);
+      return { done: null, total: totalInUnit(bytes, unit), unit: UNITS[unit], approx: false };
+    }
     case 'merging':
     case 'skipped':
       return null;
@@ -230,14 +248,14 @@ export function allowedVerbs(job: Job): JobVerb[] {
     case 'merging':
       return ['cancel'];
     case 'paused':
-      // A cut-off job is refused resume until the check succeeds or is confirmed.
-      return job.interrupted ? ['cancel'] : ['resume', 'cancel'];
+      // An old process might still be writing. Neither resume nor discard is safe yet.
+      return job.interrupted ? [] : ['resume', 'cancel'];
     case 'failed':
       return ['retry', 'remove'];
     case 'skipped':
       return ['remove'];
     case 'done':
-      return ['remove', 'removeWithFile'];
+      return job.fileName === null ? ['remove'] : ['remove', 'removeWithFile'];
   }
 }
 
@@ -246,7 +264,7 @@ export function groupSummary(jobs: Job[]): { done: number; total: number; percen
   const countable = jobs.filter((j) => j.state !== 'skipped');
   const done = countable.filter((j) => j.state === 'done').length;
   const total = countable.length;
-  return { done, total, percent: total === 0 ? 0 : Math.round((done / total) * 100) };
+  return { done, total, percent: total === 0 ? 0 : done === total ? 100 : Math.min(99, Math.round((done / total) * 100)) };
 }
 
 export interface GroupView {

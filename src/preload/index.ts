@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron';
-import type { AppStatus, BinName, FetchlyApi, Snapshot } from '../shared/types';
+import type { AppStatus, BinName, DockState, FetchlyApi, Snapshot } from '../shared/types';
 
 function subscribe<A extends unknown[]>(channel: string, cb: (...args: A) => void): () => void {
   const listener = (_event: IpcRendererEvent, ...args: unknown[]): void => cb(...(args as A));
@@ -16,13 +16,20 @@ const call =
 
 // The window gets these functions and nothing else: no Node, no ipcRenderer.
 const api: FetchlyApi = {
+  getDock: call('getDock'),
+  setDock: call('setDock'),
+  onDock: (cb) => subscribe<[DockState]>('fetchly:dock', cb),
+  setDockSpeed: call('setDockSpeed'),
   probe: call('probe'),
+  previewProbe: call('previewProbe'),
+  cancelProbe: call('cancelProbe'),
   add: call('add'),
   job: call('job'),
   group: call('group'),
   snapshot: call('snapshot'),
   onChanged: (cb) => subscribe<[Snapshot]>('fetchly:changed', cb),
   getSettings: call('getSettings'),
+  previewTheme: call('previewTheme'),
   setSettings: call('setSettings'),
   pickFolder: call('pickFolder'),
   openFile: call('openFile'),
@@ -31,6 +38,9 @@ const api: FetchlyApi = {
   installBinaries: call('installBinaries'),
   onInstallProgress: (cb) => subscribe<[BinName, number]>('fetchly:installProgress', cb),
   updateYtDlp: call('updateYtDlp'),
+  checkUpdates: call('checkUpdates'),
+  downloadPortable: call('downloadPortable'),
+  updateComponents: call('updateComponents'),
   startupNotice: call('startupNotice'),
   status: call('status'),
   onStatus: (cb) => subscribe<[AppStatus]>('fetchly:status', cb),
