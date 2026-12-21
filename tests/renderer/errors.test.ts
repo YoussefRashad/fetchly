@@ -604,3 +604,13 @@ describe('the strings it reads', () => {
     expect([first, second, errorText(sent)]).toEqual(['That request is not valid', 'هذا الطلب غير صالح', 'That request is not valid']);
   });
 });
+
+it('translates the deletion preflight refusal and isolates an OS error unchanged', () => {
+  const detail = 'The selected item is not a regular file';
+  const failure = { code: 'deleteFailed' as const, detail, error: 'Could not delete the file: ' + detail };
+  setLanguage('en');
+  expect(errorText(failure)).toBe(failure.error);
+  setLanguage('ar');
+  expect(errorText(failure)).toBe('تعذّر حذف الملف: العنصر المحدد ليس ملفًا عاديًا');
+  expect(errorText({ ...failure, detail: 'Access denied' })).toBe('تعذّر حذف الملف: ' + fsi('Access denied'));
+});

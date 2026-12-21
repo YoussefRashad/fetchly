@@ -22,16 +22,31 @@ every 500 ms; after 5 unanswered polls the job shows as stalled.
 Download options: `--continue=true --auto-save-interval=1`, 8 connections and 8 splits (1M minimum split),
 `--auto-file-renaming=false --allow-overwrite=false --max-tries=3 --retry-wait=5`.
 
-Headers: `aria2.addUri` gets the options `referer` and `user-agent` when the job has a value that is sendable
-(`src/main/engines/file.ts`). The `header` option is never set, and no cookies are sent.
+`aria2.addUri` receives `win32.resolve(job.dir)` as `dir` and the stored file name as `out`
+(`src/main/engines/file.ts`). Resolving first keeps aria2 from creating a folder that a later `..` removes.
+The start check rejects `${` in the folder before aria2 can substitute it. The call adds `referer` and
+`user-agent` when sendable. The `header` option is never set, and no cookies are sent.
 
 Only plain HTTP(S): `--follow-torrent=false --follow-metalink=false`, DHT, DHT6, local peer discovery and peer
 exchange off, `--seed-time=0`. A link to a `.torrent` or metalink is saved as a file, never followed.
 
+A `complete` result triggers a check in the resolved folder passed to `addUri`. Fetchly requires a listed
+regular file by `lstat`, preferring the exact name. A case variant requires matching nonzero volume and file IDs
+for both regular files. The listed spelling is marked. Failed proof ends the job with `finished without a file`
+and no retry or mark. RPC result cleanup still runs. This check occurs after the download. See `TODO.md`
+for the separate restored-name risk before Resume.
+
 ## Errors, retries and restart
 
-- A fixed set of aria2 error codes is final; any other failure is retryable and follows the queue's retry rule
-  (up to 3 times, after 5 s, 20 s, 60 s).
+- Fetchly checks that the `addUri` response is JSON-RPC 2.0 with the matching request ID and exactly one
+  result or error. A usable GID has 16 hexadecimal digits and is nonzero. An explicit valid RPC refusal
+  follows the existing retry policy. For known transfers, a fixed set of error codes is final.
+  Retryable failures wait 5 s, 20 s and 60 s for up to three retries.
+- If the add reply is lost or ambiguous, the daemon may already be writing. The job holds its name
+  and queue slot, shows the last byte counts at zero speed and watches only for daemon exit. It sends
+  no second add, status query or rate change. Pause and Cancel cannot confirm a stop while the daemon
+  is alive. Both files remain in place. Quitting leaves the job interrupted if the stop is unconfirmed.
+  This state can last until the daemon exits. Confirmed exit permits a pending stop or a retry.
 - Retries resume from the `.aria2` control file next to the download. A late aria2 answer never releases a job
   that was restarted, and a job is never added to aria2 twice.
 - No automatic daemon restart. When aria2 fails, the `engine` banner offers a retry, which runs
@@ -40,7 +55,11 @@ exchange off, `--seed-time=0`. A link to a `.torrent` or metalink is saved as a 
 ## Stop
 
 Pause runs `forcePause`, then `remove`; partial files are kept. At quit the daemon gets `aria2.shutdown`, then
-`child.kill()`, inside the 5 s quit budget.
+`child.kill()`, inside the 5 s quit budget. On cancel, `discard` waits for the stop and skips all folder reads and
+deletions if the stored folder fails `isFixedDir`. Otherwise one listing serves both names. Only a verified
+regular `.aria2` control file permits cleanup. Fetchly attempts to remove it first and checks the payload
+independently by the same rules as completion. An unlisted short alias cannot authorize either deletion.
+A listing or removal failure after a confirmed stop does not fail Cancel.
 
 ## Logging
 

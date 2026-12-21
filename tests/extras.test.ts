@@ -2,9 +2,9 @@
 // and `engines/engine.ts` holds RunExtras and ExtrasError, so this spec runs in plain Node.
 import { describe, expect, it, vi } from 'vitest';
 import { ExtrasError, type RunExtras } from '../src/main/engines/engine';
-import { composeExtras, headersFor, noSignIn, SIGN_IN_NOT_KEPT, type SignInStep } from '../src/main/extras';
+import { composeExtras, FOLDER_NOT_FIXED, headersFor, noSignIn, SIGN_IN_NOT_KEPT, type SignInStep } from '../src/main/extras';
 import type { Job } from '../src/shared/types';
-import { makeJob } from './helpers';
+import { makeJob, unfixedFolders } from './helpers';
 
 /** The text the frozen contract gives for a sign-in that was not kept (plan 3.4, DV9). */
 const COOKIES_GONE = 'the sign-in sent with this link was not kept; send it again from the browser';
@@ -285,7 +285,7 @@ describe('composeExtras with a step of the test', () => {
       events.push('step');
       return null;
     })(job);
-    expect(events[0]).toBe('step');
+    expect(events.filter(e => e !== 'read:dir')[0]).toBe('step');
     expect(events.filter((e) => e === 'step')).toHaveLength(1);
     expect(events.some((e) => e === 'read:referer')).toBe(true);
     expect(events.some((e) => e === 'read:userAgent')).toBe(true);
@@ -300,7 +300,7 @@ describe('composeExtras with a step of the test', () => {
         throw new ExtrasError('gone');
       })(job),
     ).toThrow(ExtrasError);
-    expect(events).toEqual(['step']);
+    expect(events.filter(e => e !== 'read:dir')).toEqual(['step']);
   });
 
   it('does not read the headers when noSignIn throws either', () => {
@@ -315,4 +315,24 @@ describe('composeExtras with a step of the test', () => {
     const job = makeJob({ oneShotLogin: true, referer: REFERER, userAgent: UA });
     expect(composeExtras(step)(job)).toStrictEqual({ referer: REFERER, userAgent: UA, cookies: SOURCE });
   });
+});
+
+it.each(unfixedFolders)('refuses %s before even an available sign-in or header read', (_label, dir) => {
+  const step = vi.fn<SignInStep>(() => SOURCE);
+  const { job, reads } = spyJob({ dir, oneShotLogin: true });
+  const start = composeExtras(step);
+  expect(() => start(job)).toThrow(expect.objectContaining({ reason: FOLDER_NOT_FIXED }));
+  expect(step).not.toHaveBeenCalled();
+  expect(reads()).not.toContain('referer');
+  expect(reads()).not.toContain('userAgent');
+});
+
+it.each(['media', 'file'] as const)('checks a stored %s work folder before asking for sign-in', kind => {
+  const step = vi.fn<SignInStep>(() => null);
+  const reserved = vi.fn(() => true);
+  const extras = composeExtras(step, reserved);
+  const job = makeJob({ kind, dir: 'D:\\work' });
+  expect(() => extras(job)).toThrow(FOLDER_NOT_FIXED);
+  expect(reserved).toHaveBeenCalledExactlyOnceWith(job.dir);
+  expect(step).not.toHaveBeenCalled();
 });

@@ -1,9 +1,11 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, rmSync } from 'node:fs';
+import { discardLeaf, finishedLeaf } from '../ownedLeaf';
+import { mkdirSync, readdirSync } from 'node:fs';
 import { createServer } from 'node:net';
-import { join } from 'node:path';
+import { win32 } from 'node:path';
 import type { Job } from '../../shared/types';
+import { isFixedDir } from '../reservedDir';
 import { sendableHeaders } from '../ytdlp/args';
 import type { Engine, EngineEvent, EngineListener, StartContext } from './engine';
 
@@ -72,6 +74,8 @@ interface Tracked {
   /** The service this download was added to; every call for it goes there. */
   rpc: Aria2Rpc;
   fileName: string;
+  dir: string;
+  /** Null while addUri is pending or its outcome is unknown. Neither proves there is no writer. */
   gid: string | null;
   timer: ReturnType<typeof setInterval> | null;
   /** The pending stop, shared by every caller; null when no stop is pending. */
@@ -120,6 +124,7 @@ export class FileEngine implements Engine {
     const entry: Tracked = {
       rpc: this.rpc,
       fileName: job.fileName,
+      dir: win32.resolve(job.dir),
       gid: null,
       timer: null,
       stop: null,
@@ -134,7 +139,11 @@ export class FileEngine implements Engine {
     };
     this.tracked.set(jobId, entry);
 
-    const options: Record<string, string> = { dir: job.dir, out: entry.fileName, 'max-download-limit': String(ctx.rateLimitBytes ?? 0) };
+    const options: Record<string, string> = {
+      dir: entry.dir,
+      out: entry.fileName,
+      'max-download-limit': String(ctx.rateLimitBytes ?? 0),
+    };
     // Only the keys `referer` and `user-agent`, each when its value is sendable; never `header`, and never the cookies.
     const headers = sendableHeaders(ctx.extras);
     if (headers.referer !== null) options['referer'] = headers.referer;
@@ -143,19 +152,8 @@ export class FileEngine implements Engine {
     entry.added = entry.rpc
       .call('aria2.addUri', [[job.url], options])
       .then(
-        (gid) => {
-          if (entry.released) return;
-          entry.gid = String(gid);
-          // A pending stop takes over from here; it restarts the polling itself if it fails.
-          if (entry.stop) return;
-          this.startPolling(jobId, entry);
-          void this.poll(jobId, entry);
-        },
-        (e: unknown) => {
-          if (entry.released) return;
-          const reason = e instanceof Aria2RpcError && e.message.trim() ? e.message : SERVICE_NOT_RUNNING;
-          this.finish(jobId, entry, { jobId, type: 'error', outcome: 'failed', reason, retryable: true });
-        },
+        (gid) => this.onAdd(jobId, entry, gid),
+        (error: unknown) => this.onAdd(jobId, entry, null, error),
       );
   }
 
@@ -180,18 +178,17 @@ export class FileEngine implements Engine {
   async discard(job: Job): Promise<void> {
     // Not confirmed: the download may still write, so nothing is deleted.
     await this.stop(job.id);
+    // Leave partials behind if cleanup could delete another folder's files.
+    if (!isFixedDir(job.dir)) return;
     if (job.fileName === null) return;
-    const file = join(job.dir, job.fileName);
-    const control = `${file}.aria2`;
-    // Without a control file the download is complete (or was never ours): leave it alone.
-    if (!existsSync(control)) return;
-    for (const path of [control, file]) {
-      try {
-        rmSync(path, { force: true });
-      } catch {
-        // Still locked by aria2 for a moment; leaving a leftover beats failing the cancel.
-      }
+    let listed: string[];
+    try {
+      listed = readdirSync(job.dir);
+    } catch {
+      return;
     }
+    // Only a verified control file identifies a partial. The payload needs its own proof.
+    if (discardLeaf(job.dir, job.fileName + '.aria2', listed)) discardLeaf(job.dir, job.fileName, listed);
   }
 
   /**
@@ -234,10 +231,31 @@ export class FileEngine implements Engine {
     }
   }
 
+  private onAdd(jobId: string, entry: Tracked, gid: unknown, error?: unknown): void {
+    if (entry.released) return;
+    if (typeof gid === 'string' && /^[0-9a-f]{16}$/iu.test(gid) && gid !== '0000000000000000') {
+      entry.gid = gid;
+    } else {
+      // A missing reply can follow a successful add. Only a definite refusal or exit rules out a writer.
+      const refused = error instanceof Aria2RpcError && Number.isSafeInteger(error.code) && error.message.trim();
+      if (refused || !this.daemonAlive()) {
+        const reason = refused ? error.message : SERVICE_NOT_RUNNING;
+        return this.finish(jobId, entry, { jobId, type: 'error', outcome: 'failed', reason, retryable: true });
+      }
+    }
+    // A pending stop takes over from here and restarts the watch if it fails.
+    if (entry.stop) return;
+    this.startPolling(jobId, entry);
+    void this.poll(jobId, entry);
+  }
+
   private async runStop(jobId: string, entry: Tracked): Promise<void> {
     await entry.added;
-    // addUri failed (released by finish) or attach released the entry: nothing left to stop.
-    if (entry.released || entry.gid === null) return this.confirmStop(jobId, entry);
+    if (entry.released) return this.confirmStop(jobId, entry);
+    if (entry.gid === null) {
+      if (!this.daemonAlive()) return this.confirmStop(jobId, entry);
+      return this.rejectStop(jobId, entry);
+    }
     const gid = entry.gid;
     // The partial file and its .aria2 control file stay, so a later start continues.
     try {
@@ -256,6 +274,10 @@ export class FileEngine implements Engine {
     }
     if (entry.released || confirmed) return this.confirmStop(jobId, entry);
 
+    this.rejectStop(jobId, entry);
+  }
+
+  private rejectStop(jobId: string, entry: Tracked): void {
     // Not confirmed: the download may still run, so it stays ours and is watched again.
     const settle = entry.settleStop;
     entry.stop = null;
@@ -282,9 +304,20 @@ export class FileEngine implements Engine {
     return !entry.released && entry.stop === null && this.tracked.get(jobId) === entry;
   }
 
+  private showStall(jobId: string, entry: Tracked): void {
+    if (entry.stallShown) return;
+    entry.stallShown = true;
+    this.emit({ jobId, type: 'progress', bytesDone: entry.lastDone, bytesTotal: entry.lastTotal, speed: 0, eta: null });
+  }
+
   private async poll(jobId: string, entry: Tracked): Promise<void> {
     // One poll at a time per entry: a tick that finds one in flight is skipped.
-    if (entry.polling || entry.gid === null || !this.owns(jobId, entry)) return;
+    if (entry.polling || !this.owns(jobId, entry)) return;
+    if (entry.gid === null) {
+      // No handle to query or remove. Observe only the process that received the add.
+      if (this.daemonAlive()) return this.showStall(jobId, entry);
+      return this.finish(jobId, entry, { jobId, type: 'error', outcome: 'failed', reason: SERVICE_STOPPED, retryable: true });
+    }
     entry.polling = true;
     let st: Record<string, string>;
     try {
@@ -301,10 +334,7 @@ export class FileEngine implements Engine {
       }
       // aria2 runs but does not answer: keep the gid and keep polling; show the stall once per outage.
       entry.failures += 1;
-      if (entry.failures >= STALL_AFTER && !entry.stallShown) {
-        entry.stallShown = true;
-        this.emit({ jobId, type: 'progress', bytesDone: entry.lastDone, bytesTotal: entry.lastTotal, speed: 0, eta: null });
-      }
+      if (entry.failures >= STALL_AFTER) this.showStall(jobId, entry);
       return;
     }
     entry.polling = false;
@@ -331,9 +361,13 @@ export class FileEngine implements Engine {
         });
         return;
       }
-      case 'complete':
+      case 'complete': {
         void entry.rpc.call('aria2.removeDownloadResult', [entry.gid]).catch(() => undefined);
-        return this.finish(jobId, entry, { jobId, type: 'done', fileName: entry.fileName, actualHeight: null });
+        const fileName = finishedLeaf(entry.dir, entry.fileName);
+        return this.finish(jobId, entry, fileName === null
+          ? { jobId, type: 'error', outcome: 'failed', reason: 'finished without a file', retryable: false }
+          : { jobId, type: 'done', fileName, actualHeight: null });
+      }
       case 'error': {
         const final = FINAL_ERRORS[st['errorCode'] ?? ''];
         void entry.rpc.call('aria2.removeDownloadResult', [entry.gid]).catch(() => undefined);
@@ -384,12 +418,13 @@ export function createRpcClient(port: number, secret: string, fetchImpl: typeof 
   let id = 0;
   return {
     async call(method, params) {
+      const requestId = String(++id);
       let body: unknown;
       try {
         const res = await fetchImpl(`http://127.0.0.1:${port}/jsonrpc`, {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ jsonrpc: '2.0', id: String(++id), method, params: [`token:${secret}`, ...params] }),
+          body: JSON.stringify({ jsonrpc: '2.0', id: requestId, method, params: [`token:${secret}`, ...params] }),
           signal: AbortSignal.timeout(timeoutMs),
         });
         // Parsed whatever the HTTP status: aria2 sends its error member with 400 and others.
@@ -399,6 +434,15 @@ export function createRpcClient(port: number, secret: string, fetchImpl: typeof 
       }
       if (!isRecord(body)) throw new Aria2TransportError('aria2 answered with something that is not JSON-RPC');
       const error = body['error'];
+      if (method === 'aria2.addUri') {
+        // A malformed or mismatched error must never authorize retry or cleanup.
+        const hasError = 'error' in body;
+        if (body['jsonrpc'] !== '2.0' || body['id'] !== requestId || hasError === ('result' in body) ||
+            (hasError && (!isRecord(error) || !Number.isSafeInteger(error['code']) ||
+              typeof error['message'] !== 'string' || !error['message'].trim()))) {
+          throw new Aria2TransportError('aria2 returned an ambiguous addUri response');
+        }
+      }
       if (isRecord(error)) {
         const message = typeof error['message'] === 'string' && error['message'] ? error['message'] : 'aria2 error';
         const code = typeof error['code'] === 'number' && Number.isFinite(error['code']) ? error['code'] : null;

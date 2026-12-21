@@ -12,11 +12,12 @@ import type { CookieFiles } from './cookieFile';
 import { oneShotSignIn, type OneShot } from './oneShot';
 
 /** QueueDeps.extrasFor with A5's sign-in step (it replaces A3's noSignIn). */
-export function a5Extras(store: Pick<OneShot, 'get'>): (job: Job) => RunExtras | null {
-  return composeExtras(oneShotSignIn(store));
+export function a5Extras(store: Pick<OneShot, 'get'>, isWorkFolder?: (dir: string) => boolean): (job: Job) => RunExtras | null {
+  return composeExtras(oneShotSignIn(store), isWorkFolder);
 }
 
 export interface ResolverProbeDeps {
+  getWorkFolder: () => string;
   /** probeUrl, as index.ts wraps it (under tools.shared). */
   probeUrl: (...args: Parameters<typeof probeUrlFn>) => Promise<ProbeResult>;
   /** yt-dlp as it is at the moment of the call. */
@@ -32,6 +33,7 @@ export interface ResolverProbeDeps {
 export function resolverProbe(deps: ResolverProbeDeps): ResolverDeps['probe'] {
   return (url, headers, signal, acceptFinalUrl, signIn) =>
     deps.probeUrl(url, deps.exe(), deps.fetch, 30000, {
+      getWorkFolder: deps.getWorkFolder,
       headers,
       signal,
       ...(acceptFinalUrl === undefined ? {} : { acceptFinalUrl }),
@@ -40,13 +42,15 @@ export function resolverProbe(deps: ResolverProbeDeps): ResolverDeps['probe'] {
 }
 
 /**
- * The stray cleanup then the `tmp/` sweep (C29): awaits `kill()`, sweeps only when it resolved true, and resolves with
- * its answer; a rejection passes through and nothing is swept.
+ * Sweep leftover cookies and empty work folders only after confirmed stray cleanup.
  */
-export function killThenSweep(kill: () => Promise<boolean>, sweep: () => void): () => Promise<boolean> {
+export function killThenSweep(kill: () => Promise<boolean>, sweepCookies: () => void, sweepWork: () => void): () => Promise<boolean> {
   return async () => {
     const cleared = await kill();
-    if (cleared) sweep();
+    if (cleared) {
+      sweepCookies();
+      sweepWork();
+    }
     return cleared;
   };
 }

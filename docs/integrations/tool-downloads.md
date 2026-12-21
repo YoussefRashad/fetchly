@@ -20,13 +20,18 @@ No credentials are used.
 - SHA-256 is computed while streaming and compared before anything is extracted; a mismatch throws
   `ChecksumMismatch`.
 - From a zip, yauzl extracts only the one named file.
-- Each attempt stages files in a new `install-*` directory inside `%APPDATA%\fetchly\bin`. Exclusive creation and file identity checks protect existing entries. Probing an update uses a hard link to the verified candidate, so the profile volume must support hard links (for example, NTFS). Cleanup only removes files owned by that attempt. The last step renames the verified binary into place.
+- Each attempt creates a private `install-*` directory in `%APPDATA%\fetchly\bin`. Downloads and extracted
+  files use exclusive creation. Before a rename or cleanup, Fetchly checks the directory and the files
+  against the nonzero volume and file IDs captured at creation. Cleanup leaves unknown entries alone,
+  removes only empty staging directories and preserves the original error. A later attempt gets a fresh path.
+- Existing `<name>.download` and `<name>.exe.new` files in the root of `bin` remain untouched.
+  Add and engine start reserve the tool directory and its descendants, including aliases.
+  Checks run by path, so a concurrent replacement after the last check remains possible.
+- Probing an update uses a hard link to the verified candidate. The profile volume must support hard links (for example, NTFS).
 - After comparing the received stream with the expected digest, the installer hashes the staged download again before use. This detects changed bytes during a checksum request. The profile is still a local trust boundary.
 - Normal quit aborts ongoing network requests and pipelines and waits for the attempt to clean up within the existing five-second shutdown budget. A forced exit can leave an incomplete private directory. A later install does not reuse it.
 - Installs run one at a time through a promise chain that never rejects.
-- Settings reads tool versions independently, with a 10 s deadline per tool. It displays
-  only recognized version labels. A missing binary and an unreadable version have different
-  messages. Refresh versions checks the installed files again without running an update.
+- Settings summarizes component availability. The app checks versions independently with a 10 s deadline per tool.
 
 ## Timeouts and retries
 

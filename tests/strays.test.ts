@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { killThenSweep } from '../src/main/logins/wiring';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { killStrays, strayKillScript } from '../src/main/strays';
 
 /** How many times a pattern (with the g flag) matches. */
@@ -103,11 +104,22 @@ describe('strayKillScript', () => {
 });
 
 describe('killStrays', () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it.each([undefined, '', 'C:', 'C:\\', 'relative', '\\\\server\\share'])('does not run or sweep with SystemRoot %s', async root => {
+    vi.stubEnv('SystemRoot', root);
+    const run = vi.fn(async () => undefined);
+    const sweep = vi.fn();
+    expect(await killThenSweep(() => killStrays('bin', run), sweep, sweep)()).toBe(false);
+    expect(run).not.toHaveBeenCalled();
+    expect(sweep).not.toHaveBeenCalled();
+  });
   it('runs the script through PowerShell without a profile', async () => {
+    vi.stubEnv('SystemRoot', 'X:\\Test OS\\');
     const calls: { file: string; args: string[] }[] = [];
     await killStrays('C:\\x\\bin', async (file, args) => void calls.push({ file, args }));
     expect(calls).toHaveLength(1);
-    expect(calls[0]?.file).toBe('powershell.exe');
+    expect(calls[0]?.file).toBe('X:\\Test OS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe');
     expect(calls[0]?.args.slice(0, 3)).toEqual(['-NoProfile', '-NonInteractive', '-Command']);
     expect(calls[0]?.args[3]).toBe(strayKillScript('C:\\x\\bin'));
   });

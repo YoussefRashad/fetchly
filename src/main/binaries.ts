@@ -1,3 +1,4 @@
+import { ytdlpEnvironment } from './ytdlp/environment';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
@@ -109,9 +110,17 @@ function versionKey(name: BinName, label: string | null): string | null {
   }
 }
 
-function runVersion(name: BinName, path: string): Promise<string | null> {
+function runVersion(name: BinName, path: string, getWorkFolder?: () => string): Promise<string | null> {
   return new Promise((resolve) => {
-    execFile(path, [VERSION_FLAG[name]], { timeout: VERSION_TIMEOUT_MS, windowsHide: true }, (err, stdout) => {
+    if (!getWorkFolder) return resolve(null);
+    let cwd: string;
+    try {
+      cwd = getWorkFolder();
+    } catch {
+      return resolve(null);
+    }
+    const env = name === 'yt-dlp' ? ytdlpEnvironment() : process.env;
+    execFile(path, [VERSION_FLAG[name]], { cwd, env, timeout: VERSION_TIMEOUT_MS, windowsHide: true }, (err, stdout) => {
       resolve(err ? null : stdout);
     });
   });
@@ -273,6 +282,7 @@ function extractMember(name: BinName, zipPath: string, member: string, openSink:
 }
 
 export interface BinariesOptions {
+  getWorkFolder?: () => string;
   fetchImpl?: typeof fetch;
   versionOf?: (name: BinName, path: string) => Promise<string | null>;
   aria2Sha256?: string;
@@ -300,7 +310,7 @@ export class Binaries {
     opts: BinariesOptions = {},
   ) {
     this.fetchImpl = opts.fetchImpl ?? fetch;
-    this.versionOf = opts.versionOf ?? runVersion;
+    this.versionOf = opts.versionOf ?? ((name, path) => runVersion(name, path, opts.getWorkFolder));
     this.aria2Sha256 = opts.aria2Sha256 ?? ARIA2_ZIP_SHA256;
     this.createWrite = opts.createWrite ?? exclusiveWrite;
   }

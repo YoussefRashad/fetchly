@@ -1,8 +1,10 @@
+import { createWorkFolder } from '../src/main/workFolder';
+import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import type { createWriteStream as CreateWriteStream, rmSync as RmSync } from 'node:fs';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { Writable } from 'node:stream';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ARIA2_ZIP_SHA256, Binaries, ChecksumMismatch, SOURCES } from '../src/main/binaries';
@@ -14,6 +16,11 @@ import { makeZip } from './zip';
 const archiveFault = vi.hoisted(() => ({ code: null as string | null }));
 /** While `on`, removing an install's partial files (`<name>.download`, `<name>.exe.new`) throws; `attempts` counts those removals. */
 const cleanupFault = vi.hoisted(() => ({ on: false, attempts: 0 }));
+
+vi.mock('node:child_process', async importOriginal => {
+  const actual = await importOriginal<typeof import('node:child_process')>();
+  return { ...actual, execFile: vi.fn() };
+});
 
 vi.mock('node:fs', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs')>();
@@ -708,8 +715,13 @@ describe('Binaries: failures while writing and downloading', () => {
     await expect(outcome).rejects.toThrow(ChecksumMismatch);
     await expect(outcome).rejects.toThrow('the downloaded yt-dlp does not match its published checksum');
     expect(cleanupFault.attempts).toBeGreaterThan(0); // the cleanup ran and failed
-    expect(readFileSync(join(onlyStage(), 'yt-dlp.download'), 'utf8')).toBe('tampered');
+    const partial = join(onlyStage(), 'yt-dlp.download');
+    expect(readFileSync(partial, 'utf8')).toBe('tampered');
     expect(readFileSync(join(binDir, 'yt-dlp.exe'))).toEqual(YT);
+    cleanupFault.on = false;
+    serveYtDlp(YT);
+    await bins.updateYtDlp();
+    expect(readFileSync(partial, 'utf8')).toBe('tampered');
   });
 
   it.each(['ENOSPC', 'EACCES', 'EPERM'])('reports %s while taking a file out of an archive', async (code) => {
@@ -956,5 +968,59 @@ describe('Binaries: manual component maintenance', () => {
     expect(checked).toEqual([bins.path('yt-dlp')]);
     expect(readFileSync(bins.path('yt-dlp'))).toEqual(YT);
     expect(leftovers()).toEqual([]);
+  });
+});
+
+describe('installed version working directory', () => {
+  it('rejects a replaced work folder before the version process can run', async () => {
+    mkdirSync(binDir);
+    const get = createWorkFolder(dirname(binDir));
+    const path = get();
+    renameSync(path, path + '-old');
+    mkdirSync(path);
+    const bins = new Binaries(binDir, { getWorkFolder: get });
+    writeFileSync(bins.path('yt-dlp'), 'inert');
+    const exec = vi.mocked(execFile).mockReset().mockImplementation(() => { throw Error('unexpected exec'); });
+    expect((await bins.status()).find(item => item.name === 'yt-dlp')?.version).toBeNull();
+    expect(exec).not.toHaveBeenCalled();
+  });
+
+  it.each([undefined, '', 'parent'])('disables plugins only for yt-dlp with inherited value %s', async value => {
+    vi.stubEnv('YTDLP_NO_PLUGINS', value);
+    try {
+      mkdirSync(binDir);
+      const bins = new Binaries(binDir, { getWorkFolder: () => binDir });
+      const names = ['yt-dlp', 'ffmpeg', 'aria2c'] as const;
+      for (const name of names) writeFileSync(bins.path(name), 'inert');
+      const seen = new Map<string, string | undefined>();
+      vi.mocked(execFile).mockReset().mockImplementation(((path: string, _args: string[], opts: { env?: NodeJS.ProcessEnv }, cb: (err: null, stdout: string) => void) => {
+        seen.set(path, (opts.env ?? process.env).YTDLP_NO_PLUGINS);
+        cb(null, 'ok');
+      }) as typeof execFile);
+      await bins.status();
+      expect(seen).toEqual(new Map(names.map(name => [bins.path(name), name === 'yt-dlp' ? '1' : value])));
+      expect(process.env.YTDLP_NO_PLUGINS).toBe(value);
+    } finally { vi.unstubAllEnvs(); }
+  });
+  it.each([false, true])('checks each installed binary through execFile with getter failure=%s', async failed => {
+    const cwd = mkdtempSync(join(dirname(binDir), 'ytdlp-work-'));
+    mkdirSync(binDir);
+    const getWorkFolder = vi.fn(() => {
+      if (failed) throw Error('unavailable');
+      return cwd;
+    });
+    const bins = new Binaries(binDir, { getWorkFolder });
+    const names = ['yt-dlp', 'ffmpeg', 'aria2c'] as const;
+    for (const name of names) writeFileSync(bins.path(name), 'inert');
+    const exec = vi.mocked(execFile).mockReset();
+    const fake = join(dirname(binDir), 'version.cjs');
+    writeFileSync(fake, "if (process.cwd() !== process.argv[2]) process.exit(1); console.log('1.0'); console.log('second line');");
+    const actual = await vi.importActual<typeof import('node:child_process')>('node:child_process');
+    exec.mockImplementation(((_path: string, args: string[], opts: object, cb: (err: Error | null, stdout: string) => void) =>
+      actual.execFile(process.execPath, [fake, cwd, ...args], opts, cb)) as typeof execFile);
+    expect(await bins.status()).toEqual(names.map(name => ({ name, installed: true, version: failed ? null : '1.0' })));
+    expect(getWorkFolder).toHaveBeenCalledTimes(3);
+    expect(exec.mock.calls.map(([path, args, opts]) => [path, args, opts])).toEqual(failed ? [] :
+      names.map(name => [bins.path(name), [name === 'ffmpeg' ? '-version' : '--version'], expect.objectContaining({ cwd })]));
   });
 });

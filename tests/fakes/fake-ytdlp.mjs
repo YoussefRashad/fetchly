@@ -47,6 +47,8 @@ if (cookiePath) {
 }
 const scenario = process.env.FAKE_YTDLP ?? 'ok';
 if (process.env.FAKE_YTDLP_ARGS) appendFileSync(process.env.FAKE_YTDLP_ARGS, `${JSON.stringify(args)}\n`);
+if (process.env.FAKE_REQUIRE_NO_PLUGINS && process.env.YTDLP_NO_PLUGINS !== '1') process.exit(17);
+if (process.env.FAKE_YTDLP_CWD) appendFileSync(process.env.FAKE_YTDLP_CWD, process.cwd() + '\n');
 
 const template = valueOf('-o') ?? 'out.%(ext)s';
 // Consume each escape or default field once so its literal result is never read as another field.

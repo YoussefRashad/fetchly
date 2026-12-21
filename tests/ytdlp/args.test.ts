@@ -1,11 +1,11 @@
 import { win32 } from 'node:path';
-import { expandPath, outputName, type Env } from './ytdlpModel';
 import { cookieRunArgs, inFolder, literalTemplate, plainFileArgs } from '../../src/main/ytdlp/args';
 import { describe, expect, it } from 'vitest';
 import type { ProbeHeaders } from '../../src/main/probe';
 import { downloadArgs, FILE_PREFIX, headerArgs, heightProbeArgs, probeArgs, PROGRESS_PREFIX } from '../../src/main/ytdlp/args';
 import { reduceReferer } from '../../src/shared/protocol';
 import type { Quality } from '../../src/shared/types';
+import { expandPath, outputName, type Env } from './ytdlpModel';
 
 const URL = 'https://example.com/watch?v=1';
 
@@ -179,13 +179,20 @@ describe('builder output templates', () => {
 
 describe('probeArgs', () => {
   it('asks for flat JSON, url after --', () => {
-    expect(probeArgs(URL, null)).toEqual(['-J', '--flat-playlist', '--no-warnings', '--', URL]);
+    expect(probeArgs(URL, null)).toEqual(['-J', '--flat-playlist', '--no-warnings', '--ignore-config', '--', URL]);
   });
+});
+
+it.each([null, 'cookie jar'])('probeArgs ignores user config exactly once with cookieFile %s', path => {
+  expect(probeArgs(URL, null, path).filter(arg => arg === '--ignore-config')).toHaveLength(1);
 });
 
 describe('heightProbeArgs', () => {
   it('asks for the full JSON of one video, url after --', () => {
-    expect(heightProbeArgs(URL, null)).toEqual(['-J', '--no-playlist', '--no-warnings', '--', URL]);
+    expect(heightProbeArgs(URL, null)).toEqual(['-J', '--no-playlist', '--no-warnings', '--ignore-config', '--', URL]);
+  });
+  it.each([null, 'temporary path'])('passes --ignore-config exactly once with cookieFile %s', path => {
+    expect(heightProbeArgs(URL, null, path).filter(arg => arg === '--ignore-config')).toHaveLength(1);
   });
 });
 
@@ -288,12 +295,12 @@ describe('downloadArgs options', () => {
 
   it('writes into the folder under the given base name', () => {
     expect(args).not.toContain('-P');
-    expect(valueOf(args, '-o')).toBe(literalTemplate('D:\\Dl\\03 - Intro') + '.%(ext)s');
+    expect(valueOf(args, '-o')).toBe("%(fetchly_nothing|)s%(fetchly_nothing|)sD:\\Dl\\03 - Intro.%(ext)s");
     expect(valueOf(args, '--ffmpeg-location')).toBe('C:\\bin\\ffmpeg.exe');
   });
 
   it('escapes percent signs of the title in the output template', () => {
-    expect(valueOf(build({ kind: 'best' }, { baseName: '100% real' }), '-o')).toBe(literalTemplate('D:\\Dl\\100% real') + '.%(ext)s');
+    expect(valueOf(build({ kind: 'best' }, { baseName: "100% real" }), '-o')).toBe("%(fetchly_nothing|)s%(fetchly_nothing|)sD:\\Dl\\100%% real.%(ext)s");
   });
 
   it('asks for machine-readable progress and the final path', () => {
@@ -572,7 +579,7 @@ describe('C19a/C25 process argv', () => {
   it('plain-file output is literal, resumable and uses the generic extractor', () => {
     const args = plainFileArgs(plain);
     const expected = {
-      '-o': literalTemplate('D:\\100% dir\\50%.zip'), '--limit-rate': '42',
+      '-o': "%(fetchly_nothing|)s%(fetchly_nothing|)sD:\\100%% dir\\50%%.zip", '--limit-rate': '42',
       '--retries': '3', '--use-extractors': 'generic', '--fixup': 'never'
     };
     for (const [key, value] of Object.entries(expected)) expect(valueOf(args, key)).toBe(value);
