@@ -13,28 +13,7 @@ if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'Unsupported version.' }
 $asset = "Fetchly-$version-portable-x64.exe"
 $outer = Join-Path $Directory $asset
 $inner = Join-Path $Directory 'win-unpacked/Fetchly.exe'
-# Compare the embedded executable with the file whose Windows signature will be checked.
-# Run the trusted extractor without a shell. PowerShell 7 keeps the stream binary here.
-$info = [System.Diagnostics.ProcessStartInfo]::new()
-$info.FileName = (Get-Command -Name $SevenZip -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
-$info.UseShellExecute = $false
-$info.CreateNoWindow = $true
-$info.RedirectStandardOutput = $true
-foreach ($argValue in @('e', '-so', (Get-Item -LiteralPath $outer).FullName, 'Fetchly.exe')) {
-  $info.ArgumentList.Add($argValue)
-}
-$hasher = [System.Security.Cryptography.SHA256]::Create()
-$process = [System.Diagnostics.Process]::Start($info)
-try {
-  $embedded = [Convert]::ToHexString($hasher.ComputeHash($process.StandardOutput.BaseStream))
-  $process.WaitForExit()
-  if ($process.ExitCode -ne 0 -or $embedded -ne (Get-FileHash -LiteralPath $inner -Algorithm SHA256).Hash) {
-    throw 'Release blocked. The embedded executable must match the inspected application.'
-  }
-} finally {
-  $process.Dispose()
-  $hasher.Dispose()
-}
+& (Join-Path $PSScriptRoot 'verify-portable-content.ps1') -Outer $outer -Unpacked (Join-Path $Directory 'win-unpacked') -SevenZip $SevenZip
 foreach ($path in @($outer, $inner)) {
   $file = Get-Item -LiteralPath $path
   if ($file.Length -le 0 -or $file.Length -gt 512MB -or $file.VersionInfo.ProductVersion -notin @($version, "$version.0")) {

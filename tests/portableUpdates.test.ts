@@ -37,7 +37,7 @@ it('only stages the checked release and never overwrites an existing file', asyn
   expect(readdirSync(dir)).toEqual([name]);
 });
 
-it.each(['0.1.0-beta.1', '0.10.0-beta.12'])('offers a stable build over %s', async version => {
+it.each(['0.1.0-beta.1', '0.1.0-beta.2', '0.10.0-beta.12'])('offers a stable build over %s', async version => {
   const { updater } = setup(release, bytes, version);
   expect(await updater.check()).toEqual({ state: 'available', version: '0.10.0' });
   expect(await updater.save(dir)).toBe('saved');

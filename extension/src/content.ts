@@ -2,8 +2,9 @@
  * The content script (A3 plan 5.2: X10, X16, X21, X22). DOM glue only: the rules are in lib/contentModel.ts. It runs
  * in every http(s) frame as a classic script (X13, built by vite.content.config.mjs).
  *
- * - Every frame: one button over the largest video that qualifies (X10). A trusted click sends fetchly:handoff {};
- *   the worker builds the hand-off from the tab's own URL and title, so the message carries nothing from the page.
+ * - Every frame: one button over the largest qualifying player. A trusted click sends fetchly:handoff {} or,
+ *   on an eligible top-level YouTube card in the full build, fetchly:preview { videoId };
+ *   the worker uses the tab for ordinary clicks and builds a canonical URL from a validated ID for previews.
  * - Frame 0 only: the toast (X16) and the poll loop (X15), fed by the worker's toast and track messages.
  * - Styling (X21): the looks come from one constructed sheet per closed shadow root; the hosts' geometry and
  *   visibility are set by CSSOM setProperty. No markup string, no <style> element, no style attribute.
@@ -16,6 +17,7 @@
  * The page can read whatever is shown (a closed root is not a secrecy boundary): only toast texts and the app's
  * filtered probe_failed message are shown, always through textContent.
  */
+import { LOGO_SHAPES, strokePath } from '../../src/shared/logo';
 import { dirOf, resolveLang } from '../../src/shared/i18n';
 import {
   ackFor,
@@ -26,6 +28,8 @@ import {
   createPollLoop,
   createToastState,
   isWorkerSender,
+  isPreviewPage,
+  isPreviewId,
   parseWorkerMessage,
   type Handled,
   type SendFailure,
@@ -42,23 +46,68 @@ const TOP_LAYER = '2147483647';
 
 const BUTTON_CSS = `
 :host { all: initial; }
+.anchor { display: block; position: relative; width: 44px; height: 44px; }
 button {
   all: initial;
+  display: flex;
+  align-items: center;
+  position: absolute;
+  top: 0;
+  right: 0;
   box-sizing: border-box;
-  display: inline-block;
-  padding: 6px 10px;
-  border-radius: 6px;
-  background: #1a73e8;
-  color: #ffffff;
-  font: 600 13px/1.3 system-ui, -apple-system, "Segoe UI", sans-serif;
+  height: 44px;
+  padding: 4px;
+  border-radius: 14px;
+  border: 1px solid #c9d9ff80;
+  background: #08163ef5;
+  color: white;
+  font: 600 14px/1.3 system-ui, "Segoe UI", sans-serif;
   white-space: nowrap;
   cursor: pointer;
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.4);
+  box-shadow: 0 3px 14px #050c2955;
+  transition: background-color 140ms ease;
 }
-button:hover { background: #1765cc; }
-button:focus-visible { outline: 2px solid #ffffff; outline-offset: 2px; }
-button:disabled { cursor: default; opacity: 0.8; }
+button[data-side="left"] { left: 0; right: auto; }
+svg { display: block; width: 34px; height: 34px; }
+span { display: block; overflow: hidden; max-width: 0; opacity: 0;
+  transition: max-width 180ms ease, opacity 130ms ease, margin 180ms ease; }
+button:is(:hover,:focus-visible,:disabled):not([data-tight="yes"]) span {
+  margin-inline: 7px 10px; max-width: 112px; opacity: 1;
+}
+button:hover { background: #142967; }
+button:focus-visible { outline: 3px solid #66ffe0; outline-offset: 2px; }
+button:disabled { cursor: progress; border-color: #60e4cf; }
+@media (prefers-reduced-motion: reduce) { button, span { transition: none; } }
+@media (forced-colors: active) { button { border-color: ButtonText; } svg { forced-color-adjust: none; } }
 `;
+
+/** Draw the same mark as the desktop app without loading page resources or parsing markup. */
+function videoMark(): SVGSVGElement {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('viewBox', '0 0 256 256');
+  svg.setAttribute('aria-hidden', 'true');
+  for (const layer of LOGO_SHAPES) {
+    const element = layer.kind === 'stroke' ? document.createElementNS('http://www.w3.org/2000/svg', 'path')
+      : layer.kind === 'polygon' ? document.createElementNS('http://www.w3.org/2000/svg', 'polygon')
+      : document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+    if (layer.kind === 'stroke') {
+      element.setAttribute('d', strokePath(layer));
+      element.setAttribute('stroke', layer.color);
+      element.setAttribute('stroke-width', String(layer.width));
+      element.setAttribute('stroke-linecap', layer.cap);
+      element.setAttribute('fill', 'none');
+    } else {
+      element.setAttribute('fill', layer.fill);
+      if (layer.kind === 'polygon') element.setAttribute('points', layer.points.join(' '));
+      else {
+        for (const k of ['x', 'y', 'width', 'height'] as const) element.setAttribute(k, String(layer[k]));
+        element.setAttribute('rx', String(layer.radius));
+      }
+    }
+    svg.appendChild(element);
+  }
+  return svg;
+}
 
 const TOAST_CSS = `
 :host { all: initial; }
@@ -101,8 +150,21 @@ let dead = false;
 interface Mounted {
   host: HTMLElement;
   root: ShadowRoot;
-  /** H3: the element the host was mounted under (document.documentElement at the mount). */
-  parent: HTMLElement;
+  /** H3: the immediate mount parent, including the drawing layer for standalone SVG. */
+  parent: HTMLElement | SVGForeignObjectElement;
+  svgRoot?: Element;
+}
+
+function layerIntact(ui: Mounted): boolean {
+  return !ui.svgRoot || (ui.parent.parentNode === ui.svgRoot && ui.svgRoot === document.documentElement);
+}
+
+function drawingLayer(): SVGForeignObjectElement {
+  const layer = document.createElementNS('http://www.w3.org/2000/svg', 'foreignObject');
+  layer.setAttribute('width', '100%');
+  layer.setAttribute('height', '100%');
+  layer.setAttribute('pointer-events', 'none');
+  return layer;
 }
 
 /**
@@ -110,6 +172,7 @@ interface Mounted {
  * NB-c: only those properties; others the page may still set (zoom, clip-path, ...) are out of scope (plan X21).
  */
 function setHostStyle(host: HTMLElement, name: string, value: string): void {
+  if (host.style.getPropertyValue(name) === value && host.style.getPropertyPriority(name) === 'important') return;
   host.style.setProperty(name, value, 'important');
 }
 
@@ -130,7 +193,7 @@ function setHostStyle(host: HTMLElement, name: string, value: string): void {
  * as large as its shadow content. NB-c: that covers those ten properties only; a page rule on another property (zoom,
  * clip-path, ...) can still scale or conceal a host, which the plan does not cover.
  */
-function mount(css: string, content: Node, place?: (host: HTMLElement) => void): Mounted | 'sheet' | null {
+function mount(css: string, content: Node, place?: (host: HTMLElement) => void, container?: HTMLElement): Mounted | 'sheet' | null {
   let sheetStep = false;
   try {
     const host = document.createElementNS('http://www.w3.org/1999/xhtml', 'div');
@@ -160,8 +223,17 @@ function mount(css: string, content: Node, place?: (host: HTMLElement) => void):
     sheetStep = false;
     root.appendChild(content);
     place?.(host);
-    const parent: HTMLElement | null = document.documentElement;
+    const parent: HTMLElement | null = container ?? document.documentElement;
     if (parent === null) return null;
+    if (!container && document.contentType === 'image/svg+xml') {
+      // Standalone SVG never paints a bare HTML child. Let pointer events reach the
+      // underlying drawing everywhere except the Fetchly control itself.
+      const svgLayer = drawingLayer();
+      setHostStyle(host, 'pointer-events', 'auto');
+      svgLayer.appendChild(host);
+      parent.appendChild(svgLayer);
+      return { host, root, parent: svgLayer, svgRoot: parent };
+    }
     parent.appendChild(host);
     return { host, root, parent };
   } catch {
@@ -178,54 +250,99 @@ function discard(ui: Mounted, control: HTMLElement, onClick: (event: MouseEvent)
   control.removeEventListener('click', onClick);
   ui.root.replaceChildren();
   ui.host.remove();
+  if (ui.svgRoot && !ui.parent.firstChild) ui.parent.remove();
 }
 
 // ---------------------------------------------------------------------------------------------
 // The button (X10), in every frame.
 
-type ButtonUi = Mounted & { el: HTMLButtonElement };
+type ButtonUi = Mounted & { el: HTMLButtonElement; label: HTMLElement };
 
 let button: ButtonUi | null = null;
 /** X21 (H4): the button's sheet could not be built or adopted; nothing is shown in this frame. No other failure is kept. */
 let buttonFailed = false;
 let videos: HTMLVideoElement[] = [];
+// Player swaps can briefly leave only a sidebar preview. Hold the old position for one
+// short, non-renewing interval. Never send a handoff from that stale position.
+const PLAYER_SETTLE_MS = 180;
+let anchoredVideo: HTMLVideoElement | null = null;
+let settleTimer: ReturnType<typeof setTimeout> | null = null;
+
+function canHoldPosition(): boolean {
+  return button !== null && button.host.isConnected && button.host.parentNode === button.parent &&
+    button.host.ownerDocument === document && layerIntact(button);
+}
+
+function cancelSettle(): void {
+  if (settleTimer !== null) clearTimeout(settleTimer);
+  settleTimer = null;
+}
+
 const observed = new Set<HTMLVideoElement>();
 let scanTimer: ReturnType<typeof setTimeout> | null = null;
 let frameRequest: number | null = null;
 /** The click gate's one timer, if armed, so that teardown can clear it. */
 let clickTimer: ReturnType<typeof setTimeout> | null = null;
 
-function ensureButton(): ButtonUi | null {
+function ensureButton(card?: HTMLElement): ButtonUi | null {
   // G2, H3: the cached host is reused only where it was put: connected, in this document, under the element it was
   // mounted under. A page can replace its documentElement, or move the host elsewhere (another document, another
   // element, a shadow tree); such a host is discarded (H2) and the button is mounted again.
-  if (button !== null && !(button.host.isConnected && button.host.ownerDocument === document && button.host.parentNode === button.parent)) {
+  if (button !== null && !(button.host.isConnected && button.host.ownerDocument === document &&
+    button.host.parentNode === button.parent && layerIntact(button) &&
+    (button.svgRoot ?? button.parent) === (card ?? document.documentElement))) {
     discard(button, button.el, onButtonClick);
     button = null;
   }
   if (button !== null || buttonFailed) return button;
-  const el = document.createElement('button');
+  // In standalone SVG, create native HTML controls so Tab, activation and disabled work.
+  let el: HTMLButtonElement;
+  let label: HTMLElement;
+  let anchor: HTMLElement;
+  try {
+    el = document.createElementNS('http://www.w3.org/1999/xhtml', 'button') as HTMLButtonElement;
+    label = document.createElementNS('http://www.w3.org/1999/xhtml', 'span');
+    anchor = document.createElementNS('http://www.w3.org/1999/xhtml', 'div');
+  } catch {
+    return null;
+  }
   el.type = 'button';
-  el.textContent = S.sendWithFetchly;
-  const mounted = mount(BUTTON_CSS, el);
+  el.setAttribute('aria-label', S.sendWithFetchly);
+  label.textContent = S.download;
+  el.appendChild(videoMark());
+  el.appendChild(label);
+  anchor.className = 'anchor';
+  anchor.appendChild(el);
+  const mounted = mount(BUTTON_CSS, anchor, undefined, card);
   // H4: only the sheet's failure is kept; any other failure is this attempt's only.
   if (mounted === 'sheet') buttonFailed = true;
   if (mounted === null || mounted === 'sheet') return null;
   // The listener goes on only once the host is in the page, so a failed mount leaves no live control anywhere.
   el.addEventListener('click', onButtonClick);
-  button = { ...mounted, el };
+  button = { ...mounted, el, label };
+  if (clickGate.busy) syncButtonState();
   return button;
 }
 
 function hideButton(): void {
+  cancelSettle();
+  anchoredVideo = null;
+  activePreview = null;
   if (button !== null) setHostStyle(button.host, 'display', 'none');
 }
 
-/** X10: the button shows the gate's busy state. Only the click gate calls this. */
-function showBusy(busy: boolean): void {
+/** Reflect the same click gate on the current control, including after a card remount. */
+function syncButtonState(): void {
   if (dead || button === null) return;
+  const busy = clickGate.busy;
   button.el.disabled = busy;
-  button.el.textContent = busy ? S.sending : S.sendWithFetchly;
+  button.label.textContent = busy ? S.compactBusy : S.download;
+  button.el.setAttribute('aria-label', busy ? S.sending : S.sendWithFetchly);
+  button.el.setAttribute('aria-busy', String(busy));
+}
+
+function showBusy(): void {
+  syncButtonState();
   // The label's width changed: place the button again so it stays inside the video's corner.
   scheduleFrame();
 }
@@ -260,12 +377,31 @@ function onButtonClick(event: MouseEvent): void {
   if (!event.isTrusted || dead) return;
   event.preventDefault();
   event.stopPropagation();
+  if (settleTimer !== null || anchoredVideo === null) return;
+  if (activePreview) {
+    const current = previewOf(anchoredVideo);
+    if (!canHoldPosition() || current?.card !== activePreview.card || current.videoId !== activePreview.videoId) {
+      scheduleFrame();
+      return;
+    }
+  } else {
+    // A SPA can remove or hide the old player before our next animation frame.
+    const v = anchoredVideo;
+    if (!canHoldPosition() || !v.isConnected || v.ownerDocument !== document || document.fullscreenElement ||
+        !allowsVideoButton(v) || !playerVisible(v) ||
+        chooseVideo([v.getBoundingClientRect()], { width: window.innerWidth, height: window.innerHeight }) === null) {
+      scheduleFrame();
+      return;
+    }
+  }
   const click = clickGate.begin();
   // A click while the button is busy (it is disabled then) sends nothing.
   if (click === null) return;
   let sent: Promise<unknown>;
   try {
-    sent = Promise.resolve(chrome.runtime.sendMessage({ type: 'fetchly:handoff' }));
+    sent = Promise.resolve(chrome.runtime.sendMessage(activePreview
+      ? { type: 'fetchly:preview', videoId: activePreview.videoId }
+      : { type: 'fetchly:handoff' }));
   } catch (error) {
     onSendFailed({ how: 'threw', error });
     return;
@@ -295,6 +431,64 @@ function scan(): void {
   }
 }
 
+interface Preview {
+  card: HTMLElement;
+  videoId: string;
+}
+let activePreview: Preview | null = null;
+
+// YouTube may leave a hidden player behind when recycling the card. Only one
+// visible player may own the action, including between the last scan and click.
+function ownsPreview(card: HTMLElement, video: HTMLVideoElement): boolean {
+  const box = card.getBoundingClientRect();
+  const right = Math.min(window.innerWidth, box.left + box.width);
+  const bottom = Math.min(window.innerHeight, box.top + box.height);
+  const left = Math.max(0, box.left);
+  const top = Math.max(0, box.top);
+  let found = false;
+  for (const player of Array.from(card.getElementsByTagName('video'))) {
+    const rect = player.getBoundingClientRect();
+    if (Math.min(right, rect.left + rect.width) <= Math.max(left, rect.left) ||
+        Math.min(bottom, rect.top + rect.height) <= Math.max(top, rect.top)) continue;
+    if (!playerVisible(player)) continue;
+    if (player !== video) return false;
+    found = true;
+  }
+  return found;
+}
+
+// Only accept the link wrapping this player. Never guess from nearby cards or the search URL.
+function previewOf(video: HTMLVideoElement): Preview | null {
+  if (!isTopFrame || !video.isConnected || !isPreviewPage(window.location.origin)) return null;
+  const card = video.closest<HTMLElement>('ytd-video-preview');
+  const link = video.closest('a[href]');
+  const href = link?.getAttribute('href');
+  if (!card || !link || !card.contains(link) || !href || href.length > 8192 || !ownsPreview(card, video)) return null;
+  try {
+    const url = new URL(href, window.location.origin);
+    if (!isPreviewPage(url.href) || url.origin !== window.location.origin || url.pathname !== '/watch') return null;
+    const ids = url.searchParams.getAll('v');
+    return ids.length === 1 && isPreviewId(ids[0]) ? { card, videoId: ids[0] } : null;
+  } catch {
+    return null;
+  }
+}
+
+function playerVisible(player: HTMLVideoElement): boolean {
+  if (player.checkVisibility && !player.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) return false;
+  const css = getComputedStyle(player);
+  return css.visibility !== 'hidden' && css.opacity !== '0';
+}
+
+// A floating button steals hover from a thumbnail. Reserve it for normal players.
+// Recheck the path on placement and activation because YouTube navigates in place.
+function allowsVideoButton(video: HTMLVideoElement): boolean {
+  const host = window.location.hostname.replace(/\.+$/u, '');
+  if (!/(^|\.)youtube(?:-nocookie)?\.com$/iu.test(host)) return true;
+  if (!/^\/(?:watch\/?|(?:shorts|live|embed|clip)\/[^/]+\/?)$/u.test(window.location.pathname)) return false;
+  return !video.closest('ytd-video-preview, ytd-moving-thumbnail-renderer, #inline-preview-player, #video-preview, #mouseover-overlay');
+}
+
 /** X10: the button moves at most once per animation frame. */
 function scheduleFrame(): void {
   if (dead || frameRequest !== null) return;
@@ -321,28 +515,70 @@ function scheduleScan(): void {
  */
 function placeButton(): void {
   if (dead) return;
+  if (anchoredVideo && !activePreview && !allowsVideoButton(anchoredVideo)) hideButton();
   const viewport = { width: window.innerWidth, height: window.innerHeight };
-  const boxes: VideoBox[] = videos.map((v) => {
-    const r = v.getBoundingClientRect();
+  const previews = videos.map((v) => allowsVideoButton(v) ? undefined : previewOf(v));
+  const boxes: VideoBox[] = videos.map((v, i) => {
+    // undefined denotes a regular player, null a thumbnail with no safe destination.
+    if (previews[i] === null || !playerVisible(v)) {
+      return { left: 0, top: 0, width: 0, height: 0 };
+    }
+    const r = (previews[i]?.card ?? v).getBoundingClientRect();
     return { left: r.left, top: r.top, width: r.width, height: r.height };
   });
   // Hidden in fullscreen.
   const index = document.fullscreenElement ? null : chooseVideo(boxes, viewport);
   const video = index === null ? undefined : videos[index];
   const box = index === null ? undefined : boxes[index];
+  const preview = index === null ? null : previews[index] ?? null;
+  if (!preview && !activePreview && anchoredVideo && video !== anchoredVideo && !document.fullscreenElement && canHoldPosition()) {
+    const previous = boxes[videos.indexOf(anchoredVideo)];
+    // A normal scroll out of view must still move or hide the button immediately.
+    const scrolledOut = previous && previous.width > 0 && previous.height > 0 &&
+      (previous.left >= viewport.width || previous.top >= viewport.height ||
+        previous.left + previous.width <= 0 || previous.top + previous.height <= 0);
+    if (!scrolledOut) {
+      settleTimer ??= setTimeout(() => {
+        settleTimer = null;
+        anchoredVideo = null;
+        scheduleFrame();
+      }, PLAYER_SETTLE_MS);
+      return;
+    }
+  }
+  cancelSettle();
   if (video === undefined || box === undefined) {
     hideButton();
     return;
   }
-  const b = ensureButton();
+  const b = ensureButton(preview?.card);
   if (b === null) return;
   // Shown before it is measured: a host with display none has no size.
   setHostStyle(b.host, 'display', 'block');
   const size = { width: b.host.offsetWidth, height: b.host.offsetHeight };
   const direction = getComputedStyle(video).direction === 'rtl' ? 'rtl' : 'ltr';
+  const side = direction === 'rtl' ? 'left' : 'right';
+  if (b.el.getAttribute('data-side') !== side) b.el.setAttribute('data-side', side);
+  const visible = Math.min(box.left + box.width, viewport.width) - Math.max(box.left, 0);
+  const tight = preview || visible < 190 ? 'yes' : 'no';
+  if (b.el.getAttribute('data-tight') !== tight) b.el.setAttribute('data-tight', tight);
   const at = buttonPlace(box, viewport, size, direction);
   if (at === null) {
     hideButton();
+    return;
+  }
+  anchoredVideo = video;
+  activePreview = preview;
+  if (preview) {
+    // A child of the card stays inside YouTube's hover boundary. Keep clear of
+    // mute and caption controls at the top, and of the scrubber at the bottom.
+    setHostStyle(b.host, 'position', 'absolute');
+    setHostStyle(b.host, 'pointer-events', 'auto');
+    const top = Math.max(0, box.top);
+    const bottom = Math.min(viewport.height, box.top + box.height);
+    setHostStyle(b.host, 'top', `${Math.round((top + bottom - size.height) / 2 - box.top)}px`);
+    setHostStyle(b.host, 'left', `${Math.round(at.left - box.left)}px`);
+    setHostStyle(b.host, 'right', 'auto');
     return;
   }
   setHostStyle(b.host, 'left', `${Math.round(at.left)}px`);
@@ -374,24 +610,26 @@ function ensureToast(): ToastUi | null {
   // G2, H3: the cached host is reused only where it was put: connected, in this document, under the element it was
   // mounted under. A page can replace its documentElement, or move the host elsewhere (another document, another
   // element, a shadow tree); such a host is discarded (H2) and the toast is mounted again.
-  if (toastUi !== null && !(toastUi.host.isConnected && toastUi.host.ownerDocument === document && toastUi.host.parentNode === toastUi.parent)) {
+  if (toastUi !== null && !(toastUi.host.isConnected && toastUi.host.ownerDocument === document &&
+    toastUi.host.parentNode === toastUi.parent && layerIntact(toastUi))) {
     discard(toastUi, toastUi.close, onToastClose);
     toastUi = null;
   }
   if (toastUi !== null || toastFailed) return toastUi;
-  const box = document.createElement('div');
+  // Standalone SVG documents need XHTML inside the shadow root too, especially for keyboard activation.
+  const box = document.createElementNS('http://www.w3.org/1999/xhtml', 'div');
   box.className = 'box';
   box.setAttribute('role', 'status');
   box.setAttribute('aria-live', 'polite');
-  const text = document.createElement('div');
+  const text = document.createElementNS('http://www.w3.org/1999/xhtml', 'div');
   text.className = 'text';
-  const title = document.createElement('div');
+  const title = document.createElementNS('http://www.w3.org/1999/xhtml', 'div');
   title.className = 'title';
-  const detail = document.createElement('div');
+  const detail = document.createElementNS('http://www.w3.org/1999/xhtml', 'div');
   detail.className = 'detail';
   // X16: the app's English reason inside a page of either direction.
   detail.dir = 'auto';
-  const close = document.createElement('button');
+  const close = document.createElementNS('http://www.w3.org/1999/xhtml', 'button') as HTMLButtonElement;
   close.type = 'button';
   close.className = 'close';
   close.textContent = S.closeToast;
@@ -520,6 +758,9 @@ function onPageHide(event: Event): void {
 function teardown(): void {
   if (dead) return;
   dead = true;
+  cancelSettle();
+  anchoredVideo = null;
+  activePreview = null;
   mutationObserver.disconnect();
   resizeObserver.disconnect();
   observed.clear();
@@ -557,7 +798,11 @@ function teardown(): void {
 // ---------------------------------------------------------------------------------------------
 // Start (document_idle).
 
-mutationObserver.observe(document, { childList: true, subtree: true });
+mutationObserver.observe(document, {
+  childList: true, subtree: true,
+  // YouTube can reuse a preview card and populate only its destination later.
+  ...(isTopFrame && isPreviewPage(window.location.origin) ? { attributes: true, attributeFilter: ['href'] } : {}),
+});
 // Scrolls of inner containers do not bubble; the capturing listener sees them too.
 window.addEventListener('scroll', onViewportChange, { capture: true, passive: true });
 window.addEventListener('resize', onViewportChange, { passive: true });

@@ -1,3 +1,4 @@
+import type { DailyWindow, SpeedWindow } from './speedWindow';
 import type { ErrorCode } from './errors';
 import type { LanguageSetting, ThemeSetting } from './i18n';
 
@@ -82,7 +83,25 @@ export interface Group {
   createdAt: number;
 }
 
+export interface FolderRule {
+  enabled: boolean;
+  kind: 'host' | 'extension';
+  value: string;
+  dir: string;
+}
+
+export interface FolderPreview {
+  askEveryTime?: boolean;
+  dir: string;
+  ruleIndex: number | null;
+  matched: Pick<FolderRule, 'kind' | 'value'> | null;
+  child: string | null;
+}
+
 export interface Settings {
+  folderRules: FolderRule[];
+  speedWindow: SpeedWindow | null;
+  startWindow: DailyWindow | null;
   language: LanguageSetting;
   theme: ThemeSetting;
   downloadDir: string;
@@ -124,6 +143,7 @@ export type ProbeResult =
   | { kind: 'file'; fileName: string; size: number | null; resumable: boolean };
 
 export interface AddRequest {
+  folderChoice: { mode: 'suggested' | 'manual'; confirmed: boolean };
   url: string;
   probe: ProbeResult;
   quality: Quality | null;
@@ -209,6 +229,7 @@ export type ServerStatus =
   | { state: 'error'; message: string; code?: ErrorCode; port?: number };
 
 export interface AppStatus {
+  schedule?: { active: boolean; effectiveKbps: number; startsAllowed: boolean; startMinute?: number | null };
   engine: EngineStatus;
   /** Text of the last failed write of jobs.json; null once a write succeeded. */
   saveError: string | null;
@@ -257,6 +278,7 @@ export interface FetchlyApi {
   probe(url: string, token?: number): Promise<Result<ProbeResult>>;
   previewProbe(token: number): Promise<ProbePreview | null>;
   cancelProbe(token: number): Promise<Result<null>>;
+  previewFolder(input: Pick<AddRequest, 'url' | 'probe' | 'handoffId'>): Promise<Result<FolderPreview>>;
   add(req: AddRequest): Promise<Result<null>>;
   job(id: string, verb: JobVerb): Promise<Result<null>>;
   group(id: string, verb: GroupVerb): Promise<Result<null>>;

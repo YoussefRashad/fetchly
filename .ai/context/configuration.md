@@ -12,7 +12,10 @@ Defaults: `src/main/jobs/store.ts`. Validation and clamping: `src/main/jobs/vali
 | `language` | `'system' \| 'en' \| 'ar'` | `system` | `isLanguageSetting` (exact lower case) |
 | `theme` | `'system' \| 'light' \| 'dark'` | `system` | `isThemeSetting` |
 | `downloadDir` | string | `<Downloads>\Fetchly` | absolute Windows path |
-| `askEveryTime` | boolean | `false` | |
+| `askEveryTime` | boolean | `false` | Confirm the base folder separately for each Add. |
+| `folderRules` | ordered rules | [] | Up to 32 exact public-host or direct-file extension rules. |
+| `speedWindow` | daily window with cap or null | null | Positive integer KB/s. Can only lower the base. |
+| `startWindow` | daily window or null | null | Local minutes. Conflicts with automatic resume. |
 | `maxConcurrent` | number | 3 | finite; clamped to 1 to 8 |
 | `speedLimitKbps` | number | 0 (no limit) | finite; at least 0 |
 | `autoResumeOnStart` | boolean | `false` | |

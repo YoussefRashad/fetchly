@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { Writable } from 'node:stream';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { ARIA2_ZIP_SHA256, Binaries, ChecksumMismatch, SOURCES } from '../src/main/binaries';
+import { ARIA2_ZIP_SHA256, Binaries, ChecksumMismatch, InstallVerificationError, SOURCES } from '../src/main/binaries';
 import type { BinName } from '../src/shared/types';
 import { sleep, waitFor } from './wait';
 import { makeZip } from './zip';
@@ -22,10 +22,27 @@ vi.mock('node:child_process', async importOriginal => {
   return { ...actual, execFile: vi.fn() };
 });
 
+const noIdentity = vi.hoisted(() => ({ stage: '', missing: '' }));
+
 vi.mock('node:fs', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs')>();
   return {
     ...actual,
+    fstatSync: (fd: number, options: { bigint: true }) => {
+      const info = actual.fstatSync(fd, options);
+      if (noIdentity.stage === 'file creation' && info.isFile()) {
+        Object.assign(info, { [noIdentity.missing]: 0n });
+      }
+      return info;
+    },
+    lstatSync: (path: string, options: { bigint: true }) => {
+      const info = actual.lstatSync(path, options);
+      if ((noIdentity.stage === 'creation' && info.isDirectory() && path.includes('install-')) ||
+          (noIdentity.stage === 'verification' && info.isFile() && path.endsWith('.download'))) {
+        Object.assign(info, { [noIdentity.missing]: 0n });
+      }
+      return info;
+    },
     createWriteStream: (...args: Parameters<typeof CreateWriteStream>) => {
       if (archiveFault.code !== null && String(args[0]).endsWith('.exe.new')) return failingWrite(archiveFault.code)(String(args[0]));
       return actual.createWriteStream(...args);
@@ -397,6 +414,26 @@ function serveYtDlp(content: Buffer): void {
 }
 
 describe('Binaries: private staging', () => {
+  it.each(['creation', 'file creation', 'verification'])('never promotes or cleans an unverified entry during %s', async stage => {
+    for (const missing of ['dev', 'ino']) {
+      const bins = make();
+      Object.assign(noIdentity, { stage, missing });
+      try {
+        const attempt = bins.ensureAll(() => undefined);
+        await expect(attempt).rejects.toThrow(InstallVerificationError);
+        await expect(attempt).rejects.toThrow(stage === 'file creation' ? 'Cannot verify install file' : 'Cannot verify install staging entry');
+      } finally {
+        noIdentity.stage = '';
+      }
+      expect(existsSync(bins.path('yt-dlp'))).toBe(false);
+      const retained = readdirSync(binDir).filter(name => name.startsWith('install-'));
+      expect(retained.length).toBe(missing === 'dev' ? 1 : 2);
+      if (stage !== 'creation') {
+        for (const name of retained) expect(readdirSync(join(binDir, name)).some(n => n.endsWith('.download'))).toBe(true);
+      }
+    }
+  });
+
   it.each(['success', 'offline', 'bad digest'])('leaves pre-existing files alone on update (%s)', async outcome => {
     mkdirSync(binDir);
     const bins = make();
@@ -640,6 +677,13 @@ describe('Binaries: one install at a time', () => {
 });
 
 describe('Binaries: failures while writing and downloading', () => {
+  it('preserves the verification error for IPC when opening the staging sink fails', async () => {
+    const failure = new InstallVerificationError('Cannot verify install staging entry');
+    const bins = make({ createWrite: () => { throw failure; } });
+    await expect(bins.ensureAll(() => undefined)).rejects.toBe(failure);
+    expect(existsSync(bins.path('yt-dlp'))).toBe(false);
+  });
+
   /** Installs everything, then makes the server offer a newer yt-dlp. */
   async function installFirst(): Promise<void> {
     await make().ensureAll(() => undefined);

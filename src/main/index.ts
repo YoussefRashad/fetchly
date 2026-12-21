@@ -9,6 +9,7 @@ import { Binaries, MaintenanceBusy } from './binaries';
 import { portableUpdates } from './portableUpdates';
 import { updateActions } from './updateActions';
 import { createDockWindow } from './dockWindow';
+import appIcon from './fetchly.png?asset';
 import { EngineHost } from './engineHost';
 import { FileEngine, startAria2 } from './engines/file';
 import { MediaEngine } from './engines/media';
@@ -17,13 +18,14 @@ import { markFromInternet } from './fileSafety';
 import { createHandoff, type Handoffs } from './handoff';
 import { createHandlers, ipcHandler, type Handlers } from './ipc';
 import type { Queue } from './jobs/queue';
-import { Store } from './jobs/store';
+import { DownloadListUnavailable, SettingsUnavailable, Store } from './jobs/store';
 import { createCookieFiles } from './logins/cookieFile';
 import { createOneShot } from './logins/oneShot';
 import { a5Extras, killThenSweep, resolverProbe } from './logins/wiring';
 import { desktopProbePrefix } from './linkChecks';
 import { probeUrl, validateUrl } from './probe';
 import { createQueueLifecycle } from './queueLifecycle';
+import { createScheduleMonitor } from './schedule';
 import { a3Routes } from './server/handoffRoutes';
 import { createPairingStore, loadPairingFile, savePairingFile } from './server/pairing';
 import { a1Routes, register } from './server/routes';
@@ -35,13 +37,14 @@ import { startupNotice } from './shellText';
 import { killStrays } from './strays';
 import { ToolGate } from './toolGate';
 import { goneIfCurrent, showRecovered } from './windowRecovery';
-import { createWorkFolder, isWorkFolder, sweepWorkFolders } from './workFolder';
+import { createWorkFolder, isWorkFolder } from './workFolder';
 
 let win: BrowserWindow | null = null;
 let tray: Tray | null = null;
 /** Starts the tools and owns the queue; null until main() ran. */
 let host: EngineHost<Queue> | null = null;
 let quitting = false;
+let stopSchedule: (() => void) | undefined;
 let stopInstalls: (() => Promise<void>) | undefined;
 let restoreSavedTheme: (() => void) | null = null;
 /** Stops the browser server (its synchronous part closes the listener); null until it started. */
@@ -68,6 +71,7 @@ function createWindow(): BrowserWindow {
     minHeight: 480,
     backgroundColor: windowBackground(),
     title: 'Fetchly',
+    icon: appIcon,
     autoHideMenuBar: true,
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
@@ -127,7 +131,20 @@ async function main(): Promise<void> {
   const userData = app.getPath('userData');
   const getWorkFolder = createWorkFolder(userData);
   const store = new Store(userData, () => app.getPath('downloads'));
-  const loaded = store.load();
+  let loaded;
+  try {
+    loaded = store.load();
+  } catch (error) {
+    if (error instanceof SettingsUnavailable) {
+      dialog.showErrorBox('Fetchly', shellStrings(resolveLang('system', app.getLocale())).settingsUnavailable);
+    } else if (error instanceof DownloadListUnavailable) {
+      dialog.showErrorBox('Fetchly', shellStrings(resolveLang(error.language, app.getLocale())).listUnavailable);
+    } else {
+      throw error;
+    }
+    app.quit();
+    return;
+  }
   let settings: Settings = loaded.settings;
   // A reload or crash can discard Settings before React runs its preview cleanup.
   restoreSavedTheme = () => applyTheme(settings.theme);
@@ -186,7 +203,8 @@ async function main(): Promise<void> {
   /** The last value from queue.onSaveState: the text of the last failed write of jobs.json, or null. */
   let saveError: string | null = null;
 
-  const appStatus = (): AppStatus => ({ engine: engines.status(), saveError, server: server.status() });
+  const schedule = createScheduleMonitor(() => settings, () => engines.queue(), () => pushStatus());
+  const appStatus = (): AppStatus => ({ engine: engines.status(), saveError, server: server.status(), schedule: schedule.status() });
   const pushStatus = (): void => send('fetchly:status', appStatus());
 
   // Construct, wire and dispose the queue (F2). After a queue whose wiring failed, the next one
@@ -218,13 +236,8 @@ async function main(): Promise<void> {
 
   const engines = new EngineHost<Queue>({
     toolsInstalled: async () => (await binaries.status()).every((b) => b.installed),
-    // A previous run that was killed may have left its tools writing to the partial files. Once they are gone, the
-    // sweep their cookies and empty work folders before releasing the tool gate.
-    killStrays: () => tools.exclusive(killThenSweep(
-      () => killStrays(binDir),
-      cookieFiles.sweep,
-      () => sweepWorkFolders(userData, getWorkFolder),
-    )),
+    // Sweep leftover cookies only after confirming the old writers are gone, before releasing the tool gate.
+    killStrays: () => tools.exclusive(killThenSweep(() => killStrays(binDir), cookieFiles.sweep)),
     startAria2: () => startAria2(binaries.path('aria2c'), join(userData, 'aria2')),
     createQueue: lifecycle.createQueue,
     wireQueue: lifecycle.wireQueue,
@@ -323,7 +336,10 @@ async function main(): Promise<void> {
     previewTheme: applyTheme,
     saveSettings: settingsWriter(
       (s) => store.saveSettings(s),
-      (s) => { settings = s; },
+      (s) => {
+        settings = s;
+        schedule.publish();
+      },
       (s) => {
         applyTheme(s.theme);
         if (tray) refreshTray(tray, trayActions, lang());
@@ -401,11 +417,14 @@ async function main(): Promise<void> {
   screen.on('display-metrics-changed', dock.displayChanged);
   showWindow();
   tray = createTray(trayActions, lang);
+  if (!quitting) stopSchedule = schedule.watch(powerMonitor);
 
   // Never rejects: a missing tool or a failed start is the engine status the window shows.
   await engines.start();
 }
 
+// Keep Windows taskbar grouping consistent with electron-builder, including development launches.
+if (process.platform === 'win32') app.setAppUserModelId('io.github.youssefrashad.fetchly');
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
@@ -417,6 +436,7 @@ if (!app.requestSingleInstanceLock()) {
   app.on('before-quit', (event) => {
     if (quitting) return;
     quitting = true;
+    stopSchedule?.();
     event.preventDefault();
     // R2-7: the browser server stops first (its listener closes before stop() returns its promise), so no
     // pairing change can land after the last write; then a pending pairing write is flushed.

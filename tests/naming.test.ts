@@ -3,6 +3,21 @@ import { dirKey, folderName, freeName, itemBaseName, nameConflicts, sanitizeFile
 import { isSpelledAsIs } from '../src/main/reservedDir';
 
 describe('sanitizeName', () => {
+  it.each(['COM¹', 'com².mp4', 'COM³ .log', 'lpt¹', 'LPT².pdf', 'lpt³.x.y'])('escapes the Windows device %s', name => {
+    for (const clean of [sanitizeName, folderName, sanitizeFileName]) {
+      expect(clean(name)).toBe('_' + (clean === sanitizeFileName ? name.replace(' .', '.') : name));
+      expect(clean('COM⁴')).toBe('COM⁴');
+    }
+  });
+
+  it.each(['\ud800', '\udfff'])('normalizes a lone surrogate before reservation', invalid => {
+    for (const clean of [sanitizeName, folderName, sanitizeFileName]) {
+      const name = clean('a😀' + invalid + '.zip');
+      expect(name).toBe('a😀\ufffd.zip');
+      expect(nameConflicts(name, [], ['a😀\ufffd.zip'])).toBe(true);
+    }
+  });
+
   it('replaces characters Windows forbids', () => {
     expect(sanitizeName('What? A: "B" <C>|D*')).toBe('What A B C D');
   });
@@ -86,6 +101,20 @@ describe('itemBaseName', () => {
 });
 
 describe('sanitizeFileName', () => {
+  it.each(['a${HOME}.zip', 'a.$ {HOME}', 'a${'])('neutralizes aria2 substitution in %s', input => {
+    const name = sanitizeFileName(input);
+    expect(name).not.toContain('${');
+    expect(sanitizeFileName(name)).toBe(name);
+    expect(nameConflicts(name, [name], [])).toBe(true);
+    expect(sanitizeFileName('50% $5.zip')).toBe('50% $5.zip');
+  });
+
+  it('reserves the same name for a trailing U+0085 and a literal hash', () => {
+    const name = sanitizeFileName('a.zip\u0085');
+    expect(name).toBe('a.zip#');
+    expect(nameConflicts(name, [], [sanitizeFileName('a.zip#')])).toBe(true);
+  });
+
   const long = `${'x'.repeat(150)}.${'y'.repeat(150)}`;
   it.each([
     ['CON', '_CON'],
@@ -135,6 +164,11 @@ describe('sanitizeFileName', () => {
 });
 
 describe('nameConflicts', () => {
+  it.each(['σ', 'ς', 'Σ'])('folds %s in reservations and on-disk partials', sigma => {
+    expect(nameConflicts('ΟΣ', ['Ο' + sigma + '.mp4'], [])).toBe(true);
+    expect(nameConflicts('Ο' + sigma + '.mp4', ['Ος'], [])).toBe(true);
+    expect(nameConflicts('Ο' + sigma, [], ['Οσ.mp4.part'])).toBe(true);
+  });
   it.each([
     ['Clip', ['clip'], true],
     ['Clip.f137', ['Clip'], true],

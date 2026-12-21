@@ -2,7 +2,7 @@
  * Task 2: extension/src/lib/strings.ts (plan section 5, "Strings"; R2-2). A3c (T12) flips the count from 27 to 45: the 18 keys of
  * docs/plans/2026-11-24-phase2-a3-handoff.md section 10 are appended, with their exact English and Arabic texts.
  *
- * Enumeration: the 45 keys: the 27 of the section 5 table and amendment 2, then the 18 of A3 section 10, in table order. `AR` has exactly `EN`'s keys, every value
+ * Enumeration: the 52 keys: the 27 of the section 5 table and amendment 2, then the 18 of A3 section 10, and 7 for Compact. `AR` has exactly `EN`'s keys, every value
  * is non-empty, and each value equals its table row. `badInput` carries its example code inside fsi() (R2-2).
  * `pick(locale)` goes through `resolveLang('system', locale)`.
  *
@@ -16,6 +16,13 @@ import { AR, EN, pick } from '../../extension/src/lib/strings';
 
 /** key: [English, Arabic], copied from plan section 5 (A2) and section 10 (A3); `mismatch` and `operationRunning` are the rows of amendment 2. */
 const TABLE: Record<string, [string, string]> = {
+  download: ['Download', 'تنزيل'],
+  compactBusy: ['Sending…', 'جارٍ الإرسال…'],
+  storeNotice: ['Only your selected link goes to Fetchly on this PC. YouTube links and right-click actions on YouTube are unavailable.', 'راجع الرابط المختار في Fetchly على هذا الجهاز. لا تدعم هذه النسخة روابط YouTube أو التنزيل من قائمة النقر الأيمن على YouTube.'],
+  fullNotice: ['Fetchly keeps recent media links locally. Right-click downloads may share site cookies with the app on this PC.', 'يحفظ Fetchly روابط الوسائط الحديثة محليًا. قد تُرسل ملفات تعريف الارتباط إلى التطبيق عند التنزيل بالنقر بزر الفأرة الأيمن.'],
+  pairGuide: ['In the desktop app, open Settings → Browser → Pair a browser.', 'في التطبيق، افتح الإعدادات ← المتصفح ← ربط متصفح.'],
+  connectedGuide: ['Choose the Fetchly button on a video or right-click a link to send it to the app.', 'اضغط زر Fetchly على الفيديو أو انقر بزر الفأرة الأيمن على رابط لإرساله إلى التطبيق.'],
+  privacy: ['How it works', 'كيف تعمل الإضافة؟'],
   checking: ['Checking…', 'جارٍ التحقق…'],
   notPaired: ['Not paired', 'غير مربوط'],
   notPairedHint: ['In Fetchly, open Settings, press Pair a browser, then type the code here.', 'في Fetchly افتح الإعدادات واضغط «ربط متصفح»، ثم اكتب الرمز هنا.'],
@@ -69,11 +76,11 @@ const TABLE: Record<string, [string, string]> = {
 const KEYS = Object.keys(TABLE);
 
 describe('strings: EN and AR (section 5)', () => {
-  it('the table in this spec has the 45 keys: 27 of A2 and amendment 2, 18 of A3', () => {
-    expect(KEYS).toHaveLength(45);
+  it('the table in this spec has the 52 keys: 27 of A2 and amendment 2, 18 of A3 and 7 for Compact', () => {
+    expect(KEYS).toHaveLength(52);
   });
 
-  it('A3c: the 18 new keys are in both tables, by name, and are the only growth over A2\'s 27', () => {
+  it('A3c: the 18 new keys are in both tables, by name, alongside 7 Compact keys', () => {
     const NEW_KEYS = [
       'sendWithFetchly', 'sending', 'working', 'opened', 'appBusy', 'appUnresponsive', 'protectedLink', 'loginRequired', 'loginExpired',
       'noVideo', 'probeFailed', 'stillWorking', 'notReady', 'badLink', 'pairFirst', 'requestLost', 'tryAgain', 'closeToast',
@@ -83,7 +90,7 @@ describe('strings: EN and AR (section 5)', () => {
       expect(Object.keys(EN), k).toContain(k);
       expect(Object.keys(AR), k).toContain(k);
     }
-    expect(Object.keys(EN).filter((k) => !NEW_KEYS.includes(k))).toHaveLength(27);
+    expect(Object.keys(EN).filter((k) => !NEW_KEYS.includes(k))).toHaveLength(34);
   });
 
   it('the seven keys A3 reuses keep their A2 text: busy, rateLimited, appNotRunning, wrongProgram, appError, mismatch, storageBlocked', () => {
@@ -93,11 +100,11 @@ describe('strings: EN and AR (section 5)', () => {
     }
   });
 
-  it('amendment 2: `operationRunning` is a key of both tables; A4b keeps exactly the 45 A3c keys in both languages', () => {
+  it('amendment 2: `operationRunning` is a key of both tables; Compact has 52 keys in both languages', () => {
     expect(Object.keys(EN)).toContain('operationRunning');
     expect(Object.keys(AR)).toContain('operationRunning');
-    expect(Object.keys(EN)).toHaveLength(45);
-    expect(Object.keys(AR)).toHaveLength(45);
+    expect(Object.keys(EN)).toHaveLength(52);
+    expect(Object.keys(AR)).toHaveLength(52);
   });
 
   it('EN has exactly the keys of the section 5 table', () => {

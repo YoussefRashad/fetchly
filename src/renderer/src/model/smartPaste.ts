@@ -1,3 +1,4 @@
+import type { PriorFolder } from './folderChoice';
 import type { PlaylistEntry } from '../../../shared/types';
 
 export interface PlaylistChoices {
@@ -13,6 +14,7 @@ export interface PasteRow {
   status: 'ready' | 'known' | 'invalid' | 'repeat' | 'added' | 'skipped' | 'failed' | 'uncertain';
   selected: boolean;
   playlist?: PlaylistChoices;
+  retryDir?: PriorFolder;
   repeatedLine?: number;
   // A skipped row can be restored without bypassing queue inspection or explicit duplicate opt-in.
   skippedFrom?: 'known' | 'uncertain' | 'failed';
@@ -26,6 +28,16 @@ export type ParsedPaste = { ok: true; text: string; rows: PasteRow[] } | { ok: f
 
 export function knownUrls({ jobs, groups }: Links) {
   return new Set([...jobs, ...groups].map((entry) => entry.url));
+}
+
+/** Browser offers may contain signed media URLs. Show only a host or a recognizable watch ID. */
+export function browserSource(url: string): string | null {
+  const host = safeHost(url);
+  if (host !== 'www.youtube.com' && host !== 'youtube.com' && host !== 'm.youtube.com') return host;
+  const parsed = new URL(url);
+  const id = parsed.searchParams.get('v');
+  return parsed.pathname === '/watch' && id && /^[a-zA-Z0-9_-]{11}$/u.test(id)
+    ? host + '/watch?v=' + id : host;
 }
 
 function safeHost(url: string) {
@@ -48,6 +60,26 @@ export function formatHint(row: PasteRow): string {
   if (!row.host) return '';
   const extension = /\.([a-zA-Z0-9]{2,4})$/u.exec(new URL(row.url).pathname)?.[1]?.toUpperCase();
   return extension && formats.has(extension) ? extension : '';
+}
+
+// Only the displayed host and original line references are needed. Count every distinct
+// link, including unselected and skipped links, so checking a box never renumbers its peers.
+export function hostPositions(rows: readonly PasteRow[]) {
+  const hosts = new Map<string, { count: number; total: number }>();
+  for (const { host, repeatedLine } of rows) {
+    if (!host || repeatedLine) continue;
+    const group = hosts.get(host);
+    if (group) group.total++;
+    else hosts.set(host, { count: 0, total: 1 });
+  }
+  const positions = new Map<number, { index: number; total: number }>();
+  for (const { host, line, repeatedLine } of rows) {
+    const group = host && hosts.get(host);
+    if (!group || group.total < 2) continue;
+    const position = repeatedLine ? positions.get(repeatedLine) : { index: ++group.count, total: group.total };
+    if (position) positions.set(line, position);
+  }
+  return positions;
 }
 
 export function eligible(row: PasteRow) {
@@ -114,7 +146,7 @@ export function parsePaste(text: string, snapshot: Links, previous: PasteRow[] =
     if (repeatedLine) return { ...base, status: 'repeat', repeatedLine };
     seen.set(url, line);
     const old = prior.get(url);
-    if (known.has(url) && (!old || eligible(old))) return { ...base, status: 'known', playlist: old?.playlist };
+    if (known.has(url) && (!old || eligible(old))) return { ...base, status: 'known', playlist: old?.playlist, ...(old?.retryDir && { retryDir: old.retryDir }) };
     return old ? { ...old, line } : { ...base, status: 'ready', selected: true };
   });
   return { ok: true, text: uriList ? lines.join('\n') : text, rows };

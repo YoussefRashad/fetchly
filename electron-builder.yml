@@ -9,7 +9,7 @@ files:
   - package.json
   - out/**/*
   - '!out/**/*.map'
-  # The exe icon, made by scripts/app-icon.mjs; it belongs to the exe, not inside the app.
+  # Exclude artifacts from older local builds.
   - '!out/app-icon/**'
   - '!out/notices/**'
   # React is bundled into out/renderer by Vite; the main process never loads it.
@@ -23,7 +23,7 @@ asar: true
 # No native modules to rebuild.
 npmRebuild: false
 win:
-  icon: out/app-icon/icon.png
+  icon: src/main/fetchly.png
   target:
     - target: portable
       arch:

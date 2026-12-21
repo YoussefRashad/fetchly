@@ -8,6 +8,13 @@ import { fsi, resolveLang } from '../../../src/shared/i18n';
 const EXAMPLE = fsi('38917-ABCD2345');
 
 export const EN = {
+  download: 'Download',
+  compactBusy: 'Sending…',
+  storeNotice: 'Only your selected link goes to Fetchly on this PC. YouTube links and right-click actions on YouTube are unavailable.',
+  fullNotice: 'Fetchly keeps recent media links locally. Right-click downloads may share site cookies with the app on this PC.',
+  pairGuide: 'In the desktop app, open Settings → Browser → Pair a browser.',
+  connectedGuide: 'Choose the Fetchly button on a video or right-click a link to send it to the app.',
+  privacy: 'How it works',
   checking: 'Checking…',
   notPaired: 'Not paired',
   notPairedHint: 'In Fetchly, open Settings, press Pair a browser, then type the code here.',
@@ -60,6 +67,13 @@ export const EN = {
 export type Strings = typeof EN;
 
 export const AR: Strings = {
+  download: 'تنزيل',
+  compactBusy: 'جارٍ الإرسال…',
+  storeNotice: 'راجع الرابط المختار في Fetchly على هذا الجهاز. لا تدعم هذه النسخة روابط YouTube أو التنزيل من قائمة النقر الأيمن على YouTube.',
+  fullNotice: 'يحفظ Fetchly روابط الوسائط الحديثة محليًا. قد تُرسل ملفات تعريف الارتباط إلى التطبيق عند التنزيل بالنقر بزر الفأرة الأيمن.',
+  pairGuide: 'في التطبيق، افتح الإعدادات ← المتصفح ← ربط متصفح.',
+  connectedGuide: 'اضغط زر Fetchly على الفيديو أو انقر بزر الفأرة الأيمن على رابط لإرساله إلى التطبيق.',
+  privacy: 'كيف تعمل الإضافة؟',
   checking: 'جارٍ التحقق…',
   notPaired: 'غير مربوط',
   notPairedHint: 'في Fetchly افتح الإعدادات واضغط «ربط متصفح»، ثم اكتب الرمز هنا.',

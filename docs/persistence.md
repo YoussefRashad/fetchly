@@ -13,6 +13,12 @@ backend project.
 | `pairing.json` | `src/main/server/pairing.ts` | `{ version: 1, pairings: [{ id, origin, port, tokenHash, proofKey, label, pairedAt }] }`, at most 4 | `writeAtomic` on every change; retried on failure | strict, known keys only |
 | `bin\*.exe` | `src/main/binaries.ts` | yt-dlp, ffmpeg, aria2c | staged as `.download` / `.exe.new`, then renamed | checked by `-version` |
 | `aria2\` | `src/main/engines/file.ts` | aria2's working directory | aria2 | |
+| `ytdlp-work-??????\` | `src/main/workFolder.ts` | Private working directory for tools | Created on first use, replaced if verification fails | A new run never reuses an earlier directory |
+
+Earlier work directories stay on disk. Each run that uses a work directory normally leaves one more entry.
+Empty directories use filesystem metadata. Tool leftovers can take additional space. To clean up manually,
+close Fetchly and confirm that its tools have stopped. Inspect old work directories and remove only empty
+plain directories. Leave links, junctions and unfamiliar contents alone.
 
 For a one-shot sign-in, each yt-dlp process that needs cookies (including a probe or height check)
 gets its own Netscape file in `%APPDATA%\fetchly\tmp`. Fetchly passes the file path to the process
@@ -47,7 +53,9 @@ A failed `pairing.json` write keeps the change in memory and retries on the next
 
 - `jobs.json`: `version` must be absent or 1. One invalid job or group, a duplicate id or a group id with no group
   makes the whole file invalid; it is renamed to `jobs.json.corrupt-<ms>`, the app starts with an empty list and
-  says so. Out-of-range meters fall back to 0 or null instead. Empty groups are dropped.
+  says so. If the list cannot be read (except a missing file), or the damaged file cannot be set
+  aside, startup stops with localized guidance before creating a writer. Out-of-range meters fall
+  back to 0 or null instead. Empty groups are dropped.
 - Version 1 can include `finalBytes` for a completed media job. Fetchly records
   the size from the regular file check after the final move or merge. This
   measurement is independent of the last stream's progress counters. The
@@ -60,9 +68,42 @@ A failed `pairing.json` write keeps the change in memory and retries on the next
   `false`. A Referer or User-Agent that is not valid loads as `null`. A non-boolean `oneShotLogin` makes the file
   invalid, so it is set aside. `version` stays 1, and an older build loads the file and drops the three keys on its next
   save, because jobs are rebuilt from known keys only (`validate.ts`).
-- `settings.json`: a missing or unreadable file gives all defaults; each invalid field gives its default.
+- `settings.json` loads before the download list. A missing file or malformed JSON gives all defaults.
+  Each invalid field gets its own default. If reading fails for another reason, Fetchly shows guidance
+  in the system language and exits before changing either file or starting jobs without their schedule.
 - `pairing.json`: an invalid or unreadable file is set aside as `pairing.json.corrupt-<ms>` with a notice;
   entries for another port are ignored without rewriting the file.
+
+## Smart Folders and Scheduler settings
+
+Older profiles continue to load. Missing fields default to an empty rule list and two disabled windows.
+The settings writer stores the following fields atomically alongside existing preferences.
+
+| Field | Saved value | Invalid value on load |
+| --- | --- | --- |
+| `folderRules` | Ordered list of 0–32 objects with `enabled`, `kind`, `value` and an absolute `dir` | Discard the invalid list as a unit. Leave other settings intact. |
+| `speedWindow` | `null` or `{startMinute,endMinute,capKbps}` with a positive safe integer cap | Disable this window. |
+| `startWindow` | `null` or `{startMinute,endMinute}` | Disable this window. |
+
+Each endpoint is a different integer from 0 through 1439 in local time. A valid start window suppresses
+`autoResumeOnStart` if a saved profile has both enabled. The UI and IPC reject enabling both. The base
+speed remains separate. Derived limits, timers, destination previews and confirmations stay in memory.
+
+A rule matches an exact normalized public hostname or a direct file's final extension. Folder availability
+is checked when saving a new or changed enabled rule and again before insertion. A missing drive does
+not invalidate the saved rule at startup. Settings writes from Dock preserve both windows and rule order.
+The renderer flags `$` and `%` in new download destinations before submission. It leaves an existing
+default and unchanged rules intact when saving other preferences. New Add requests still require a
+different folder. A job already on disk keeps its own path and follows the restored-job path checks.
+See `tests/fixtures/settings-folder-rules.json` and `tests/fixtures/settings-scheduler.json`.
+
+### Rollback
+
+Keep a private local backup of settings before switching builds. Disable automatic resume and manually
+pause waiting jobs **before** disabling a start window or downgrading. Removing the restriction can start
+queued downloads immediately. Older builds ignore the extra fields and may discard them on save.
+Missing settings also remove restrictions. Disable folder rules to revert future suggestions and disable
+the speed window to use the current base speed. Do not rewrite `jobs.json` or change any existing files.
 
 ## Change policy (migration-class)
 

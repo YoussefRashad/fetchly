@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { formatHint, parsePaste, restoreSkipped, selectRows, skipRow, toggleRow, type PasteRow } from '../../src/renderer/src/model/smartPaste';
+import { formatHint, hostPositions, parsePaste, restoreSkipped, selectRows, skipRow, toggleRow, type PasteRow } from '../../src/renderer/src/model/smartPaste';
 
 it('only exposes a known file type from the path, never the name, user info, query or fragment', () => {
   const links = rows([
@@ -25,6 +25,30 @@ function rows(text: string, previous?: PasteRow[]) {
   if (!result.ok) throw Error('Expected a review');
   return result.rows;
 }
+
+it('numbers distinct links per displayed host including query-only differences, reusing the original number for repeats', () => {
+  const other = 'https://other.test/clip';
+  const single = 'https://single.test/clip';
+  const input = rows([a, '', other, a + '?q=1', a, 'invalid', single, single,
+    'https://EXAMPLE.test/a?q=2', other + '#2'].join('\n'));
+  const positions = hostPositions(input);
+  expect(input.map(row => positions.get(row.line))).toEqual([
+    { index: 1, total: 3 }, { index: 1, total: 2 }, { index: 2, total: 3 },
+    { index: 1, total: 3 }, undefined, undefined, undefined,
+    { index: 3, total: 3 }, { index: 2, total: 2 },
+  ]);
+});
+
+it('keeps host numbering when links are skipped or deselected and recalculates it on editing', () => {
+  const input = rows([a, b, a + '?new'].join('\n'));
+  const changed = [skipRow(input[0]!), toggleRow(input[1]!), input[2]!];
+  expect(hostPositions(changed)).toEqual(hostPositions(input));
+  const edited = rows([b, b, a].join('\n'), changed);
+  const positions = hostPositions(edited);
+  expect(positions.get(1)).toEqual({ index: 1, total: 2 });
+  expect(positions.get(2)).toEqual({ index: 1, total: 2 });
+  expect(positions.get(3)).toEqual({ index: 2, total: 2 });
+});
 
 it('keeps original positions for eight eligible links beside invalid, repeated and existing links', () => {
   const unique = Array.from({ length: 9 }, (_, i) => a + i);

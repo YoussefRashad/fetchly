@@ -20,7 +20,8 @@ import { ViewControls } from './components/ViewControls';
 import { defaults, effectiveReduced, type Presentation, type View } from './model/presentation';
 import { useSound } from './useSound';
 import { QueueFilters, Rail } from './components/Rail';
-import { LanguageContext } from './components/languageContext';
+import { clockText } from './model/settingsDraft';
+import { LanguageContext, WaitingUntilContext } from './components/languageContext';
 import { SettingsDialog } from './components/SettingsDialog';
 import { ShowAllContext } from './components/showAllContext';
 import { ActionHint } from './components/ActionHint';
@@ -114,7 +115,7 @@ export function App() {
   // handoffId: the browser hand-off this dialog shows; null for a link pasted in the bar.
   const [adding, setAdding] = useState<Adding | null>(null);
   // null: Settings is closed. Open: the section to scroll to, null for the top.
-  const [pendingSave, setPendingSave] = useState<Settings | null>(null);
+  const [pendingSave, setPendingSave] = useState<Partial<Settings> | null>(null);
   const updates = useUpdates();
   const [settingsAt, setSettingsAt] = useState<{ section: SettingsSection | null; language?: Settings['language'] } | null>(null);
   const previewLanguage = useCallback((language: Settings['language']) => {
@@ -429,7 +430,7 @@ export function App() {
   // The one toast timer: it fires when the earliest shown toast is due. setTimeout truncates a fractional delay, so it
   // gets the delay rounded up; an early fire still returns a new state, so this effect arms again for the rest (4.5).
   useEffect(() => {
-    const delay = toastDelay(toasts);
+    const delay = toastDelay(toasts, performance.now());
     if (delay === null) return;
     const timer = window.setTimeout(() => updateToasts(toastTick(toastsRef.current, performance.now())), Math.ceil(delay));
     return () => window.clearTimeout(timer);
@@ -497,6 +498,9 @@ export function App() {
 
   const counts = filterCounts(snapshot.jobs);
   const totals = summary(snapshot.jobs);
+  const minute = status.schedule?.startMinute === undefined ? settings.startWindow?.startMinute : status.schedule.startMinute;
+  const waiting = status.schedule?.startsAllowed === false && minute != null
+    ? clockText(minute) : null;
 
   return (
     <div className="app" data-docked={docked || undefined} data-view={view} data-filter={filter} data-reduced={motionState.reduced || undefined}>
@@ -545,11 +549,13 @@ export function App() {
             <GroupCancelContext value={cancelGroup}>
               <MotionContext value={motionState}>
                 <GalleryContext value={view === 'atlas' ? galleryThumbs : null}>
+                  <WaitingUntilContext value={waiting}>
                   <LanguageContext value={lang}>
                     <RequestDeleteContext value={requestDelete}>
                       <JobList snapshot={snapshot} filter={filter} onError={setMessage} />
                     </RequestDeleteContext>
                   </LanguageContext>
+                  </WaitingUntilContext>
                 </GalleryContext>
               </MotionContext>
             </GroupCancelContext>
@@ -567,6 +573,7 @@ export function App() {
 
       {dock.mode !== 'full' && (
         <FetchlyDock mode={dock.mode} snapshot={snapshot} settings={settings} reduced={motionState.reduced}
+          schedule={status.schedule}
           speedLocked={dock.save === 'unconfirmed'} moving={dock.moving} saving={dock.save === 'pending'}
           completed={completed} notice={dock.notice} onDismissNotice={dock.dismiss}
           onCommandError={setDockCommandError} commandError={dockCommandError}
@@ -589,6 +596,7 @@ export function App() {
       {settingsAt && (
         <SettingsDialog
           updates={updates}
+          schedule={status.schedule}
           settings={settings}
           onSaved={setSettings}
           onPreviewLanguage={previewLanguage}
@@ -607,6 +615,7 @@ export function App() {
           // A new hand-off is a new dialog, with its own acknowledgement.
           key={adding.handoffId ?? adding.batchId ?? 'own'}
           {...batch.addProps(adding.batchId, adding.probe)}
+          waiting={waiting}
           requestedQuality={adding.quality}
           retry={adding.retry}
           onUncertain={batch.parkSingle}

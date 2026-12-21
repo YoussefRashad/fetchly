@@ -18,6 +18,44 @@ async function finish(page, next) {
 export async function toastActions(check) {
   for (const language of ['en', 'ar']) {
     const options = { language, width: 720, height: 480 };
+    const batch = state => snapshot(['first', 'second', 'third', 'waiting'].map(id => job(id, state)));
+    await check({ ...options, name: 'Consecutive snapshots preserve both completions and hover pauses their expiry',
+      snapshot: snapshot([job('one', 'downloading'), job('two', 'downloading')]) }, async page => {
+      const first = snapshot([job('one', 'done'), job('two', 'downloading')]);
+      const both = snapshot([job('one', 'done'), job('two', 'done')]);
+      await page.evaluate(([first, both]) => {
+        window.fixture.publish(first);
+        window.fixture.publish(both);
+      }, [first, both]);
+      const titles = page.locator('.toast-text strong');
+      await titles.nth(1).waitFor();
+      await titles.first().hover();
+      await page.waitForTimeout(6300);
+      assert.deepEqual(await titles.allTextContents(), ['one', 'two']);
+      await page.mouse.move(1, 1);
+      await titles.first().waitFor({ state: 'detached', timeout: 9000 });
+      assert.equal(await titles.count(), 0);
+    });
+
+    await check({ ...options, name: 'A hidden snapshot with no new finish holds only the waiting toast', snapshot: batch('downloading') }, async page => {
+      const done = batch('done');
+      await page.evaluate(value => window.fixture.publish(value), done);
+      const titles = page.locator('.toast-text strong');
+      await titles.nth(2).waitFor();
+      assert.deepEqual(await titles.allTextContents(), ['first', 'second', 'third']);
+      // Deliver the unchanged snapshot before visibilitychange, as can happen on minimize.
+      await page.evaluate(value => {
+        Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' });
+        window.fixture.publish(value);
+      }, done);
+      await titles.first().waitFor({ state: 'detached' });
+      await page.evaluate(() => {
+        Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' });
+        document.dispatchEvent(new window.Event('visibilitychange'));
+      });
+      await titles.first().waitFor();
+      assert.deepEqual(await titles.allTextContents(), ['waiting']);
+    });
     for (const view of ['pulse', 'atlas']) {
       await check({ ...options, name: view + ' toast reveals the exact hidden completion', snapshot: single('downloading') }, async page => {
         if (view === 'atlas') await page.locator('[data-control=atlas]').click();

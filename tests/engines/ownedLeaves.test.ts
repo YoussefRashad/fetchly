@@ -81,6 +81,8 @@ function fixture(kind: 'printed' | 'scan' | 'signed' | 'aria2', state: Job['stat
 describe.each(['printed', 'scan', 'signed', 'aria2'] as const)('%s completion', kind => {
   it.each(['regular', 'alias', 'link', 'directory', 'denied', 'unlistable', 'missing', 'same case variant', 'different case variant'])(
     'checks a %s leaf before marking', async scenario => {
+      // Files can change after launch. Completion must independently recheck the listing.
+      const { child, queue, job, mark, rpc } = fixture(kind, 'queued');
       if (scenario === 'alias') {
         contents.set(other, 1n);
         aliases.set(leaf, other);
@@ -92,7 +94,6 @@ describe.each(['printed', 'scan', 'signed', 'aria2'] as const)('%s completion', 
       }
       if (scenario === 'unlistable') vi.mocked(readdirSync).mockImplementation(() => { throw fault('EACCES'); });
       if (kind === 'printed') contents.set('LONGNA~1.webm', 5n);
-      const { child, queue, job, mark, rpc } = fixture(kind, 'queued');
       if (kind === 'printed') child.stdout.write('FETCHLY_FILE 720 ' + join(dir, leaf) + '\n');
       if (kind !== 'aria2') child.emit('close', 0);
       await waitFor(() => ['done', 'failed'].includes(queue.snapshot().jobs[0]!.state));
@@ -109,6 +110,42 @@ describe.each(['printed', 'scan', 'signed', 'aria2'] as const)('%s completion', 
       if (kind === 'aria2') expect(rpc.methods()).toContain('aria2.removeDownloadResult');
     },
   );
+});
+
+describe('aria2 resume', () => {
+  it.each(['link', 'directory', 'denied', 'unlistable'] as const)('rejects %s before addUri', async scenario => {
+    contents.set(leaf, scenario === 'unlistable' ? 1n : scenario);
+    if (scenario === 'unlistable') vi.mocked(readdirSync).mockImplementation(() => { throw fault('EACCES'); });
+    const { queue, job, rpc } = fixture('aria2', 'paused');
+    await queue.job(job.id, 'resume');
+    expect(queue.snapshot().jobs[0]).toMatchObject({ state: 'failed', attempts: 0, reason: 'cannot write to folder' });
+    expect(rpc.calls).toEqual([]);
+  });
+
+  it.each(['', '.aria2'])('refuses an unlisted short alias for the payload or control %j before addUri', async suffix => {
+    contents.set(leaf, 1n);
+    contents.set(leaf + '.aria2', 2n);
+    contents.delete(leaf + suffix);
+    contents.set(other + suffix, 3n);
+    aliases.set(leaf + suffix, other + suffix);
+    const { queue, job, mark, rpc } = fixture('aria2', 'paused');
+    await queue.job(job.id, 'resume');
+    expect(rpc.calls).toEqual([]);
+    expect(queue.snapshot().jobs[0]).toMatchObject({ state: 'failed', attempts: 0 });
+    expect(mark).not.toHaveBeenCalled();
+    expect(rmSync).not.toHaveBeenCalled();
+  });
+
+  it.each([leaf, variant])('allows a regular payload and its proven control under %s', async listed => {
+    contents.set(listed, 1n);
+    contents.set(listed + '.aria2', 2n);
+    aliases.set(leaf, listed);
+    aliases.set(leaf + '.aria2', listed + '.aria2');
+    const { queue, job, rpc } = fixture('aria2', 'paused');
+    await queue.job(job.id, 'resume');
+    await waitFor(() => queue.snapshot().jobs[0]?.state === 'done');
+    expect(rpc.methods()).toContain('aria2.addUri');
+  });
 });
 
 describe('Remove with file', () => {

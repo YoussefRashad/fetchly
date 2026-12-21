@@ -1,9 +1,10 @@
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmdirSync } from 'node:fs';
+import { mkdtempSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, win32 } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { dirKey } from '../src/main/naming';
+import { systemTool } from '../src/main/systemTool';
 import {
   creationPath,
   directoryKeys,
@@ -250,6 +251,25 @@ describe('touchesToolDir', () => {
     }
   });
 
+  it('refuses a same-volume share or mapped root that may hide a tool subdirectory', () => {
+    for (const share of ['\\\\server\\stage\\', 'Z:\\']) {
+      const leaf = share + 'inside';
+      const { fs } = fakeFs({ ...entries, [share]: dir(share, 60n), [leaf]: dir(leaf, 61n) });
+      for (const spelling of [share, leaf, leaf + '\\missing']) {
+        expect(touchesToolDir(spelling, bin, fs)).toBe(true);
+      }
+    }
+  });
+
+  it('permits an ordinary sibling through a share proven to start above bin or on another volume', () => {
+    const share = '\\\\server\\data\\';
+    const leaf = share + 'safe';
+    for (const [volume, id] of [[7n, 10n], [9n, 60n]] as const) {
+      const { fs } = fakeFs({ ...entries, [share]: dir(share, id, volume), [leaf]: dir(leaf, 61n, volume) });
+      expect(touchesToolDir(leaf, bin, fs)).toBe(false);
+    }
+  });
+
   it('checks the missing suffix below an alias of the data folder and preserves literal stored names', () => {
     const { fs } = fakeFs({ ...DATA, [alias]: dir(alias, 10n) });
     expect(touchesToolDir(alias + '\\BIN\\part', bin, fs)).toBe(true);
@@ -345,6 +365,21 @@ function makeFs(entries: Record<string, Entry>, opts: { before?: (path: string, 
 }
 
 describe('makeDownloadDir', () => {
+  it('a playlist may create one child but never recreate the missing rule base', () => {
+    const { fs, made } = makeFs({ ...DATA, 'C:\\dl': dir('C:\\dl', 30n) });
+    expect(makeDownloadDir('C:\\dl\\offline\\Series', RESERVED, fs, 'childOnly')).toBe('refused');
+    expect(made).toEqual([]);
+    expect(makeDownloadDir('C:\\dl\\Series', RESERVED, fs, 'childOnly')).toBe('made');
+    expect(made).toEqual(['C:\\dl\\Series']);
+  });
+
+  it('never recreates a missing rule target and still accepts an existing one', () => {
+    const { fs, made } = makeFs({ ...DATA, 'C:\\dl': dir('C:\\dl', 30n) });
+    expect(makeDownloadDir('C:\\dl', RESERVED, fs, true)).toBe('made');
+    expect(makeDownloadDir('C:\\dl\\offline', RESERVED, fs, true)).toBe('refused');
+    expect(made).toEqual([]);
+  });
+
   it('makes each missing folder on its own, in order, under the nearest existing folder (through a junction: tests/ipc.test.ts)', () => {
     const { fs, made } = makeFs({ ...DATA, 'C:\\dl': dir('C:\\dl', 30n) });
     expect(makeDownloadDir('C:\\dl\\New\\Sub', RESERVED, fs)).toBe('made');
@@ -561,6 +596,16 @@ vi.mock('node:fs', async importOriginal => ({
 }));
 
 describe('isFixedDir', () => {
+  it.each(['D:\\bad\ud800', 'D:\\\udfff\\..\\ok'])('rejects malformed UTF-16 before even looking up %j', folder => {
+    const { fs, calls } = fakeFs(DATA);
+    expect(isFixedDir(folder)).toBe(false);
+    expect(isSpelledAsIs(folder)).toBe(false);
+    expect(isReservedDir(folder, RESERVED, fs)).toBe(true);
+    expect(folderIdentity(folder, fs)).toBeNull();
+    expect(touchesToolDir(folder, RESERVED, fs)).toBe(true);
+    expect(calls.lstat).toBe(0);
+    expect(isFixedDir('D:\\😀')).toBe(true);
+  });
   beforeEach(() => { lookup.mockClear(); });
   afterEach(() => {
     expect(lookup).not.toHaveBeenCalled();
@@ -633,10 +678,21 @@ describe('isFixedDir', () => {
 
   it('keeps the same full paths on a second local drive', ({ skip }) => {
     if (process.platform !== 'win32') return skip('Local Windows drives are unavailable');
-    const roots = execFileSync('powershell.exe', [
-      '-NoProfile', '-NonInteractive', '-Command',
-      '[IO.DriveInfo]::GetDrives() | Where-Object { $_.DriveType -in "Fixed","Removable","Ram","CDRom" -and $_.IsReady } | ForEach-Object { $_.Name }',
-    ], { encoding: 'utf8', windowsHide: true }).trim().split(/\r?\n/u);
+    const powershell = systemTool('powershell.exe');
+    if (!powershell) throw Error('Missing trusted PowerShell path');
+    const cwd = mkdtempSync(join(tmpdir(), 'fetchly-drive-check-'));
+    const namesake = join(cwd, 'powershell.exe');
+    let roots: string[];
+    try {
+      writeFileSync(namesake, 'Not an executable', { flag: 'wx' });
+      roots = execFileSync(powershell, [
+        '-NoProfile', '-NonInteractive', '-Command',
+        '[IO.DriveInfo]::GetDrives() | Where-Object { $_.DriveType -in "Fixed","Removable","Ram","CDRom" -and $_.IsReady } | ForEach-Object { $_.Name }',
+      ], { cwd, encoding: 'utf8', windowsHide: true }).trim().split(/\r?\n/u);
+    } finally {
+      unlinkSync(namesake);
+      rmdirSync(cwd);
+    }
     const other = roots.find(root => root && root.toLowerCase() !== win32.parse(process.cwd()).root.toLowerCase());
     if (!other) return skip('Only one ready local drive is available');
     checkFrom(other);

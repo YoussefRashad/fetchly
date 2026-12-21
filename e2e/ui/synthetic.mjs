@@ -19,13 +19,15 @@ export function snapshot(jobs = []) {
 }
 
 // Runs in a new page before the production bundle. Only synthetic values cross this boundary.
-export function bridge({ language, snapshot, stacked, startup }) {
+export function bridge({ language, snapshot, stacked, startup, preferences, schedule }) {
   let settings = {
-    language, theme: 'light', downloadDir: 'C:\\Example', askEveryTime: true, maxConcurrent: 2,
+    language, theme: 'light', downloadDir: 'C:\\Example', askEveryTime: false, maxConcurrent: 2,
     speedLimitKbps: 0, autoResumeOnStart: false, preferMp4Max1080: true,
-    defaultQuality: { kind: 'best' }, subtitleLangs: [], serverPort: 38917,
+    folderRules: [], speedWindow: null, startWindow: null,
+    defaultQuality: { kind: 'best' }, subtitleLangs: [], serverPort: 38917, ...preferences,
   };
-  let changed, statusChanged, handoff, offer = null;
+  let changed, handoff, offer = null;
+  const statusListeners = new Set();
   const ok = (value = null) => ({ ok: true, value });
   const failure = code => ({ ok: false, code, error: 'Synthetic failure' });
   const rejected = () => new Error('SYNTHETIC_IPC_EXCEPTION');
@@ -37,7 +39,10 @@ export function bridge({ language, snapshot, stacked, startup }) {
       dock = { mode, revision: dock.revision + 1 };
       dockChanged(dock);
     },
-    publishStatus() { statusChanged(status()); },
+    publishStatus(nextSchedule) {
+      if (nextSchedule) schedule = nextSchedule;
+      for (const cb of statusListeners) cb(status());
+    },
     publish(next) {
       snapshot = next;
       changed(next);
@@ -62,7 +67,7 @@ export function bridge({ language, snapshot, stacked, startup }) {
   const status = () => stacked ? {
     engine: { state: 'error', message: 'Example tool unavailable' },
     server: { state: 'portBusy', port: 38917 }, saveError: 'Example save failure',
-  } : { engine: { state: installed ? 'ready' : 'notInstalled' }, saveError: null, server: { state: 'listening', port: 38917 } };
+  } : { schedule, engine: { state: installed ? 'ready' : 'notInstalled' }, saveError: null, server: { state: 'listening', port: 38917 } };
   const read = (name, value) => async () => {
     const attempt = 1 + ui.reads.filter(read => read === name).length;
     ui.reads.push(name);
@@ -89,12 +94,16 @@ export function bridge({ language, snapshot, stacked, startup }) {
     snapshot: read('snapshot', () => installed ? snapshot : { jobs: [], groups: [] }),
     onChanged: cb => { changed = cb; return () => { changed = undefined; }; },
     status: read('status', status),
-    onStatus: cb => { statusChanged = cb; return () => { statusChanged = undefined; }; },
+    onStatus: cb => { statusListeners.add(cb); return () => statusListeners.delete(cb); },
     startupNotice: read('startupNotice', () => startup ? 'Synthetic startup warning' : null),
     getSettings: read('getSettings', () => settings),
     previewTheme: async () => ok(),
-    onInstallProgress: () => () => {},
-    installBinaries: async () => { installed = true; return command('installBinaries')(); },
+    onInstallProgress: cb => { ui.installProgress = cb; return () => { ui.installProgress = undefined; }; },
+    installBinaries: async () => {
+      if (ui.holdInstall) await new Promise(resolve => { ui.releaseInstall = resolve; });
+      installed = true;
+      return command('installBinaries')();
+    },
     retryEngines: command('retryEngines'),
     confirmStraysGone: command('confirmStraysGone'),
     setSettings: async next => { settings = next; return ok(next); },
@@ -110,6 +119,9 @@ export function bridge({ language, snapshot, stacked, startup }) {
     probe: url => new Promise((resolve, reject) => {
       ui.probes.push(url);
       ui.pending.push({ resolve, reject });
+    }),
+    previewFolder: async ({ probe }) => ok({
+      dir: settings.downloadDir, ruleIndex: null, matched: null, child: probe.kind === 'playlist' ? probe.title : null,
     }),
     add: async request => {
       ui.adds.push(request);

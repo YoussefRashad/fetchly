@@ -6,6 +6,8 @@
  *   Its candidates are the selection read for the clicking frame (A4b, 3.4): sender.frameId, sender.documentId and
  *   sender.tab.url. A missing or malformed documentId, or a failed read, gives [] and never refuses the message (DR12).
  *   A local too_large_local answer to a non-empty selection sends the hand-off once more with [] (Y12).
+ * - fetchly:preview { videoId } from a top-level YouTube page in the full build. The worker constructs
+ *   the watch address and skips page metadata, stream discovery and cookies.
  * - The menu item fetchly-send: the same, built from the click's link, source and frame fields, plus the browser's
  *   cookies for that link (A5 C5); a local too_large_local answer then sends it once more without them (C7).
  * - fetchly:poll { requestId } from frame 0: one client.call per poll, answered with pending, done or stop; a poll that
@@ -21,9 +23,10 @@
  * The X12 and X20 throttles live in this closure and reset when the worker restarts (A3-Q21).
  * This module reads the client result by its shape and imports nothing from ./client (E8d).
  */
+import { restrictedHost } from './edition';
 import { OUTCOMES, REQUEST_ID_RE, type Candidate, type Handoff, type WireCookie } from '../../../src/shared/protocol';
 import type { Click } from './candidateModel';
-import { clickReply, type ToastKey } from './contentModel';
+import { clickReply, isPreviewId, isPreviewPage, type ToastKey } from './contentModel';
 import { buildHandoff, toWireCookies, type HandoffSource, type MenuInfo } from './handoffInput';
 import { pick } from './strings';
 
@@ -51,7 +54,8 @@ export interface HandoffDeps {
   /** A4b: the tab's candidates for the clicking frame, in selection order (Y16); read for the button only. */
   selectCandidates(tabId: number, click: Click): Promise<Candidate[]>;
   /** A5 C5: the browser's cookie reader; asked once per menu hand-off, with the built link only. */
-  cookies: { getAll(details: { url: string }): Promise<unknown> };
+  storeEdition?: boolean;
+  cookies: null | { getAll(details: { url: string }): Promise<unknown> };
 }
 
 const MENU_ID = 'fetchly-send';
@@ -64,7 +68,7 @@ const POLL_GAP_MS = 1000;
 
 type TabMessage = { type: 'fetchly:track'; requestId: string } | { type: 'fetchly:toast'; toast: ToastKey };
 type PollReply = { state: 'pending' } | { state: 'done'; outcome: string; message: string } | { state: 'stop'; toast: ToastKey } | { state: 'wait' };
-type Incoming = { kind: 'handoff' } | { kind: 'poll'; requestId: string };
+type Incoming = { kind: 'preview'; videoId: string } | { kind: 'handoff' } | { kind: 'poll'; requestId: string };
 interface FromTab {
   tabId: number;
   frameId: number;
@@ -81,6 +85,9 @@ const toast = (key: ToastKey): TabMessage => ({ type: 'fetchly:toast', toast: ke
 function parseIncoming(m: unknown): Incoming | null {
   if (!isRecord(m)) return null;
   if (hasExactKeys(m, ['type']) && m['type'] === 'fetchly:handoff') return { kind: 'handoff' };
+  if (hasExactKeys(m, ['type', 'videoId']) && m['type'] === 'fetchly:preview' && isPreviewId(m['videoId'])) {
+    return { kind: 'preview', videoId: m['videoId'] };
+  }
   if (hasExactKeys(m, ['type', 'requestId']) && m['type'] === 'fetchly:poll') {
     const requestId = m['requestId'];
     if (typeof requestId === 'string' && REQUEST_ID_RE.test(requestId)) return { kind: 'poll', requestId };
@@ -236,6 +243,7 @@ export function registerHandoff(deps: HandoffDeps): HandoffProbe {
    */
   function menuCookies(url: string): Promise<WireCookie[] | null> {
     try {
+      if (!deps.cookies) return Promise.resolve(null);
       return Promise.resolve(deps.cookies.getAll({ url })).then(toWireCookies, () => null);
     } catch {
       return Promise.resolve(null);
@@ -250,18 +258,22 @@ export function registerHandoff(deps: HandoffDeps): HandoffProbe {
    * cookies is sent once more with `cookies: null`, and that answer is final. A button hand-off always sends null.
    * Never rejects.
    */
-  function handOff(tabId: number, source: HandoffSource, click: Click | null): Promise<unknown> {
+  function handOff(tabId: number, source: HandoffSource, click: Click | null, preview = false): Promise<unknown> {
     const now = deps.now();
     const last = lastHandoff.get(tabId);
     if (last !== undefined && now - last < HANDOFF_GAP_MS) return Promise.resolve(undefined);
     const built = buildHandoff(source, nav.userAgent);
     if (!built.ok) return tell(tabId, toast('badLink'), click);
+    if (deps.storeEdition && (restrictedHost(built.handoff.url) || (source.source === 'menu' &&
+        (restrictedHost(source.info.pageUrl) || restrictedHost(source.info.frameUrl))))) {
+      return tell(tabId, toast('badLink'), click);
+    }
     for (const [id, at] of lastHandoff) if (now - at >= HANDOFF_GAP_MS) lastHandoff.delete(id);
     lastHandoff.set(tabId, now);
     const delivery = { tabId };
     pending.add(delivery);
     const deliver = (message: TabMessage) => pending.delete(delivery) ? tell(tabId, message, click) : undefined;
-    const picked = click === null ? Promise.resolve<Candidate[]>([]) : selection(tabId, click);
+    const picked = preview || deps.storeEdition || click === null ? Promise.resolve<Candidate[]>([]) : selection(tabId, click);
     /** One call; a local too_large_local is sent once more without the candidates (Y12) or without the cookies (C7). */
     const send = (handoff: Handoff): Promise<unknown> =>
       client.call(HANDOFF_PATH, handoff).then((result) => {
@@ -275,6 +287,9 @@ export function registerHandoff(deps: HandoffDeps): HandoffProbe {
         const withList = candidates.length === 0 ? built : buildHandoff(source, nav.userAgent, candidates);
         const handoff = withList.ok ? withList.handoff : built.handoff;
         // C5: a menu hand-off carries the browser's cookies for its own link, read after the build and before the call.
+        if (preview || deps.storeEdition) {
+          return send({ ...handoff, referer: null, pageTitle: null, userAgent: null, candidates: [], cookies: null });
+        }
         if (source.source !== 'menu') return send(handoff);
         return menuCookies(handoff.url).then((cookies) => send({ ...handoff, cookies }));
       })
@@ -305,13 +320,18 @@ export function registerHandoff(deps: HandoffDeps): HandoffProbe {
     if (incoming === null) return false;
     const from = senderTab(sender, runtime.id);
     if (from === null) return false;
-    if (incoming.kind === 'handoff') {
+    if (incoming.kind === 'handoff' || incoming.kind === 'preview') {
+      const preview = incoming.kind === 'preview';
+      if (preview && (deps.storeEdition || from.frameId !== 0 || !isPreviewPage(from.url) ||
+          !isRecord(sender) || !isPreviewPage(sender['url']) || new URL(sender['url']).origin !== new URL(from.url).origin)) return false;
+      if (deps.storeEdition && from.frameId !== 0) return false;
       // R3: answered exactly once, after frame 0 has answered: { shown: true } only when frame 0 said exactly that.
       // Nothing of frame 0's answer is forwarded.
       // A4b (DR12): sender.documentId is read here only, on the button path, as given; checked only by the selection and
       // never a reason to refuse. senderTab accepted `sender` as a record.
       const click: Click = { frameId: from.frameId, documentId: (sender as Record<string, unknown>)['documentId'], tabUrl: from.url };
-      void handOff(from.tabId, { source: 'button', tabUrl: from.url, tabTitle: from.title }, click).then((answer) => {
+      const tabUrl = preview ? 'https://www.youtube.com/watch?v=' + incoming.videoId : from.url;
+      void handOff(from.tabId, { source: 'button', tabUrl, tabTitle: preview ? null : from.title }, click, preview).then((answer) => {
         try {
           if (clickReply(answer) === 'shown') sendResponse({ shown: true });
           else sendResponse();
@@ -354,6 +374,7 @@ export function registerHandoff(deps: HandoffDeps): HandoffProbe {
   contextMenus.onClicked.addListener((info, tab) => {
     if (!isRecord(info) || info['menuItemId'] !== MENU_ID) return;
     if (!isRecord(tab) || !Number.isInteger(tab['id'])) return;
+    if (deps.storeEdition && restrictedHost(tab['url'])) return;
     // The menu click has no reply channel.
     void handOff(tab['id'] as number, { source: 'menu', info: menuInfoOf(info), tabTitle: tab['title'] }, null);
   });

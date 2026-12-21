@@ -32,15 +32,17 @@ const ORDERS = (count: number): [string, number[]][] => [
  */
 function countRules(source: string): number {
   const file = ts.createSourceFile('parse.ts', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
-  const initialisers: (ts.Expression | undefined)[] = [];
+  const declarations: ts.VariableDeclaration[] = [];
   for (const statement of file.statements) {
     if (!ts.isVariableStatement(statement)) continue;
     for (const declaration of statement.declarationList.declarations) {
-      if (ts.isIdentifier(declaration.name) && declaration.name.text === 'RULES') initialisers.push(declaration.initializer);
+      if (ts.isIdentifier(declaration.name) && declaration.name.text === 'RULES') declarations.push(declaration);
     }
   }
-  if (initialisers.length !== 1) throw new Error(`expected one module-level RULES declaration, found ${initialisers.length}`);
-  let init = initialisers[0];
+  if (declarations.length !== 1) throw new Error(`expected one module-level RULES declaration, found ${declarations.length}`);
+  const table = declarations[0]!;
+  if (!(table.parent.flags & ts.NodeFlags.Const)) throw new Error('RULES must be const');
+  let init = table.initializer;
   while (init !== undefined && (ts.isAsExpression(init) || ts.isSatisfiesExpression(init) || ts.isParenthesizedExpression(init) || ts.isTypeAssertionExpression(init))) {
     init = init.expression;
   }
@@ -48,6 +50,25 @@ function countRules(source: string): number {
   for (const element of init.elements) {
     if (ts.isSpreadElement(element) || ts.isOmittedExpression(element)) throw new Error('RULES has an element that is not a whole entry (a spread or a hole)');
   }
+  // Bind only this in-memory file, so local variables named RULES are unrelated. Permit the
+  // classifier's reads, and fail closed on mutations or escaping the array through an alias.
+  const options: ts.CompilerOptions = { noLib: true, noResolve: true, types: [] };
+  const host = ts.createCompilerHost(options);
+  host.getSourceFile = name => name === file.fileName ? file : undefined;
+  const checker = ts.createProgram([file.fileName], options, host).getTypeChecker();
+  const symbol = checker.getSymbolAtLocation(table.name);
+  if (!symbol) throw new Error('Could not bind RULES');
+  function checkUse(node: ts.Node): void {
+    if (node !== table.name && ts.isIdentifier(node) && node.text === 'RULES' && checker.getSymbolAtLocation(node) === symbol) {
+      const use = node.parent;
+      if (ts.isForOfStatement(use) && use.expression === node) return;
+      if (ts.isPropertyAccessExpression(use) && use.expression === node && ts.isCallExpression(use.parent) &&
+        use.parent.expression === use && ['map', 'findIndex'].includes(use.name.text)) return;
+      throw new Error('RULES may only be read by the classifier');
+    }
+    ts.forEachChild(node, checkUse);
+  }
+  checkUse(file);
   return init.elements.length;
 }
 
@@ -225,6 +246,12 @@ describe('parseLine', () => {
   it('reads a file line without a height (audio)', () => {
     expect(parseLine('FETCHLY_FILE NA D:\\Dl\\song.mp3')).toEqual({ type: 'file', height: null, path: 'D:\\Dl\\song.mp3' });
   });
+
+  it.each(['FETCHLY_FILE 720 ', 'FETCHLY_FILE NA \r', 'FETCHLY_FILE 720', 'FETCHLY_FILE'])(
+    'distinguishes an empty report from no report at all (%j)', line => {
+      expect(parseLine(line)).toMatchObject({ type: 'file', path: '' });
+    },
+  );
 
   it('tolerates a trailing carriage return', () => {
     expect(parseLine('FETCHLY_FILE 720 D:\\Dl\\a.mp4\r')).toMatchObject({ path: 'D:\\Dl\\a.mp4' });
@@ -549,6 +576,24 @@ const AFTER = [1, 2];
     expect(countRules(`export ${withRules(4)}`)).toBe(4);
     expect(countRules('const RULES = [[/a/, 1, 2], [/b/, 3, 4]] as const;')).toBe(2);
     expect(countRules('const RULES = ([[/a/, 1, 2]] satisfies unknown[]);')).toBe(1);
+  });
+
+  it.each([
+    "RULES.push([/more/, 'failed', 'extra']);",
+    "function later() { (RULES as unknown[]).splice(0, 1); }",
+    "RULES['reverse']();",
+    'RULES[0] = RULES[1];',
+    'RULES[0][2] = "other";',
+    'RULES.length = 0;',
+    'const alias = RULES; alias.pop();',
+    'Object.assign(RULES, { length: 0 });',
+  ])('rejects a mutation after the RULES literal: %s', mutation => {
+    expect(() => countRules(withRules(2) + mutation)).toThrow(/RULES/u);
+  });
+
+  it('ignores mutations of shadowed arrays, comments and text', () => {
+    const unrelated = 'function f(RULES: string[]) { RULES.push("RULES.pop()"); } // RULES.length = 0';
+    expect(countRules(withRules(2) + unrelated)).toBe(2);
   });
 
   it.each<[string, string]>([

@@ -17,7 +17,7 @@ const alert = page => drawer(page).getByRole('alert');
 export async function qaSettings(check) {
   for (const language of ['en', 'ar']) {
     const ar = language === 'ar';
-    const run = (name, task, options = {}) => check({ name: 'Settings / ' + name, language, snapshot: snapshot(), ...options }, task);
+    const run = (name, task, options = {}) => check({ name: 'Settings / ' + name, language, snapshot: snapshot(), preferences: { askEveryTime: true }, ...options }, task);
     const button = (page, en, arabic) => drawer(page).getByRole('button', { name: ar ? arabic : en, exact: true });
     const close = page => button(page, 'Close', 'إغلاق');
     const pair = page => button(page, 'Pair a browser', 'ربط متصفح');

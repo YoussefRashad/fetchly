@@ -111,7 +111,12 @@ own rules: `extension/AGENTS.md`; its side of the protocol: `docs/api-convention
   id and an http(s) `sender.tab.url`; a poll must come from frame 0. The content script accepts `fetchly:toast` and
   `fetchly:track` only from the worker (`sender.id` is the extension and `sender.tab` is undefined), in frame 0. A2's
   popup listener refuses any sender that has a tab, so the two never answer the same message.
-- The hand-off is built in the worker, never in the page: the message carries no URL. The button uses `sender.tab.url`
+- The full build also handles `fetchly:preview { videoId }` from frame 0 on supported HTTPS YouTube origins.
+  The preview button lives inside the hovered card and verifies the enclosing link again at click time.
+  The worker verifies the sender origin against the tab, checks the exact message keys and the 11-character ID,
+  and builds the watch URL itself. It omits cookies, stream candidates, page title, user agent and Referer.
+  This flow shares the button gate, per-tab throttle and document-targeted feedback. The store worker refuses it.
+- The hand-off is built in the worker, never in the page: the message carries no URL. The standard button uses `sender.tab.url`
   and title, with a null top-level Referer. The menu uses the click's `linkUrl ?? srcUrl` and `frameUrl ?? pageUrl`,
   and always sends `candidates: []`. Only the menu calls `chrome.cookies.getAll({ url })`. The worker drops
   partitioned and invalid cookies. A failed read or more than 300 eligible cookies gives `cookies: null`.

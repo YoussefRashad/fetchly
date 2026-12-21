@@ -19,6 +19,13 @@ reach the same port.
 ## Alternatives considered
 Not recorded beyond the reasons in the plan's decision table.
 
+## Observed implementation
+
+The extension generates a fresh nonce for each authenticated call and verifies the response
+against that challenge, the pairing and the dialled port before sending the token.
+The server keeps no nonce history and does not check a timestamp. This describes the
+implementation of D6. It adds no separate server-side replay policy.
+
 ## Consequences
 Same-user code can read `pairing.json` and the extension's storage; that is not defended and is stated in
 `README.md`. Availability (a local process filling the connections or holding the port) is not defended.

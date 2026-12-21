@@ -130,6 +130,24 @@ async function collapsedGroup(page) {
   ]);
 }
 
+async function lostGroupReply(page, ar) {
+  await page.evaluate(() => {
+    window.fixture.removals = 0;
+    window.fetchly.group = async () => {
+      window.fixture.removals++;
+      throw Error('SYNTHETIC_IPC_EXCEPTION');
+    };
+  });
+  const head = page.locator('.group-head');
+  const remove = head.getByRole('button', { name: ar ? 'إزالة من القائمة' : 'Remove from list', exact: true });
+  page.once('dialog', dialog => dialog.accept());
+  await remove.press('Enter');
+  await page.getByText(ar ? 'تعذّر إتمام الإجراء. حاول مرة أخرى.' : 'Couldn’t complete this action. Try again.', { exact: true }).waitFor();
+  assert.equal(await page.evaluate(() => window.fixture.removals), 1);
+  assert.ok(await remove.isEnabled());
+  assert.equal(await head.count(), 1);
+}
+
 async function removeGroup(page, ar) {
   const head = page.locator('.group-head');
   assert.deepEqual(await actions(head), ['toggle', 'cancel']);
@@ -234,6 +252,8 @@ export async function qaQueue(check) {
         [member('skip', 'skipped', 1), job('broken', 'failed'), job('complete', 'done')], clearEntries);
       await run('filtered collapsed playlist pause and resume versus member pause',
         [finished, interrupted, hidden, outsider], collapsedGroup);
+      await run('a rejected playlist removal shows localized feedback without replaying',
+        [finished, member('skip', 'skipped', 2), outsider], lostGroupReply);
       await run('finished playlist removal keeps files and unrelated entries',
         [finished, member('skip', 'skipped', 2), outsider], removeGroup);
     }

@@ -1,4 +1,6 @@
 import { win32 } from 'node:path';
+import type { DailyWindow, SpeedWindow } from '../../shared/speedWindow';
+import { parseFolderRules } from '../folderRules';
 import { DEFAULT_SERVER_PORT, isServerPort, isUserAgent, reduceReferer } from '../../shared/protocol';
 import { CONTROL } from '../../shared/text';
 import { isLanguageSetting, isThemeSetting } from '../../shared/i18n';
@@ -239,11 +241,32 @@ export function parseSnapshotFile(raw: unknown): Snapshot | null {
   return { jobs, groups: groups.filter((g) => used.has(g.id)) };
 }
 
+function isMinute(v: unknown): v is number {
+  return typeof v === 'number' && Number.isInteger(v) && v >= 0 && v < 1440;
+}
+
+function windowBounds(v: Obj, length: number): boolean {
+  return Object.keys(v).length === length && Object.hasOwn(v, 'startMinute') && Object.hasOwn(v, 'endMinute') &&
+    isMinute(v.startMinute) && isMinute(v.endMinute) && v.startMinute !== v.endMinute;
+}
+
+export function isDailyWindow(v: unknown): v is DailyWindow {
+  return isPlainObject(v) && windowBounds(v, 2);
+}
+
+export function isSpeedWindow(v: unknown): v is SpeedWindow {
+  return isPlainObject(v) && windowBounds(v, 3) && Object.hasOwn(v, 'capKbps') &&
+    typeof v.capKbps === 'number' && Number.isSafeInteger(v.capKbps) && v.capKbps > 0;
+}
+
 const SETTING_CHECKS: { [K in keyof Settings]: (v: unknown) => boolean } = {
   language: isLanguageSetting,
   theme: isThemeSetting,
   downloadDir: isAbsoluteDir,
   askEveryTime: (v) => typeof v === 'boolean',
+  folderRules: (v) => parseFolderRules(v) !== null,
+  speedWindow: orNull(isSpeedWindow),
+  startWindow: orNull(isDailyWindow),
   maxConcurrent: (v) => typeof v === 'number' && Number.isFinite(v),
   speedLimitKbps: (v) => typeof v === 'number' && Number.isFinite(v),
   autoResumeOnStart: (v) => typeof v === 'boolean',
@@ -262,8 +285,16 @@ export function normalizeSettings(s: Settings): Settings {
   const limit = Number.isFinite(s.speedLimitKbps) ? Math.floor(s.speedLimitKbps) : 0;
   return {
     ...s,
+    folderRules: parseFolderRules(s.folderRules) ?? [],
+    speedWindow: isSpeedWindow(s.speedWindow) ? {
+      startMinute: s.speedWindow.startMinute, endMinute: s.speedWindow.endMinute, capKbps: s.speedWindow.capKbps,
+    } : null,
+    startWindow: isDailyWindow(s.startWindow) ? {
+      startMinute: s.startWindow.startMinute, endMinute: s.startWindow.endMinute,
+    } : null,
+    autoResumeOnStart: !isDailyWindow(s.startWindow) && s.autoResumeOnStart,
     maxConcurrent: Math.min(8, Math.max(1, max)),
-    speedLimitKbps: Math.max(0, limit),
+    speedLimitKbps: Math.min(Number.MAX_SAFE_INTEGER, Math.max(0, limit)),
     serverPort: isServerPort(s.serverPort) ? s.serverPort : DEFAULT_SERVER_PORT,
   };
 }

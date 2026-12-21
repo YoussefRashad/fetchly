@@ -29,20 +29,27 @@ function htmlProblem(html) {
  */
 function extensionShell() {
   let root = HERE;
+  let store = false;
   let outDir = join(HERE, 'dist');
+  let generationIncomplete = false;
   return {
     name: 'fetchly-extension-shell',
-    config(user) {
+    config(user, env) {
+      store = env.mode === 'store';
       // The two inputs, under whichever root this build uses. Vite resolves the root to its real path
       // (a Windows 8.3 short name is expanded), so the inputs are too, or popup.html lands outside the root.
       const base = realpathSync.native(resolve(user.root ?? HERE));
-      return { build: { rolldownOptions: { input: { popup: join(base, 'popup.html'), 'service-worker': join(base, 'src/service-worker.ts') } } } };
+      return { define: { __FETCHLY_STORE__: JSON.stringify(store) }, build: { rolldownOptions: { input: { popup: join(base, 'popup.html'), 'service-worker': join(base, 'src/service-worker.ts') } } } };
     },
     configResolved(config) {
       root = config.root;
       outDir = resolve(config.root, config.build.outDir);
     },
+    buildStart() {
+      generationIncomplete = false;
+    },
     generateBundle(_options, bundle) {
+      generationIncomplete = true;
       // R2-7: popup.js and service-worker.js are the two entries; a chunk renamed around them is a collision.
       for (const file of Object.values(bundle)) {
         if (file.type !== 'chunk') continue;
@@ -52,9 +59,29 @@ function extensionShell() {
         // DV7: content.js belongs to pass 2 (vite.content.config.mjs), which writes it into the same directory.
         if (/^content\d*\.js$/u.test(file.fileName)) this.error(`a chunk collides with the content script: ${file.fileName}`);
       }
-      this.emitFile({ type: 'asset', fileName: 'manifest.json', source: readFileSync(join(root, 'manifest.json')) });
+      for (const size of [16, 32, 48, 128]) {
+        const fileName = 'icons/icon' + size + '.png';
+        this.emitFile({ type: 'asset', fileName, source: readFileSync(join(root, fileName)) });
+      }
+      let source = readFileSync(join(root, 'manifest.json'));
+      if (store) {
+        const manifest = JSON.parse(source);
+        manifest.permissions = ['contextMenus'];
+        manifest.host_permissions = ['http://127.0.0.1/*'];
+        manifest.content_scripts[0].all_frames = false;
+        manifest.content_scripts[0].exclude_matches = ['youtube.com', 'youtu.be', 'youtube-nocookie.com', 'googlevideo.com']
+          .map((host) => '*://*.' + host + '/*');
+        source = JSON.stringify(manifest, null, 2) + '\n';
+      }
+      this.emitFile({ type: 'asset', fileName: 'manifest.json', source });
+      generationIncomplete = false;
     },
     closeBundle() {
+      // Rolldown closes after a thrown generateBundle. A missing popup would hide the original error.
+      if (generationIncomplete) {
+        generationIncomplete = false;
+        return;
+      }
       // DV7: whether every file the manifest names exists is checked by pass 2, which writes the last of them.
       const problem = htmlProblem(readFileSync(join(outDir, 'popup.html'), 'utf8'));
       if (problem !== null) throw new Error(`dist/popup.html has ${problem}`);

@@ -1,12 +1,13 @@
 import { cookie } from '../logins/fixtures';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import { createServer as createTcpServer, type AddressInfo, type Server as TcpServer, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FOLDER_NOT_FIXED } from '../../src/main/extras';
+import { parseSnapshotFile } from '../../src/main/jobs/validate';
 import { cancelUnfixed, engineQueue } from './queueFixture';
 import type { EngineEvent, RunExtras, StartContext } from '../../src/main/engines/engine';
 import {
@@ -26,7 +27,7 @@ import { sleep, waitFor } from '../wait';
 
 vi.mock('node:fs', async importOriginal => {
   const fs = await importOriginal<typeof import('node:fs')>();
-  return { ...fs, mkdirSync: vi.fn(fs.mkdirSync), existsSync: vi.fn(fs.existsSync), readdirSync: vi.fn(fs.readdirSync), rmSync: vi.fn(fs.rmSync) };
+  return { ...fs, lstatSync: vi.fn(fs.lstatSync), mkdirSync: vi.fn(fs.mkdirSync), existsSync: vi.fn(fs.existsSync), readdirSync: vi.fn(fs.readdirSync), rmSync: vi.fn(fs.rmSync) };
 });
 vi.mock('node:child_process', async importOriginal => {
   const cp = await importOriginal<typeof import('node:child_process')>();
@@ -111,6 +112,23 @@ beforeEach(() => {
 });
 
 describe('FileEngine', () => {
+  it.each(['COM¹', 'Lpt².pdf', 'bad\ud800.zip', 'bad\udfff', 'a${HOME}.zip', 'b${'])(
+    'refuses the unsafe stored output %j before lookup or RPC', async fileName => {
+      const read = vi.mocked(readdirSync).mockClear();
+      const lookup = vi.mocked(lstatSync).mockClear();
+      const job = fileJob({ fileName });
+      const loaded = parseSnapshotFile({ version: 1, jobs: [job], groups: [] });
+      expect(loaded?.jobs[0]?.fileName).toBe(fileName);
+      try {
+        engine.start(loaded!.jobs[0]!, ctx);
+        await engine.discard(job);
+        expect(rpc.calls).toEqual([]);
+        expect(read).not.toHaveBeenCalled();
+        expect(lookup).not.toHaveBeenCalled();
+        expect(ended()).toMatchObject({ type: 'error', retryable: false });
+      } finally { await engine.stop(job.id); }
+    },
+  );
   it('adds the download into the job folder under the job file name', async () => {
     writeFileSync(join(dir, 'x.zip'), 'finished');
     rpc.script(complete(100));
@@ -1101,6 +1119,50 @@ describe('FileEngine on a controlled clock', () => {
   describe('setRateLimit', () => {
     const changes = () => rpc.calls.filter((c) => c.method === 'aria2.changeOption');
 
+    it('serializes rapid edits for one gid without delaying changes to another download', async () => {
+      const a = fileJob();
+      const b = fileJob({ fileName: 'other.zip' });
+      engine.start(a, ctx);
+      engine.start(b, ctx);
+      const release = rpc.hold('aria2.changeOption');
+      const first = engine.setRateLimit(a.id, 512);
+      const next = engine.setRateLimit(a.id, 1024);
+      const other = engine.setRateLimit(b.id, null);
+      await flush();
+      try {
+        expect(changes().map(c => c.params)).toEqual([
+          [FIRST_GID, { 'max-download-limit': '512' }],
+          ['0000000000000002', { 'max-download-limit': '0' }],
+        ]);
+      } finally {
+        release();
+      }
+      expect(await Promise.all([first, next, other])).toEqual([true, true, true]);
+      expect(changes().at(-1)?.params).toEqual([FIRST_GID, { 'max-download-limit': '1024' }]);
+      await Promise.all([engine.stop(a.id), engine.stop(b.id)]);
+    });
+
+    it('does not forward a queued edit to a replacement daemon or wait on the old gid', async () => {
+      const job = fileJob();
+      engine.start(job, ctx);
+      const release = rpc.hold('aria2.changeOption');
+      const old = engine.setRateLimit(job.id, 512);
+      const queued = engine.setRateLimit(job.id, 1024);
+      await flush();
+      const replacement = new FakeAria2();
+      engine.attach(daemonOn(replacement));
+      engine.start(job, ctx);
+      try {
+        expect(await engine.setRateLimit(job.id, 2048)).toBe(true);
+      } finally {
+        release();
+      }
+      expect(await Promise.all([old, queued])).toEqual([false, false]);
+      expect(changes()).toHaveLength(1);
+      expect(count('aria2.changeOption', replacement)).toBe(1);
+      await engine.stop(job.id);
+    });
+
     it('changes the limit of a running download', async () => {
       rpc.script(active(10, 100, 5));
       const job = fileJob();
@@ -2013,12 +2075,16 @@ describe('aria2 stored folder', () => {
     rpc.script(complete(100));
     const job = Object.freeze(fileJob({ dir: folder }));
     const read = vi.mocked(readdirSync).mockClear().mockReturnValue([]);
+    const lookup = vi.mocked(lstatSync).mockClear().mockImplementation(() => {
+      throw Object.assign(new Error('absent'), { code: 'ENOENT' });
+    });
     try {
       engine.start(job, ctx);
       await waitFor(ended);
+      expect(lookup.mock.calls).toEqual([[join(resolved, 'x.zip')], [join(resolved, 'x.zip.aria2')]]);
       expect(read.mock.calls).toEqual([[resolved]]);
       expect(ended()).toMatchObject({ type: 'error', reason: 'finished without a file' });
-    } finally { read.mockReset(); }
+    } finally { read.mockReset(); lookup.mockReset(); }
     expect(rpc.calls[0]).toEqual({
       method: 'aria2.addUri', params: [[job.url], { dir: resolved, out: 'x.zip', 'max-download-limit': '0' }],
     });

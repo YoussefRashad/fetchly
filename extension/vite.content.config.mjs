@@ -106,7 +106,7 @@ function contentScript() {
       // R2-7 and DV7: pass 2 writes the last file, so it checks every file the manifest names.
       const manifest = JSON.parse(readFileSync(join(outDir, 'manifest.json'), 'utf8'));
       const scripts = Array.isArray(manifest.content_scripts) ? manifest.content_scripts : [];
-      const named = [manifest.action?.default_popup, manifest.background?.service_worker, ...scripts.flatMap((s) => (Array.isArray(s?.js) ? s.js : [undefined]))];
+      const named = [...Object.values(manifest.icons ?? {}), ...Object.values(manifest.action?.default_icon ?? {}), manifest.action?.default_popup, manifest.background?.service_worker, ...scripts.flatMap((s) => (Array.isArray(s?.js) ? s.js : [undefined]))];
       for (const file of named) {
         if (typeof file !== 'string' || !existsSync(join(outDir, file))) throw new Error(`the manifest names a file the build did not produce: ${String(file)}`);
       }

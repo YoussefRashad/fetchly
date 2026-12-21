@@ -188,9 +188,9 @@ function ruleBuiltOnce(files: readonly Parsed[], fail: Fail): void {
   if (texts.length === 0) fail(path, 1, 4, 'there is no TEXTS table');
   if (texts.length > 1) for (const d of texts) fail(path, lineOf(sf, d), 4, `TEXTS is declared ${texts.length} times; exactly one table is allowed`);
   for (const d of texts) {
-    // `} as const satisfies Record<string, string>` is the same `as const` literal: unwrap `satisfies` first.
+    // Parentheses and satisfies may alternate outside the required as const assertion.
     let init = d.initializer;
-    while (init !== undefined && ts.isSatisfiesExpression(init)) init = init.expression;
+    while (init && (ts.isSatisfiesExpression(init) || ts.isParenthesizedExpression(init))) init = init.expression;
     if (init === undefined || !ts.isAsExpression(init) || !isConstType(init.type) || !ts.isObjectLiteralExpression(init.expression)) {
       fail(path, lineOf(sf, d), 4, 'TEXTS is not one `as const` object literal');
       continue;
@@ -635,6 +635,15 @@ describe('rule 4: the accepted set is built once, in appReason.ts', () => {
 
   it('accepts `} as const satisfies Record<string, string>`: the same `as const` object literal (finding 4)', () => {
     expect(checkBrand(tree({ [APP_REASON]: appWith('} as const;', '} as const satisfies Record<string, string>;') }))).toEqual([]);
+  });
+
+  it('accepts a parenthesized const table under satisfies and still checks the literal entries', () => {
+    const app = appWith('const TEXTS = {', 'const TEXTS = (({')
+      .replace('} as const;', '} as const) satisfies Record<string, string>);');
+    expect(checkBrand(tree({ [APP_REASON]: app }))).toEqual([]);
+    const invalid = app.replace("  PROTECTED: 'protected',", '  PROTECTED: String(1),');
+    expectRejected(tree({ [APP_REASON]: invalid }), APP_REASON, 'PROTECTED: String(1)', 4);
+    expectRejected(tree({ [APP_REASON]: app.replace('} as const)', '})') }), APP_REASON, 'const TEXTS', 4);
   });
 
   it('rejects a non-literal TEXTS value under `as const satisfies`, at its line, and `satisfies` with no `as const`', () => {

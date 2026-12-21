@@ -1,13 +1,14 @@
+import { InstallVerificationError } from '../src/main/binaries';
 import { cookie } from './logins/fixtures';
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, statSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync, writeSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { toolReason } from '../src/main/appReason';
 import { classifyAdd } from '../src/renderer/src/model/pasteBatch';
 import type { Engine } from '../src/main/engines/engine';
 import { createHandlers, type Handlers, type HandlerDeps } from '../src/main/ipc';
-import { Queue } from '../src/main/jobs/queue';
+import { Queue, type QueueAdd } from '../src/main/jobs/queue';
 import { ACTIVE } from '../src/main/jobs/state';
 import { Store } from '../src/main/jobs/store';
 import * as naming from '../src/main/naming';
@@ -22,13 +23,14 @@ import { makeIpcServerFixture, type IpcFixture } from './server/fakes';
 // A recursive mkdir on an existing junction leaves no directory entry to observe.
 vi.mock('node:fs', async importOriginal => {
   const fs = await importOriginal<typeof import('node:fs')>();
-  return { ...fs, lstatSync: vi.fn(fs.lstatSync), readdirSync: vi.fn(fs.readdirSync), mkdirSync: vi.fn(fs.mkdirSync), existsSync: vi.fn(fs.existsSync) };
+  return { ...fs, statSync: vi.fn(fs.statSync), lstatSync: vi.fn(fs.lstatSync), readdirSync: vi.fn(fs.readdirSync), mkdirSync: vi.fn(fs.mkdirSync),
+    existsSync: vi.fn(fs.existsSync), openSync: vi.fn(fs.openSync), writeSync: vi.fn(fs.writeSync) };
 });
 
 let dir: string;
 /** A1 fixture: the pairing store, the server and the port-change dialog that HandlerDeps now needs. */
 let ipcServer: IpcFixture;
-let added: AddRequest[];
+let added: QueueAdd[];
 let verbs: [string, JobVerb | GroupVerb][];
 let snapshot: Snapshot;
 let settings: Settings;
@@ -134,6 +136,7 @@ function deps(): HandlerDeps {
 }
 
 const request = (over: Partial<AddRequest> = {}): AddRequest => ({
+  folderChoice: { mode: 'manual', confirmed: true },
   url: 'https://example.com/v',
   probe: media,
   quality: { kind: 'best' },
@@ -168,6 +171,292 @@ beforeEach(() => {
   retries = 0;
   retryImpl = async () => undefined;
   afterInstallImpl = async () => undefined;
+});
+
+describe('Smart Folder and Scheduler settings', () => {
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+  const daily = { startMinute: 1380, endMinute: 240 };
+  const speed = { ...daily, capKbps: 2048 };
+  const rule = (target: string) => ({ enabled: true, kind: 'extension' as const, value: 'zip', dir: target });
+
+  it('retains the latest saved fields on omitted input, including across Dock changes, and allows explicit clearing', async () => {
+    const h = createHandlers(deps());
+    const legacy: Partial<Settings> = { ...settings };
+    delete legacy.folderRules;
+    delete legacy.speedWindow;
+    delete legacy.startWindow;
+    const expected = { folderRules: [rule(dir)], speedWindow: speed, startWindow: daily };
+    const sent = { ...settings, ...expected, extra: 'unknown', folderRules: [{ ...rule(dir), value: '.ZiP', extra: 'unknown' }] };
+    expect(await h.setSettings(sent)).toMatchObject({ ok: true, value: expected });
+    expect(settings).not.toHaveProperty('extra');
+    expect(settings.folderRules).toEqual(expected.folderRules);
+    expect(await h.setDockSpeed(5120)).toMatchObject({ ok: true, value: expected });
+    expect(await h.setSettings({ ...legacy, speedLimitKbps: 5120 } as Settings)).toMatchObject({ ok: true, value: expected });
+    expect(await h.getSettings()).toMatchObject({ ...expected, speedLimitKbps: 5120 });
+    expect(await h.setSettings({ ...settings, folderRules: [], speedWindow: null, startWindow: null })).toMatchObject({ ok: true });
+    expect(settings).toMatchObject({ folderRules: [], speedWindow: null, startWindow: null });
+  });
+
+  it('rejects invalid rules and windows before pairing, writing, or moving the listener', async () => {
+    const d = deps();
+    const clear = vi.spyOn(d.pairing, 'clear');
+    const h = createHandlers(d);
+    for (const bad of [{ folderRules: undefined }, { folderRules: [{ ...rule(dir), value: '*.zip' }] },
+      { speedWindow: { ...speed, capKbps: 0 } }, { startWindow: speed }, { startWindow: daily, autoResumeOnStart: true }]) {
+      expect(await h.setSettings({ ...settings, serverPort: 40100, ...bad } as Settings)).toEqual(BAD);
+    }
+    expect(clear).not.toHaveBeenCalled();
+    expect(ipcServer.log).toEqual([]);
+    expect(savedSettings).toEqual([]);
+  });
+
+  it('checks enabled destinations on creation, edit and re-enable while allowing unrelated edits, disable and removal offline', async () => {
+    const offline = rule(join(dir, 'missing'));
+    const reservedDir = join(dir, 'reserved');
+    const h = createHandlers({ ...deps(), reservedDir, appDataDir: dir });
+    for (const name of ['missing', 'reserved', 'bin', 'price$1', '100%']) {
+      const target = join(dir, name);
+      if (name !== 'missing') mkdirSync(target);
+      expect(await h.setSettings({ ...settings, folderRules: [rule(target)], serverPort: 40100 }))
+        .toMatchObject({ ok: false, code: 'chooseFolder' });
+    }
+    expect(ipcServer.log).toEqual([]);
+    expect(savedSettings).toEqual([]);
+    expect(existsSync(offline.dir)).toBe(false);
+    settings.folderRules = [offline];
+    expect(await h.setSettings({ ...settings, theme: 'dark' })).toMatchObject({ ok: true });
+    expect(await h.setSettings({ ...settings, folderRules: [offline, { ...offline }] })).toMatchObject({ ok: false, code: 'chooseFolder' });
+    expect(await h.setSettings({ ...settings, folderRules: [{ ...offline, value: 'rar' }] })).toMatchObject({ ok: false });
+    expect(await h.setSettings({ ...settings, folderRules: [{ ...offline, enabled: false }] })).toMatchObject({ ok: true });
+    expect(await h.setSettings({ ...settings, folderRules: [offline] })).toMatchObject({ ok: false });
+    expect(await h.setSettings({ ...settings, folderRules: [] })).toMatchObject({ ok: true });
+  });
+
+  it('retains pairing if a new target disappears while the port-change question is open', async () => {
+    const d = deps();
+    const target = join(dir, 'removed');
+    mkdirSync(target);
+    vi.spyOn(d.pairing, 'list').mockReturnValue([{ id: 'example', label: 'Browser', pairedAt: 0 }]);
+    const clear = vi.spyOn(d.pairing, 'clear');
+    const cancel = vi.spyOn(d.pairing, 'cancel');
+    const h = createHandlers({ ...d, confirmPortChange: async () => {
+      rmSync(target, { recursive: true });
+      return true;
+    } });
+    expect(await h.setSettings({ ...settings, folderRules: [rule(target)], serverPort: 40100 }))
+      .toMatchObject({ ok: false, code: 'chooseFolder' });
+    expect(clear).not.toHaveBeenCalled();
+    expect(cancel).not.toHaveBeenCalled();
+    expect(savedSettings).toEqual([]);
+    expect(ipcServer.ensureCalls).toEqual([]);
+  });
+});
+
+describe('Smart Folder write access', () => {
+  beforeEach(() => { vi.mocked(openSync).mockClear(); });
+  afterEach(() => {
+    vi.mocked(openSync).mockReset();
+    vi.mocked(writeSync).mockReset();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const host = () => ({ enabled: true, kind: 'host' as const, value: 'example.com', dir });
+  const suggested = { mode: 'suggested', confirmed: true } as const;
+  const denied = () => { throw Object.assign(Error('denied'), { code: 'EACCES' }); };
+
+  it('verifies create permission on Save without saving or resetting pairing on denial', async () => {
+    const h = createHandlers(deps());
+    vi.mocked(openSync).mockImplementationOnce(denied);
+    expect(await h.setSettings({ ...settings, folderRules: [host()], serverPort: 40100 }))
+      .toMatchObject({ ok: false, code: 'chooseFolder' });
+    expect(savedSettings).toEqual([]);
+    expect(ipcServer.log).toEqual([]);
+    expect(readdirSync(dir)).toEqual([]);
+  });
+
+  it.each([media, list])('checks the actual matched $kind folder on Add but never during preview', async probe => {
+    const h = createHandlers({ ...deps(), reservedDir: join(dir, 'reserved') });
+    settings.folderRules = [host()];
+    const req = request({ probe, folderChoice: suggested });
+    expect(await h.previewFolder(req)).toMatchObject({ ok: true });
+    expect(openSync).not.toHaveBeenCalled();
+    vi.mocked(openSync).mockImplementationOnce(denied);
+    expect(await h.add(req)).toMatchObject({ ok: false, code: 'cannotWriteFolder' });
+    const path = vi.mocked(openSync).mock.calls[0]![0] as string;
+    const actual = probe.kind === 'playlist' ? join(dir, 'Course') : dir;
+    expect(dirname(path)).toBe(realpathSync.native(actual));
+    expect(added).toEqual([]);
+    expect(await h.add(req)).toEqual(ACCEPTED);
+    expect(readdirSync(actual)).toEqual([]);
+    expect(vi.mocked(openSync).mock.calls[1]![0]).not.toBe(path);
+  });
+
+  it('never overwrites or removes a collision at exclusive open', async () => {
+    const fs = await vi.importActual<typeof import('node:fs')>('node:fs');
+    vi.mocked(openSync).mockImplementationOnce((path, flags, mode) => {
+      fs.writeFileSync(path, 'original');
+      return fs.openSync(path, flags, mode);
+    });
+    expect(await createHandlers(deps()).setSettings({ ...settings, folderRules: [host()] })).toMatchObject({ ok: false });
+    const path = vi.mocked(openSync).mock.calls[0]![0];
+    expect(readFileSync(path, 'utf8')).toBe('original');
+  });
+
+  it('cleans up its own test file on a write failure', async () => {
+    vi.mocked(writeSync).mockImplementationOnce(denied);
+    expect(await createHandlers(deps()).setSettings({ ...settings, folderRules: [host()] })).toMatchObject({ ok: false });
+    expect(readdirSync(dir)).toEqual([]);
+  });
+
+  it('leaves a replacement file alone and refuses the rule', async () => {
+    const fs = await vi.importActual<typeof import('node:fs')>('node:fs');
+    vi.mocked(writeSync).mockImplementationOnce(() => {
+      const path = vi.mocked(openSync).mock.calls[0]![0];
+      fs.renameSync(path, join(dir, 'moved'));
+      fs.writeFileSync(path, 'replacement');
+      return 1;
+    });
+    expect(await createHandlers(deps()).setSettings({ ...settings, folderRules: [host()] })).toMatchObject({ ok: false });
+    const path = vi.mocked(openSync).mock.calls[0]![0];
+    expect(readFileSync(path, 'utf8')).toBe('replacement');
+  });
+});
+
+describe('Smart Folders at Add', () => {
+  afterEach(() => {
+    vi.mocked(readdirSync).mockReset();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const suggested = { mode: 'suggested', confirmed: true } as const;
+  const choose = { ok: false, code: 'chooseFolder' };
+  const host = (target: string) => ({ enabled: true, kind: 'host' as const, value: 'example.com', dir: target });
+
+  it('rejects missing or malformed choices and enforces the live confirmation setting in both modes', async () => {
+    const h = createHandlers(deps());
+    for (const folderChoice of [undefined, null, true, {}, { mode: 'other', confirmed: true }, { mode: 'manual', confirmed: 1 },
+      { mode: 'constructor', confirmed: true }, { mode: ['manual'], confirmed: true }]) {
+      expect(await h.add({ ...request(), folderChoice } as AddRequest)).toEqual(BAD);
+    }
+    settings.askEveryTime = true;
+    for (const mode of ['manual', 'suggested'] as const) {
+      expect(await h.add(request({ folderChoice: { mode, confirmed: false } }))).toMatchObject(choose);
+    }
+    expect(added).toEqual([]);
+    expect(await h.add(request({ folderChoice: suggested }))).toEqual(ACCEPTED);
+    expect(added[0]).not.toHaveProperty('folderChoice');
+  });
+
+  it('blocks stale suggestions and refuses to recreate a matched drive while a safe manual selection still wins', async () => {
+    const h = createHandlers({ ...deps(), reservedDir: join(dir, 'reserved') });
+    const target = join(dir, 'matched');
+    mkdirSync(target);
+    settings.folderRules = [host(target)];
+    const req = request({ folderChoice: suggested, dir: target });
+    expect(await h.previewFolder(req)).toMatchObject({ ok: true, value: { dir: target } });
+    settings.folderRules = [];
+    expect(await h.add(req)).toMatchObject(choose);
+    settings.folderRules = [host(target)];
+    rmSync(target, { recursive: true });
+    expect(await h.add(req)).toMatchObject(choose);
+    expect(existsSync(target)).toBe(false);
+    expect(added).toEqual([]);
+    expect(await h.add(request())).toEqual(ACCEPTED);
+    expect(added[0]?.dir).toBe(dir);
+  });
+
+  it('resolves the active browser offer again, keeps it on a refusal and consumes it once on success', async () => {
+    const d = deps();
+    const target = join(dir, 'browser');
+    mkdirSync(target);
+    settings.folderRules = [{ ...host(target), value: 'browser.example' }];
+    const stored = { url: 'https://browser.example/list', probe: list, userAgent: null, referer: null, oneShotCookies: null };
+    let active = true;
+    const h = createHandlers({
+      ...d, reservedDir: join(dir, 'reserved'),
+      handoff: { ...d.handoff, peek: id => id === 'live' && active ? stored : null, added: () => { active = false; return true; } },
+    });
+    const req = request({ folderChoice: suggested, handoffId: 'live' });
+    expect(await h.add(req)).toMatchObject(choose);
+    expect(added).toEqual([]);
+    expect(active).toBe(true);
+    const corrected = { ...req, dir: target };
+    expect(await h.add(corrected)).toEqual(ACCEPTED);
+    expect(added[0]).toMatchObject({ dir: target, url: stored.url, probe: list });
+    expect(existsSync(join(target, 'Course'))).toBe(true);
+    expect(await h.add(corrected)).toMatchObject({ ok: false, code: 'linkProblem' });
+    expect(added).toHaveLength(1);
+  });
+
+  it('refuses a reserved playlist child even when the suggested base exists', async () => {
+    settings.folderRules = [host(dir)];
+    const reservedDir = join(dir, 'Course');
+    const h = createHandlers({ ...deps(), reservedDir });
+    expect(await h.add(request({ folderChoice: suggested, probe: list }))).toMatchObject(choose);
+    expect(added).toEqual([]);
+    expect(existsSync(reservedDir)).toBe(false);
+  });
+
+  it('does not recreate a matched base lost between checking it and making the playlist child', async () => {
+    const base = join(dir, 'lost');
+    mkdirSync(base);
+    settings.folderRules = [host(base)];
+    const h = createHandlers({ ...deps(), reservedDir: join(dir, 'reserved') });
+    const make = folders.makeDownloadDir;
+    const spy = vi.spyOn(folders, 'makeDownloadDir').mockImplementation((folder, ...rest) => {
+      if (folder === join(base, 'Course')) rmSync(base, { recursive: true });
+      return make(folder, ...rest);
+    });
+    try {
+      const result = await h.add(request({ dir: base, folderChoice: suggested, probe: list }));
+      expect(existsSync(base)).toBe(false);
+      expect(result).toMatchObject(choose);
+      expect(added).toEqual([]);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('refuses a playlist child replaced after checking its write access', async () => {
+    const fs = await vi.importActual<typeof import('node:fs')>('node:fs');
+    const child = join(dir, 'Course');
+    const h = createHandlers({ ...deps(), reservedDir: join(dir, 'reserved') });
+    settings.folderRules = [host(dir)];
+    vi.mocked(readdirSync).mockImplementation(((folder: string) => {
+      const names = fs.readdirSync(folder);
+      if (folder === child) {
+        fs.renameSync(child, join(dir, 'previous'));
+        fs.mkdirSync(child);
+      }
+      return names;
+    }) as typeof readdirSync);
+    expect(await h.add(request({ folderChoice: suggested, probe: list }))).toMatchObject(choose);
+    expect(added).toEqual([]);
+  });
+
+  it.each(['manual', 'suggested'] as const)('rechecks a %s junction swapped into the tools folder after listing', async mode => {
+    const actual = await vi.importActual<typeof import('node:fs')>('node:fs');
+    const appDataDir = join(dir, 'app');
+    const tools = join(appDataDir, 'bin');
+    const safe = join(dir, 'safe');
+    const alias = join(dir, 'alias');
+    mkdirSync(tools, { recursive: true });
+    mkdirSync(safe);
+    symlinkSync(safe, alias, 'junction');
+    settings.folderRules = [host(alias)];
+    const h = createHandlers({ ...deps(), appDataDir, reservedDir: join(appDataDir, 'tmp') });
+    let swapped = false;
+    vi.mocked(readdirSync).mockImplementation(((folder: string) => {
+      const names = actual.readdirSync(folder);
+      if (folder === alias && !swapped) {
+        actual.rmdirSync(alias);
+        actual.symlinkSync(tools, alias, 'junction');
+        swapped = true;
+      }
+      return names;
+    }) as typeof readdirSync);
+    expect(await h.add(request({ dir: alias, folderChoice: { mode, confirmed: true } }))).toMatchObject(choose);
+    expect(swapped).toBe(true);
+    expect(added).toEqual([]);
+  });
 });
 
 describe('Dock speed presets', () => {
@@ -1295,6 +1584,13 @@ describe('opening files', () => {
     expect(askedToOpen).toEqual([]);
   });
 
+  it('refuses an inaccessible folder before any shell operation', async () => {
+    snapshot = { jobs: [makeJob({ id: 'locked', state: 'paused', dir })], groups: [] };
+    vi.mocked(statSync).mockImplementationOnce(() => { throw Object.assign(Error('unavailable'), { code: 'EACCES' }); });
+    expect(await createHandlers(deps()).openFolder('locked')).toMatchObject({ ok: false, code: 'folderGone' });
+    expect([...opened, ...shown, ...askedToOpen]).toEqual([]);
+  });
+
   it('opens a directory junction even when the completed leaf has gone', async () => {
     const folder = join(dir, 'folder');
     const alias = join(dir, 'alias');
@@ -1573,6 +1869,14 @@ describe('without a queue the handlers say why (9.3)', () => {
     expect(confirmed).toBe(1);
   });
 
+  it('keeps browser headers in main when the renderer reads the queue', async () => {
+    const headers = { referer: 'https://example.org/private', userAgent: 'Browser/1' };
+    snapshot = { jobs: [makeJob(headers)], groups: [] };
+    const result = await createHandlers(deps()).snapshot();
+    expect(result.jobs[0]).toMatchObject({ referer: null, userAgent: null });
+    expect(snapshot.jobs[0]).toMatchObject(headers);
+  });
+
   it('does not need a queue to probe, to read settings or to show the snapshot', async () => {
     queueReady = false;
     engine = { state: 'notInstalled' };
@@ -1728,6 +2032,16 @@ describe('status, retryEngines and confirmStraysGone (9.3)', () => {
   });
 
   describe('installBinaries reports an engine start error', () => {
+    it('uses a stable localized verification error for setup and updates', async () => {
+      const d = deps();
+      const reject = async (): Promise<never> => { throw new InstallVerificationError('staging detail'); };
+      const h = createHandlers({ ...d, binaries: { ...d.binaries, ensureAll: reject, updateYtDlp: reject } });
+      for (const res of [await h.installBinaries(), await h.updateYtDlp()]) {
+        expect(res).toMatchObject({ ok: false, code: 'installVerification' });
+        expect(JSON.stringify(res)).not.toContain('staging detail');
+      }
+    });
+
     it('answers the message when afterInstall leaves the status at error', async () => {
       afterInstallImpl = async () => {
         engine = START_FAILED;
@@ -2467,6 +2781,20 @@ describe('add with a handoffId (A3, M2)', () => {
       }) as typeof readdirSync);
       expect(await submit()).toEqual(denied);
       expect(existed).toBe(!child || prepared);
+      expect(add).not.toHaveBeenCalled();
+      unchanged();
+      vi.mocked(readdirSync).mockReset();
+      expect(await submit()).toEqual(ACCEPTED);
+    });
+
+    it.each(['ENOENT', 'EACCES'])('can retry a playlist handoff after parent listing %s', async code => {
+      const { add, submit, unchanged } = setup(list, true);
+      const actual = await vi.importActual<typeof import('node:fs')>('node:fs');
+      vi.mocked(readdirSync).mockImplementation(((p: string) => {
+        if (p === dir) throw Object.assign(Error('parent'), { code });
+        return actual.readdirSync(p);
+      }) as typeof readdirSync);
+      expect(await submit()).toEqual(denied);
       expect(add).not.toHaveBeenCalled();
       unchanged();
       vi.mocked(readdirSync).mockReset();

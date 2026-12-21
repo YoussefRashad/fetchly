@@ -89,10 +89,14 @@ At every job start, `composeExtras` checks the fixed-folder rule and work-folder
 dispatch. Both Add and start refuse the destination if the data folder cannot be listed or either identity in a
 work-folder comparison is unknown. Start throws `ExtrasError(FOLDER_NOT_FIXED)`, which the queue records as a final failure.
 
-After startup cleanup confirms that stray tools are gone, `sweepWorkFolders` uses non-recursive `rmdir` on earlier
-matching plain directories. Paths returned during this run, including retired paths, stay reserved. The sweep
-skips links, files and non-empty directories. If stray
-cleanup is unconfirmed, the sweep skips all work folders.
+Work-folder comparisons use the volume and file IDs of the app's literal paths. A data folder containing
+`${` still allows downloads to a separate ordinary destination. The aria2 spelling check still applies to
+download destinations.
+
+Fetchly leaves earlier work folders in place, including empty folders. Removing a directory by path after
+inspection could delete a junction substituted in the meantime. Paths returned during this run, including
+retired paths, stay reserved. Earlier folders are checked on each Add and start. See [persistence](../persistence.md)
+for manual cleanup.
 
 ffmpeg is never called for media directly: yt-dlp uses it through `--ffmpeg-location` to merge, extract audio or
 remux. Video above 1080p is never re-encoded. The app runs `ffmpeg -version` only to check the install.
@@ -163,7 +167,7 @@ source extension survives Cancel. A lone `Clip.MP4` with no printed path yields 
 ## Stop and cancel
 
 Fetchly resolves `taskkill.exe` and `WindowsPowerShell\v1.0\powershell.exe` under `%SystemRoot%\System32`.
-Without a drive-rooted system directory, startup skips stray cleanup and both sweeps, and Stop falls back to
+Without a drive-rooted system directory, startup skips stray cleanup and the subsequent cookie sweep. Stop falls back to
 `child.kill()`. Stop normally runs `taskkill /T /F` on the process tree (yt-dlp and its ffmpeg), falling back to `child.kill()`, and waits
 up to 10 s for the exit. After a confirmed stop, cancel deletes only the job's own partial files in a fixed folder.
 Media cleanup and signed-in plain-file cleanup each use one listing. Only regular files qualify. The two

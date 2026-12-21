@@ -23,6 +23,22 @@ const POLL_STOP_MS = 120_000;
 const FAILURES_TOLERATED = 3;
 /** X16. */
 const FINAL_TOAST_MS = 8000;
+/** A preview can identify a YouTube video, never an arbitrary destination. */
+export function isPreviewId(value: unknown): value is string {
+  return typeof value === 'string' && /^[A-Za-z0-9_-]{11}$/u.test(value);
+}
+
+export function isPreviewPage(value: unknown): value is string {
+  if (typeof value !== 'string') return false;
+  try {
+    const u = new URL(value);
+    return u.protocol === 'https:' && !u.username && !u.password && !u.port &&
+      ['www.youtube.com', 'youtube.com', 'm.youtube.com'].includes(u.hostname);
+  } catch {
+    return false;
+  }
+}
+
 /** X10: the smallest video that gets a button. */
 const MIN_VIDEO_WIDTH = 200;
 const MIN_VIDEO_HEIGHT = 120;

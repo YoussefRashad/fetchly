@@ -1,10 +1,12 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { discardLeaf, finishedLeaf } from '../ownedLeaf';
-import { mkdirSync, readdirSync } from 'node:fs';
+import { discardLeaf, finishedLeaf, ownedLeaf } from '../ownedLeaf';
+import { lstatSync, mkdirSync, readdirSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { win32 } from 'node:path';
 import type { Job } from '../../shared/types';
+import { CANNOT_WRITE } from '../appReason';
+import { isStableLeaf } from '../naming';
 import { isFixedDir } from '../reservedDir';
 import { sendableHeaders } from '../ytdlp/args';
 import type { Engine, EngineEvent, EngineListener, StartContext } from './engine';
@@ -85,6 +87,8 @@ interface Tracked {
   /** A tellStatus of this entry is in flight. */
   polling: boolean;
   added: Promise<void>;
+  /** Only this launch's rate changes wait for one another. Stops never wait for them. */
+  rateChange: Promise<boolean> | null;
   /** The engine let this entry go; nothing done for it afterwards may act or emit. */
   released: boolean;
   /** Consecutive polls without an answer, and whether this outage was already shown. */
@@ -93,6 +97,30 @@ interface Tracked {
   /** The byte counts last reported (before any report: those of the job given to start). */
   lastDone: number;
   lastTotal: number | null;
+}
+
+function stableOutput(name: string): boolean {
+  return isStableLeaf(name) && !name.includes('${');
+}
+
+/** Either leaf can now resolve to another file's short alias, even with an old control file. */
+function canWriteOutput(dir: string, fileName: string): boolean {
+  let listed: string[] | undefined;
+  for (const leaf of [fileName, fileName + '.aria2']) {
+    try {
+      lstatSync(win32.join(dir, leaf));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException | null)?.code === 'ENOENT') continue;
+      return false;
+    }
+    try {
+      listed ??= readdirSync(dir);
+      if (ownedLeaf(dir, leaf, listed) === null) return false;
+    } catch {
+      return false;
+    }
+  }
+  return true;
 }
 
 export class FileEngine implements Engine {
@@ -121,16 +149,22 @@ export class FileEngine implements Engine {
     // Still ours (running, or a stop not yet confirmed): never add it a second time.
     if (this.tracked.has(job.id)) return;
     const jobId = job.id;
+    const dir = win32.resolve(job.dir);
+    if (!isFixedDir(job.dir) || !stableOutput(job.fileName) || !canWriteOutput(dir, job.fileName)) {
+      this.emit({ jobId, type: 'error', outcome: 'failed', reason: CANNOT_WRITE, retryable: false });
+      return;
+    }
     const entry: Tracked = {
       rpc: this.rpc,
       fileName: job.fileName,
-      dir: win32.resolve(job.dir),
+      dir,
       gid: null,
       timer: null,
       stop: null,
       settleStop: null,
       polling: false,
       added: Promise.resolve(),
+      rateChange: null,
       released: false,
       failures: 0,
       stallShown: false,
@@ -180,7 +214,7 @@ export class FileEngine implements Engine {
     await this.stop(job.id);
     // Leave partials behind if cleanup could delete another folder's files.
     if (!isFixedDir(job.dir)) return;
-    if (job.fileName === null) return;
+    if (job.fileName === null || !stableOutput(job.fileName)) return;
     let listed: string[];
     try {
       listed = readdirSync(job.dir);
@@ -199,15 +233,14 @@ export class FileEngine implements Engine {
   async setRateLimit(jobId: string, bytesPerSec: number | null): Promise<boolean> {
     const entry = this.tracked.get(jobId);
     if (!entry) return false;
-    try {
-      await entry.added;
+    // Send changes in order so a late older request cannot overwrite a newer cap.
+    // A refusal resolves false and releases the next edit just like a confirmation.
+    entry.rateChange = (entry.rateChange ?? entry.added).then(async () => {
       if (entry.released || entry.gid === null) return false;
       await entry.rpc.call('aria2.changeOption', [entry.gid, { 'max-download-limit': String(bytesPerSec ?? 0) }]);
-      return true;
-    } catch {
-      // aria2 busy or gone: not confirmed. The queue sends it again at the next settings save.
-      return false;
-    }
+      return !entry.released;
+    }).catch(() => false);
+    return entry.rateChange;
   }
 
   /**

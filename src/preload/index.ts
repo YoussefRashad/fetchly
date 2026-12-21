@@ -22,6 +22,7 @@ const api: FetchlyApi = {
   setDockSpeed: call('setDockSpeed'),
   probe: call('probe'),
   previewProbe: call('previewProbe'),
+  previewFolder: call('previewFolder'),
   cancelProbe: call('cancelProbe'),
   add: call('add'),
   job: call('job'),

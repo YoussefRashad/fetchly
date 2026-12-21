@@ -31,20 +31,15 @@ it('C31 sweeps once after confirmed cleanup only', async () => {
   for (const answer of [false, true]) {
     const sweep = vi.fn();
     let finish!: (v: boolean) => void;
-    const workSweep = vi.fn();
-    const pending = killThenSweep(() => new Promise<boolean>(resolve => { finish = resolve; }), sweep, workSweep)();
+    const pending = killThenSweep(() => new Promise<boolean>(resolve => { finish = resolve; }), sweep)();
     expect(sweep).not.toHaveBeenCalled();
-    expect(workSweep).not.toHaveBeenCalled();
     finish(answer);
     await expect(pending).resolves.toBe(answer);
-    expect(workSweep).toHaveBeenCalledTimes(Number(answer));
     expect(sweep).toHaveBeenCalledTimes(Number(answer));
   }
   const e = new Error('kill failed');
   const sweep = vi.fn();
-  const workSweep = vi.fn();
-  await expect(killThenSweep(() => Promise.reject(e), sweep, workSweep)()).rejects.toBe(e);
-  expect(workSweep).not.toHaveBeenCalled();
+  await expect(killThenSweep(() => Promise.reject(e), sweep)()).rejects.toBe(e);
   expect(sweep).not.toHaveBeenCalled();
 });
 

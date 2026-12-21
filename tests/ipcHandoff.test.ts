@@ -223,6 +223,7 @@ const request = (handoffId: unknown, over: Partial<AddRequest> = {}): AddRequest
   ({
     url: 'https://window.example/other',
     probe: WINDOW_MEDIA,
+    folderChoice: { mode: 'manual', confirmed: true },
     quality: { kind: 'best' },
     subtitleLangs: [],
     dir,
@@ -1049,12 +1050,14 @@ it.each(['absent','stale file','mkdir failure','work folder launches'])('C29 sta
     } };
   });
   const factory = vi.fn<(deps: Parameters<typeof createResolver>[0]) => typeof resolveHandoff>(() => resolveHandoff);
+  const setAppUserModelId = vi.fn();
   vi.doMock('electron', () => ({
     app: {
+      setAppUserModelId,
       requestSingleInstanceLock: () => true, on: () => {}, getPath: () => dir, getVersion: () => '1',
       whenReady: () => ({ then: (fn: () => Promise<void>) => { boot = fn; } }),
     },
-    nativeTheme: { on: () => {} }, powerMonitor: { on: () => {} },
+    nativeTheme: { on: () => {} }, powerMonitor: { on: () => {}, removeListener: () => {} },
   }));
   vi.doMock('../src/main/handoff', () => ({ createHandoff: (deps: Parameters<typeof createHandoff>[0]) => {
     browserResolve = deps.resolve;
@@ -1076,6 +1079,11 @@ it.each(['absent','stale file','mkdir failure','work folder launches'])('C29 sta
   } }));
   try {
     await import('../src/main/index');
+    if (process.platform === 'win32') {
+      expect(setAppUserModelId).toHaveBeenCalledWith('io.github.youssefrashad.fetchly');
+    } else {
+      expect(setAppUserModelId).not.toHaveBeenCalled();
+    }
     if (!boot) throw new Error('main was not registered');
     await expect(boot()).rejects.toBe(stop);
     if (!ipc) throw new Error('main did not wire IPC');
@@ -1133,7 +1141,9 @@ it.each(['absent','stale file','mkdir failure','work folder launches'])('C29 sta
       expect(existsSync(old)).toBe(true);
       cleared = true;
       expect(await killAndSweep()).toBe(true);
-      expect(existsSync(old)).toBe(false);
+      // Only the cookie sweep is safe here. Preserve old paths, even empty ones.
+      expect(existsSync(old)).toBe(true);
+      expect(() => lifecycle!.extrasFor(makeJob({ dir: old }))).toThrow(FOLDER_NOT_FIXED);
       expect(existsSync(pasted!)).toBe(true);
       renameSync(pasted!, join(dir, 'moved'));
       mkdirSync(pasted!);

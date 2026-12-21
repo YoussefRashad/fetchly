@@ -1,4 +1,5 @@
-import { MaintenanceBusy } from './binaries';
+import { rendererSnapshot } from './rendererSnapshot';
+import { InstallVerificationError, MaintenanceBusy } from './binaries';
 import type { updateActions } from './updateActions';
 import { linkChecks, validToken } from './linkChecks';
 import { existsSync, mkdirSync, readdirSync, statSync } from 'node:fs';
@@ -17,6 +18,7 @@ import {
   type EngineStatus,
   type EntryReason,
   type ErrorInfo,
+  type FolderPreview,
   type GroupVerb,
   type HandoffOffer,
   type JobVerb,
@@ -34,14 +36,16 @@ import {
 import { formatPairingString, isServerPort, type WireCookie } from '../shared/protocol';
 import { CONTROL } from '../shared/text';
 import { isRunnableFile } from './fileSafety';
+import { parseFolderRules, resolveFolder } from './folderRules';
+import { writableFolderIdentity } from './folderWrite';
 import type { createHandoff } from './handoff';
 import type { QueueAdd } from './jobs/queue';
 import { normalizeSettings } from './jobs/store';
 import type { OneShot } from './logins/oneShot';
-import { copyQuality, everyPosition, isAbsoluteDir, isLangList, isQuality } from './jobs/validate';
+import { copyQuality, everyPosition, isAbsoluteDir, isDailyWindow, isLangList, isQuality, isSpeedWindow } from './jobs/validate';
 import { AddRefused, folderName, sanitizeFileName } from './naming';
 import { InvalidUrl, ProbeError } from './probe';
-import { isFixedDir, isReservedDir, makeDownloadDir, touchesAppData, touchesToolDir } from './reservedDir';
+import { folderIdentity, isFixedDir, isReservedDir, makeDownloadDir, touchesAppData, touchesToolDir } from './reservedDir';
 import { isWorkFolder, wouldCreateWorkFolder } from './workFolder';
 import { FOUR_PAIRED_TEXT, NOT_LISTENING_TEXT, type PairingStore } from './server/pairing';
 import type { RunningServer } from './server/server';
@@ -115,8 +119,11 @@ export interface HandlerDeps {
 /** An `add` for a hand-off that is not open and shown any more (A3, plan 10); a reason the window translates. */
 const HANDOFF_GONE = 'This link from the browser is no longer open. Send it again from the browser.';
 
-const JOB_VERBS: readonly string[] = ['pause', 'resume', 'cancel', 'retry', 'remove', 'removeWithFile'];
-const GROUP_VERBS: readonly string[] = ['pause', 'resume', 'cancel'];
+const JOB_VERBS = Object.keys({
+  pause: true, resume: true, cancel: true, retry: true, remove: true, removeWithFile: true,
+} satisfies Record<JobVerb, true>);
+const GROUP_VERBS = Object.keys({ pause: true, resume: true, cancel: true } satisfies Record<GroupVerb, true>);
+const FOLDER_MODES = Object.keys({ suggested: true, manual: true } satisfies Record<AddRequest['folderChoice']['mode'], true>);
 
 /** A fixed code with its English text. */
 const fixed = (code: CodeOfKind<'fixed'>): ErrorInfo => ({ error: ERROR_TEXT[code], code });
@@ -146,6 +153,18 @@ const fail = (why: CodeOfKind<'fixed'> | ErrorInfo): Result<never> => ({ ok: fal
 
 function isObject(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null;
+}
+
+interface SourceInput {
+  url: string;
+  probe?: unknown;
+  handoffId?: string | null;
+}
+
+/** Reject a malformed hand-off id before consulting the queue or the slot. */
+function isSourceInput(req: unknown): req is SourceInput {
+  return isObject(req) && !Array.isArray(req) && typeof req.url === 'string' &&
+    (req.handoffId == null || typeof req.handoffId === 'string');
 }
 
 const messageOf = (e: unknown): string => (e instanceof Error ? e.message : String(e));
@@ -243,6 +262,15 @@ function validProbe(probe: unknown, validateUrl: (raw: string) => string): probe
   return false;
 }
 
+/** Never create a saved rule destination, even when the original drive has disappeared. */
+function availableDirectory(dir: string): boolean {
+  try {
+    return statSync(dir).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
 export function createHandlers(deps: HandlerDeps) {
   /** The answer of a handler that needs the queue while there is none. */
   const noQueue = (): Result<never> => fail(statusText(deps.status().engine));
@@ -257,6 +285,7 @@ export function createHandlers(deps: HandlerDeps) {
       const value = await run();
       return value === null ? fail('updateFailed') : ok(value);
     } catch (error) {
+      if (error instanceof InstallVerificationError) return fail('installVerification');
       return fail(error instanceof MaintenanceBusy ? 'updateBusy' : 'updateFailed');
     } finally {
       updateBusy = false;
@@ -284,6 +313,33 @@ export function createHandlers(deps: HandlerDeps) {
     return deps.validateUrl(raw);
   };
 
+  /** The same live path guards apply to enabled targets and to every base and playlist child at Add. */
+  function unsafeFolder(folder: string): boolean {
+    const { reservedDir, appDataDir } = deps;
+    if (reservedDir !== undefined && isReservedDir(folder, reservedDir)) return true;
+    return appDataDir !== undefined && (
+      touchesAppData(folder, appDataDir) ||
+      touchesToolDir(folder, join(appDataDir, 'bin')) ||
+      isWorkFolder(folder, appDataDir, undefined, deps.getWorkFolder) ||
+      wouldCreateWorkFolder(folder, appDataDir)
+    );
+  }
+
+  /** Preview and Add use the same source. Only a shown hand-off can contribute a stored link or headers. */
+  function checkedSource(req: SourceInput) {
+    const handoffId = req.handoffId ?? null;
+    const stored = handoffId === null ? null : deps.handoff.peek(handoffId);
+    if (handoffId !== null && stored === null) return fail({ error: HANDOFF_GONE, code: 'linkProblem' });
+    const url = linkOf(stored === null ? req.url : stored.url);
+    const probe = stored === null ? req.probe : stored.probe;
+    // Also check stored probes: a bad entry link would make the saved list unloadable.
+    if (!validProbe(probe, deps.validateUrl)) return fail('badRequest');
+    const held: unknown = stored?.oneShotCookies;
+    const oneShot = Array.isArray(held) && held.length > 0 ? (held as readonly WireCookie[]) : null;
+    if (oneShot !== null && probe.kind === 'playlist') return fail('badRequest');
+    return ok({ url, probe, handoffId, stored, oneShot });
+  }
+
   const checks = linkChecks((url, signal) => deps.probe(url, signal));
   return {
     probe: (raw: string, token?: number, ...extra: unknown[]): Promise<Result<ProbeResult>> =>
@@ -305,37 +361,36 @@ export function createHandlers(deps: HandlerDeps) {
       return ok(null);
     },
 
+    previewFolder: (...args: unknown[]): Promise<Result<FolderPreview>> =>
+      guarded(async () => {
+        if (args.length !== 1 || !isSourceInput(args[0])) return fail('badRequest');
+        const source = checkedSource(args[0]);
+        if (!source.ok) return source;
+        const { url, probe } = source.value;
+        const { folderRules, downloadDir, askEveryTime } = deps.getSettings();
+        return ok({ ...resolveFolder(url, probe, folderRules, downloadDir), askEveryTime });
+      }),
+
     add: (req: AddRequest): Promise<Result<null>> =>
       guarded(async () => {
-        if (!isObject(req) || typeof req.url !== 'string') return fail('badRequest');
-        // A3: a hand-off id is a string or absent/null. For an id, main uses the url, probe and headers it stored,
-        // never the window's, and only while that hand-off's dialog is shown (peek); a failed check keeps the slot.
-        const handoffId: unknown = req.handoffId ?? null;
-        if (handoffId !== null && typeof handoffId !== 'string') return fail('badRequest');
+        if (!isSourceInput(req)) return fail('badRequest');
         const queue = deps.queue();
         if (!queue) return noQueue();
-        const stored = handoffId === null ? null : deps.handoff.peek(handoffId);
-        if (handoffId !== null && stored === null) return fail({ error: HANDOFF_GONE, code: 'linkProblem' });
-        // A5 C19: one-shot = the slot holds a non-empty cookie list for this hand-off (pass 2 made its probe). Anything
-        // else (null, an empty list, a missing field, a non-array) is not one-shot.
-        const held: unknown = stored?.oneShotCookies;
-        const oneShot = Array.isArray(held) && held.length > 0 ? (held as readonly WireCookie[]) : null;
-
-        let url: string;
-        let probe: ProbeResult;
-        if (stored !== null) {
-          // The stored probe came from the tool, not from a check: it meets the same check a window-sent one does, or a
-          // bad entry link would reach jobs.json and make the whole list unloadable. A refusal keeps the slot.
-          if (!validProbe(stored.probe, deps.validateUrl)) return fail('badRequest');
-          // A5 C19: a group job never carries a one-shot sign-in. Refused before any folder is made; the slot is kept.
-          if (oneShot !== null && stored.probe.kind === 'playlist') return fail('badRequest');
-          ({ url, probe } = stored);
-        } else {
-          url = linkOf(req.url);
-          if (!validProbe(req.probe, deps.validateUrl)) return fail('badRequest');
-          probe = req.probe;
-        }
+        const source = checkedSource(req);
+        if (!source.ok) return source;
+        const { url, probe, stored, handoffId, oneShot } = source.value;
         if (!isAbsoluteDir(req.dir) || !isFixedDir(req.dir)) return fail('chooseFolder');
+        const choice: unknown = req.folderChoice;
+        if (!isObject(choice) || Array.isArray(choice) || typeof choice.mode !== 'string' || !FOLDER_MODES.includes(choice.mode) ||
+            typeof choice.confirmed !== 'boolean') return fail('badRequest');
+        const { askEveryTime, folderRules, downloadDir } = deps.getSettings();
+        if (askEveryTime && !choice.confirmed) return fail('chooseFolder');
+        let matched = false;
+        if (choice.mode !== 'manual') {
+          const suggestion = resolveFolder(url, probe, folderRules, downloadDir);
+          if (suggestion.dir !== req.dir) return fail('chooseFolder');
+          matched = suggestion.ruleIndex !== null;
+        }
         // The cookie folder is Fetchly's own: a download there could be swept (review A5-09).
         // A playlist downloads into a folder named after its title: that folder is checked and made too (A5-21).
         const folders = [req.dir];
@@ -344,15 +399,7 @@ export function createHandlers(deps: HandlerDeps) {
           if (!isFixedDir(child)) return fail('chooseFolder');
           folders.push(child);
         }
-        const reserved = deps.reservedDir;
-        if (reserved !== undefined && folders.some((folder) => isReservedDir(folder, reserved))) return fail('chooseFolder');
-        const appData = deps.appDataDir;
-        if (appData !== undefined && folders.some((folder) =>
-          touchesAppData(folder, appData) ||
-          touchesToolDir(folder, join(appData, 'bin')) ||
-          isWorkFolder(folder, appData, undefined, deps.getWorkFolder) ||
-          wouldCreateWorkFolder(folder, appData)
-        )) return fail('chooseFolder');
+        if (folders.some(unsafeFolder)) return fail('chooseFolder');
         if (!isLangList(req.subtitleLangs)) return fail('subtitleLangs');
         let quality: Quality | null = null;
         if (probe.kind !== 'file') {
@@ -373,19 +420,30 @@ export function createHandlers(deps: HandlerDeps) {
 
         // A pending file may have reserved the destination without writing any bytes yet.
         if (folders.some(folder => !existsSync(folder) && queue.reservesPath?.(folder))) return fail('chooseFolder');
+        const matchedIdentity = matched ? folderIdentity(req.dir) : null;
+        if (matched && (matchedIdentity === null || !availableDirectory(req.dir))) return fail('chooseFolder');
         if (deps.reservedDir === undefined) {
           try {
-            mkdirSync(req.dir, { recursive: true });
+            if (!matched) mkdirSync(req.dir, { recursive: true });
           } catch {
             return fail('cannotWriteFolder');
           }
         } else {
           // One folder at a time, no link followed, and `dir` checked again once made (A5 re-review, pass 3).
           for (const folder of folders) {
-            const made = makeDownloadDir(folder, deps.reservedDir);
+            // A disappearing matched base must not be recreated as a side effect of making its child.
+            const existingOnly = !matched ? false : folder === req.dir ? true : 'childOnly';
+            const made = makeDownloadDir(folder, deps.reservedDir, undefined, existingOnly);
             if (made === 'cannotWrite') return fail('cannotWriteFolder');
             if (made === 'refused') return fail('chooseFolder');
           }
+        }
+        const destination = folders.at(-1)!;
+        let writableIdentity: string | null = null;
+        if (matched) {
+          if (folders.some(unsafeFolder) || folderIdentity(req.dir) !== matchedIdentity) return fail('chooseFolder');
+          writableIdentity = writableFolderIdentity(destination, unsafeFolder);
+          if (writableIdentity === null) return fail('cannotWriteFolder');
         }
         const listings = new Map<string, string[]>();
         for (const folder of folders) {
@@ -397,6 +455,9 @@ export function createHandlers(deps: HandlerDeps) {
             listings.set(folder, []);
           }
         }
+        // A junction may have changed while checking the playlist child or reading the listings.
+        if (folders.some(unsafeFolder) || (matched && folderIdentity(req.dir) !== matchedIdentity)) return fail('chooseFolder');
+        if (matched && folderIdentity(destination) !== writableIdentity) return fail('chooseFolder');
         const queued: QueueAdd = {
           listings,
           url,
@@ -462,7 +523,7 @@ export function createHandlers(deps: HandlerDeps) {
         return engine.state === 'ready' ? ok(null) : fail(statusText(engine));
       }),
 
-    snapshot: async (): Promise<Snapshot> => deps.queue()?.snapshot() ?? { jobs: [], groups: [] },
+    snapshot: async (): Promise<Snapshot> => rendererSnapshot(deps.queue()?.snapshot() ?? { jobs: [], groups: [] }),
 
     getSettings: async (): Promise<Settings> => deps.getSettings(),
 
@@ -528,7 +589,30 @@ export function createHandlers(deps: HandlerDeps) {
           if (!isLangList(s.subtitleLangs)) return fail('subtitleLangs');
           // Tested as given, with no Number(...) coercion: "38917" is not a port (S14).
           if (!isServerPort(s.serverPort)) return fail('portInvalid');
+          // A partial update reads these fields under the same lock as Dock speed changes.
+          // Explicit [] and null clear them; malformed values must not reset them silently.
+          const current = deps.getSettings();
+          const folderRules = parseFolderRules(Object.hasOwn(s, 'folderRules') ? s.folderRules : current.folderRules);
+          const speedWindow = Object.hasOwn(s, 'speedWindow') ? s.speedWindow : current.speedWindow;
+          const startWindow = Object.hasOwn(s, 'startWindow') ? s.startWindow : current.startWindow;
+          if (!folderRules || (speedWindow !== null && !isSpeedWindow(speedWindow)) ||
+              (startWindow !== null && (!isDailyWindow(startWindow) || s.autoResumeOnStart === true))) return fail('badRequest');
+
+          // Unchanged rules may be offline. Match by contents rather than index so reordering remains possible.
+          const previous = current.folderRules.filter(rule => rule.enabled);
+          const changed = new Set<string>();
+          for (const rule of folderRules) {
+            if (!rule.enabled) continue;
+            const index = previous.findIndex(old => old.kind === rule.kind && old.value === rule.value && old.dir === rule.dir);
+            if (index === -1) changed.add(rule.dir);
+            else previous.splice(index, 1);
+          }
+          const unavailable = () => [...changed].some(dir => unsafeFolder(dir) || writableFolderIdentity(dir, unsafeFolder) === null);
+          if (unavailable()) return fail('chooseFolder');
           const next = normalizeSettings({
+            folderRules,
+            speedWindow,
+            startWindow,
             language: s.language,
             theme: s.theme,
             downloadDir: s.downloadDir,
@@ -544,7 +628,10 @@ export function createHandlers(deps: HandlerDeps) {
           });
           if (next.serverPort !== listenerPort) {
             const count = deps.pairing.list().length;
-            if (count > 0 && !(await deps.confirmPortChange(count))) return fail('portChangeDeclined');
+            if (count > 0) {
+              if (!(await deps.confirmPortChange(count))) return fail('portChangeDeclined');
+              if (unavailable()) return fail('chooseFolder');
+            }
             // One synchronous block: the old pairing string dies, the pairings go (written even when the list
             // was already empty, R2-1), then the save. If the save throws, the listener is not moved.
             deps.pairing.cancel();
@@ -641,7 +728,7 @@ export function createHandlers(deps: HandlerDeps) {
           const { engine } = deps.status();
           return engine.state === 'error' ? fail(statusText(engine)) : ok(null);
         } catch (e) {
-          // Install errors are already written for people ("could not download ffmpeg: …"); they stay English, no code.
+          if (e instanceof InstallVerificationError) return fail('installVerification');
           return fail({ error: messageOf(e) });
         }
       })(),
@@ -679,7 +766,8 @@ interface SenderWindow {
 export function ipcHandler(name: string, handler: (...args: unknown[]) => unknown, current: () => SenderWindow | null) {
   // Only the current main frame may change the window or control a pending URL preview.
   const updateCommand = ['checkUpdates', 'downloadPortable', 'updateComponents', 'updateYtDlp'].includes(name);
-  const windowCommand = updateCommand || /dock/i.test(name) || name === 'previewTheme' || name === 'cancelProbe' || name === 'previewProbe';
+  const windowCommand = updateCommand || /dock/i.test(name) || name === 'previewTheme' || name === 'cancelProbe' ||
+    name === 'previewProbe' || name === 'previewFolder';
   return (event: { sender: unknown; senderFrame: SenderFrame | null }, ...args: unknown[]): unknown => {
     if (updateCommand && args.length) return fail('badRequest');
     if (windowCommand) {

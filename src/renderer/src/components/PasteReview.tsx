@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { updateRow, type Batch } from '../model/pasteBatch';
-import { canSelect, canToggle, formatHint, restoreSkipped, selectRows, skipRow, toggleRow, type PasteRow } from '../model/smartPaste';
+import { canSelect, canToggle, formatHint, hostPositions, restoreSkipped, selectRows, skipRow, toggleRow, type PasteRow } from '../model/smartPaste';
 import { S } from '../strings';
 import type { Inspection } from '../usePasteBatch';
 import { Icon } from './Icon';
@@ -91,6 +91,7 @@ export function PasteReview(props: Props) {
   const root = useRef<HTMLDivElement>(null);
   const onKeyDown = useDialogFocus(root, onPark, ['header.urlbar input']);
   const t = S.paste;
+  const positions = hostPositions(rows);
   const selected = rows.filter((row) => row.selected && !props.held.has(row.url));
   const checking = phase === 'probing';
   const uncertain = rows.find((row) => row.status === 'uncertain');
@@ -119,6 +120,17 @@ export function PasteReview(props: Props) {
 
   function update(row: PasteRow, change: Partial<PasteRow>) {
     onChange({ ...updateRow(batch, row.line, change), notice: undefined });
+  }
+
+  function linkHost(row: PasteRow) {
+    if (!row.host) return <span>{t.hidden}</span>;
+    const position = positions.get(row.line);
+    return (
+      <span className="paste-host">
+        <bdi dir="ltr">{row.host}</bdi>
+        {position && <small className="paste-host-position">{t.hostLink(position.index, position.total)}</small>}
+      </span>
+    );
   }
 
   return (
@@ -213,7 +225,7 @@ export function PasteReview(props: Props) {
                   />
                   <span className="paste-number">{t.line(row.line)}</span>
                   <LinkMark row={row} />
-                  {row.host ? <bdi dir="ltr">{row.host}</bdi> : <span>{t.hidden}</span>}
+                  {linkHost(row)}
                   <span className="paste-state">
                     {row.status !== 'skipped' && !(checking && batch.active?.line === row.line) && <Icon name={marks[row.status]} />}
                     {checking && batch.active?.line === row.line

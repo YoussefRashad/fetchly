@@ -4,9 +4,9 @@
 
 Review a batch of links, choose video or audio quality and keep track of your downloads. Fetchly runs on Windows in English and Arabic. Resume supported transfers after restarting the app.
 
-**Public beta · 0.1.0-beta.1**
+**Public beta · 0.1.0-beta.2**
 
-[Find builds on GitHub Releases](https://github.com/YoussefRashad/fetchly/releases) · [Setup, checksums and limitations](docs/releases/v0.1.0-beta.1.md) · [Report a problem](https://github.com/YoussefRashad/fetchly/issues/new?template=beta-feedback.md)
+[Find builds on GitHub Releases](https://github.com/YoussefRashad/fetchly/releases) · [Setup, checksums and limitations](docs/releases/v0.1.0-beta.2.md) · [Report a problem](https://github.com/YoussefRashad/fetchly/issues/new?template=beta-feedback.md)
 
 The Windows x64 Portable is unsigned. Windows may warn about the publisher. Check the release and file hash before running a preview. Existing installations share profile data with the Portable.
 
@@ -32,6 +32,14 @@ Protected (DRM) content is out of scope: Fetchly never tries to decrypt it
 and lists such items as `skipped: protected`.
 
 ## Features
+
+### Smart Folders and Download Scheduler
+
+- In **Settings → Downloads**, add an exact site or file extension and choose an existing folder. Fetchly uses the first enabled match. Move a rule up to give it priority. Check the destination in Add, or use Browse to override it for just that item. **Ask where to save every time** requires confirmation for each item.
+- Set one daily speed window and an optional window for starting queued downloads. Windows use the PC's local time and can cross midnight. A lower manual speed limit still applies. Dock shows the current limit separately.
+- Outside the start window, new work waits. Active transfers may finish and paused jobs stay paused. Keep Fetchly running for the scheduler to work. It cannot wake a sleeping PC. Disabling this window can release waiting jobs immediately.
+
+These options are off by default and available starting with Beta 2.
 
 - **Pulse and Atlas.** Pulse opens with live speed, running downloads, remaining size
   and time to finish. The totals cover the whole queue even when filtered. The
@@ -217,7 +225,7 @@ was not fetched during `npm install`. Fetch it once:
 node node_modules/electron/install.js
 ```
 
-On first start the app shows a one-time setup screen and downloads the three
+On first start, choose **Download and install** to start the one-time setup. The progress bar tracks the current step. Fetchly downloads the three
 tools from their official GitHub release pages. yt-dlp and ffmpeg are checked
 against the checksums published with each release. aria2 publishes none, so
 its checksum is pinned in `src/main/binaries.ts` (`ARIA2_ZIP_SHA256`) and the
@@ -246,9 +254,9 @@ This builds the app and packs it with electron-builder into one file,
 `dist\Fetchly-<version>-portable-x64.exe`, that runs without installing.
 Copy it anywhere and double-click it. Each start unpacks the app to a
 temporary folder first, so it opens a few seconds slower than an installed
-app. The exe is not signed, so SmartScreen may warn. Its icon is drawn by
-`scripts/app-icon.mjs` during the build, so the repository holds no image file
-for it.
+app. The exe is not signed, so SmartScreen may warn. The executable, taskbar, tray and
+notifications share `src/main/fetchly.png`, rendered from the in-app mark in
+`src/shared/logo.ts`.
 
 For release checks, third-party notices, signing and distribution, see [Windows release preparation](docs/windows-release.md).
 
@@ -299,7 +307,13 @@ its own token; **Unpair** revokes one at once.
 
 ### The extension (Chrome and Edge)
 
-The extension is not in a web store; it is built and loaded unpacked:
+The GitHub edition can be built and loaded unpacked. To upgrade an existing unpacked installation,
+back up its folder, replace the extension files in the same location, then reload the extension
+and refresh existing tabs. Keep just one copy enabled. The permissions and behavior below describe that edition.
+
+The separate Chrome Web Store review build (`npm run build:ext:store`, output `dist/chrome-store`) uses a top-level video button and a context menu. It sends the selected URL to the local app, without browser cookies, page titles, referrers or stream discovery. It excludes YouTube and related media domains. See its [privacy policy](docs/chrome-store-privacy.md). A local build does not imply publication.
+
+To build the GitHub edition, run
 
 ```powershell
 npm run build:ext
@@ -328,7 +342,13 @@ folder. Open the Fetchly icon's popup, type the pairing string from
   - **Cookies** (`cookies`) lets the worker read the clicked link's cookies when you choose
     the right-click menu item. The video button and its stream candidates carry no cookies.
 - **The video button.** On a page with a video at least 200 × 120 px and in
-  view, a "Download with Fetchly" button sits 8 px inside the video's top
+  view, the Fetchly logo expands on hover or keyboard focus when space allows.
+  On YouTube, hover over a thumbnail to start its inline preview. A compact logo
+  appears halfway down the side of supported previews. Select it to review that
+  video in Fetchly without leaving the feed. Only the video ID is used to build
+  the watch link. If the preview lacks a single valid video ID, right-click
+  the link and choose **Download with Fetchly** instead.
+  On regular players, the button sits 8 px inside the video's top
   corner (the right corner, or the left one in a right-to-left page). It
   follows the video when you scroll or resize, and it is hidden in fullscreen.
   Videos inside a frame get their own button; the status message still shows
@@ -498,7 +518,7 @@ src/preload/             the bridge exposed as window.fetchly
 src/renderer/            the window (React)
 extension/               the Chrome/Edge extension (MV3): popup, service worker, content script
 tests/                   Vitest specs and the fake tools
-scripts/app-icon.mjs     draws the exe icon for the portable build
+src/main/fetchly.png     Windows icon shared by the executable and Electron
 electron-builder.yml     packager config for npm run dist:portable
 ```
 

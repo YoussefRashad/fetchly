@@ -70,6 +70,81 @@ export async function qaAdd(check) {
     const keep = page => action(review(page), ar ? 'الاحتفاظ بالمراجعة' : 'Keep review');
     const limit = ar ? 'الحد الأقصى 50 سطرًا غير فارغ و64 KiB.' : 'Use up to 50 nonempty lines and 64 KiB.';
 
+    await check({ name: 'Folder suggestion · late reply, override, reset and confirm', language,
+      snapshot: snapshot(), preferences: { askEveryTime: false }, width: 720, height: 480 }, async page => {
+      await page.evaluate(() => {
+        window.fetchly.previewFolder = () => new Promise(resolve => {
+          window.fixture.suggest = () => resolve({ ok: true, value: {
+            askEveryTime: true, dir: 'D:\\Archives', ruleIndex: 0, matched: { kind: 'extension', value: 'zip' }, child: null,
+          } });
+        });
+      });
+      const dialog = await open(page, file);
+      const field = dialog.locator('#add-dir');
+      await field.fill('D:\\Manual');
+      assert.ok(await download(page).isDisabled());
+      await page.evaluate(() => window.fixture.suggest());
+      await dialog.locator('.dest-actions button:not(.confirm-folder)').click();
+      assert.equal(await field.inputValue(), 'D:\\Archives');
+      await dialog.locator('.dest-caption').getByText('zip').waitFor();
+      assert.ok(await download(page).isDisabled());
+      const confirm = dialog.locator('.confirm-folder');
+      await confirm.press('Space');
+      assert.ok(await download(page).isEnabled());
+      await field.fill('D:\\Another');
+      assert.ok(await download(page).isDisabled());
+      await confirm.click();
+      const request = await submit(page);
+      assert.deepEqual(request.folderChoice, { mode: 'manual', confirmed: true });
+      assert.equal(request.dir, 'D:\\Another');
+    });
+
+    await check({ name: 'Queued jobs and Add show the start window until the clock opens',
+      language, snapshot: snapshot([job('Schedule', 'queued'), job('Manual', 'paused')]),
+      preferences: { startWindow: { startMinute: 1320, endMinute: 360 } },
+      schedule: { active: false, startsAllowed: false, effectiveKbps: 0 } }, async page => {
+      await page.locator('.state-queued .job-status').filter({ hasText: '22:00' }).waitFor();
+      assert.doesNotMatch(await page.locator('.state-paused .job-status').innerText(), /22:00/);
+      const dialog = await open(page, playlist);
+      await dialog.locator('.dest-child').filter({ hasText: playlist.title }).waitFor();
+      await dialog.locator('.note').filter({ hasText: '22:00' }).waitFor();
+      await page.evaluate(() => window.fixture.publishStatus({ active: false, startsAllowed: false, startMinute: 1380, effectiveKbps: 0 }));
+      await dialog.locator('.note').filter({ hasText: '23:00' }).waitFor();
+      await page.evaluate(() => window.fixture.publishStatus({ active: false, startsAllowed: true, effectiveKbps: 0 }));
+      await dialog.locator('.note').filter({ hasText: '23:00' }).waitFor({ state: 'hidden' });
+      assert.doesNotMatch(await page.locator('.state-queued .job-status').innerText(), /22:00/);
+      await close(page).click();
+    });
+
+    await run('Preview waits for browser acknowledgement and discards an older reply', async page => {
+      await page.evaluate(() => {
+        window.fixture.readOffers = [];
+        window.fixture.enterOld = () => { window.document.body.dataset.oldPreview = 'ready'; };
+        window.fetchly.handoffShown = id => id === 'old' ?
+          new Promise(resolve => { window.fixture.ack = () => resolve(true); }) : Promise.resolve(true);
+        window.fetchly.previewFolder = ({ handoffId }) => {
+          window.fixture.readOffers.push(handoffId);
+          const answer = { ok: true, value: { dir: 'D:\\' + handoffId, ruleIndex: null, matched: null, child: null } };
+          if (handoffId === 'old') return new Promise(resolve => { window.fixture.releaseOld = () => resolve(answer); window.fixture.enterOld(); });
+          return Promise.resolve(answer);
+        };
+      });
+      const offer = id => page.evaluate(entry => window.fixture.offer(entry), { url, probe: file, handoffId: id });
+      await offer('old');
+      await sheet(page).waitFor();
+      assert.deepEqual(await page.evaluate(() => window.fixture.readOffers), []);
+      await page.evaluate(() => window.fixture.ack());
+      await page.locator('body[data-old-preview=ready]').waitFor();
+      await offer('new');
+      await sheet(page).locator('.dialog-actions .primary:enabled').waitFor();
+      assert.deepEqual(await page.evaluate(() => window.fixture.readOffers), ['old', 'new']);
+      await page.evaluate(() => window.fixture.releaseOld());
+      const request = await submit(page);
+      assert.equal(request.dir, 'D:\\new');
+      assert.equal(request.handoffId, 'new');
+      assert.equal(request.folderChoice.mode, 'suggested');
+    });
+
     await run('Add direct file · size, Arabic name, blank path, picker cancel and choose', async page => {
       const dialog = await open(page, file);
       assert.equal(await dialog.locator('h2').innerText(), ar ? 'إضافة تنزيل' : 'Add download');
@@ -81,7 +156,16 @@ export async function qaAdd(check) {
       const save = action(dialog, ar ? 'تنزيل' : 'Download');
       await dir.fill('   ');
       assert.ok(await save.isDisabled());
+      for (const path of ['C:\\100%', 'C:\\$Media']) {
+        await dir.fill(path);
+        assert.ok(await save.isDisabled());
+        const warning = dialog.locator('.folder-warning');
+        assert.equal(await dir.getAttribute('aria-invalid'), 'true');
+        assert.equal(await dir.getAttribute('aria-describedby'), await warning.getAttribute('id'));
+        assert.match(await warning.innerText(), ar ? /اختر/ : /Choose/);
+      }
       await dir.fill('C:\\Draft');
+      assert.equal(await dialog.locator('.folder-warning').count(), 0);
       await page.evaluate(() => {
         const picks = [null, 'C:\\مثال'];
         window.fetchly.pickFolder = async () => picks.shift();
@@ -92,6 +176,7 @@ export async function qaAdd(check) {
       assert.equal(await dir.inputValue(), 'C:\\مثال');
       assert.ok(await save.isEnabled());
       assert.deepEqual(await submit(page), {
+        folderChoice: { mode: 'manual', confirmed: true },
         url, probe: file, dir: 'C:\\مثال', handoffId: null, quality: null, selectedIndexes: null, subtitleLangs: [],
       });
     });
@@ -220,6 +305,61 @@ export async function qaAdd(check) {
       assert.equal(requests.length, errors.length + 1);
       assert.deepEqual(requests.at(-1).subtitleLangs, ['en']);
       assert.equal(await page.locator('.paste-warning').count(), 0);
+    });
+
+    await run('Browser sources distinguish watch links without revealing signed paths or queries', async page => {
+      for (const [address, expected] of [
+        ['https://www.youtube.com/watch?v=A1234567890&other=private', 'www.youtube.com/watch?v=A1234567890'],
+        ['https://www.youtube.com/watch?v=B1234567890', 'www.youtube.com/watch?v=B1234567890'],
+        ['https://cdn.example.org/private/video.m3u8?key=private#private', 'cdn.example.org'],
+        ['https://youtube.com.example.org/watch?v=A1234567890', 'youtube.com.example.org'],
+      ]) {
+        await page.evaluate(offer => window.fixture.offer(offer), { handoffId: expected, url: address, probe: media });
+        const source = sheet(page).locator('.browser-source bdi');
+        await source.waitFor();
+        assert.equal(await source.textContent(), expected);
+        assert.equal(await source.getAttribute('dir'), 'ltr');
+        assert.ok(!(await sheet(page).innerHTML()).includes('private'));
+        await close(page).click();
+        await detached(sheet(page));
+      }
+    });
+
+    await run('Unconfirmed browser acknowledgement can release a ready offer', async page => {
+      await page.evaluate(offer => {
+        window.fetchly.handoffShown = async () => { throw Error('lost reply'); };
+        window.fetchly.handoffClose = async () => false;
+        window.fetchly.handoffDeclined = async id => { window.fixture.declined = id; return true; };
+        window.fixture.offer(offer);
+      }, { url, probe: file, handoffId: 'ready' });
+      await sheet(page).getByRole('alert').waitFor();
+      assert.equal(await sheet(page).locator('.destination').count(), 0);
+      assert.ok(await close(page).isEnabled());
+      assert.ok(await download(page).isDisabled());
+      await page.keyboard.press('Escape');
+      await detached(sheet(page));
+      assert.equal(await page.evaluate(() => window.fixture.declined), 'ready');
+    });
+
+    await run('Browser close stays recoverable after a rejected request and reconciles a lost reply', async page => {
+      await page.evaluate(({ url, probe }) => {
+        window.fixture.closed = [];
+        window.fetchly.handoffClose = async id => {
+          window.fixture.closed.push(id);
+          if (window.fixture.closed.length === 2) window.fetchly.handoffTake = async () => null;
+          throw Error('lost reply');
+        };
+        window.fetchly.handoffTake = async () => ({ url, probe, handoffId: 'unconfirmed' });
+        window.fixture.offer({ url, probe, handoffId: 'unconfirmed' });
+      }, { url, probe: file });
+      await close(page).click();
+      await sheet(page).getByRole('alert').waitFor();
+      assert.equal(await sheet(page).locator('.destination').count(), 0);
+      assert.ok(await close(page).isEnabled());
+      assert.ok(await download(page).isDisabled());
+      await close(page).click();
+      await detached(sheet(page));
+      assert.deepEqual(await page.evaluate(() => window.fixture.closed), ['unconfirmed', 'unconfirmed']);
     });
 
     await run('Browser Add · replace, failed submit, Escape and Close report the active offer', async page => {

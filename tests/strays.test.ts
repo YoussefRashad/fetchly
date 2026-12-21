@@ -110,7 +110,7 @@ describe('killStrays', () => {
     vi.stubEnv('SystemRoot', root);
     const run = vi.fn(async () => undefined);
     const sweep = vi.fn();
-    expect(await killThenSweep(() => killStrays('bin', run), sweep, sweep)()).toBe(false);
+    expect(await killThenSweep(() => killStrays('bin', run), sweep)()).toBe(false);
     expect(run).not.toHaveBeenCalled();
     expect(sweep).not.toHaveBeenCalled();
   });

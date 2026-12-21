@@ -4,6 +4,7 @@ import { cancelUnfixed, engineQueue } from './queueFixture';
 import { cookie } from '../logins/fixtures';
 import { testCookieFiles } from '../logins/fileFixture';
 import { FOLDER_NOT_FIXED } from '../../src/main/extras';
+import { parseSnapshotFile } from '../../src/main/jobs/validate';
 import { GENERIC_FAILURE, SIGN_IN_HIDDEN, WEB_PAGE } from '../../src/main/appReason';
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { createWorkFolder } from '../../src/main/workFolder';
@@ -15,6 +16,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { EngineEvent, RunExtras, StartContext } from '../../src/main/engines/engine';
 import { isPartialOf, MediaEngine, type Exe } from '../../src/main/engines/media';
 import { heightProbeArgs, literalTemplate } from '../../src/main/ytdlp/args';
+import * as parser from '../../src/main/ytdlp/parse';
 import type { Job } from '../../src/shared/types';
 import { makeJob, makeSettings } from '../helpers';
 import { sleep, waitFor } from '../wait';
@@ -1383,6 +1385,85 @@ describe('MediaEngine headers (A3)', () => {
 describe('C24-C28 one-shot media and plain-file runs', () => {
   const signed: StartContext = { ...ctx, extras: { referer: null, userAgent: null, cookies: { origin: 'oneShot', cookies: [cookie] } } };
   const plain: Partial<Job> = { kind: 'file', baseName: null, quality: null, fileName: '50%.zip', oneShotLogin: true };
+  it.each(['height', 'download', 'plain'])('bounds %s stderr in UTF-8 bytes while retaining both ends', phase => {
+    const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough() });
+    vi.mocked(spawn).mockReturnValueOnce(child as unknown as ChildProcess);
+    const classify = vi.spyOn(parser, 'classifyError');
+    try {
+      makeEngine({ cookieFiles: testCookieFiles(dir) });
+      if (phase === 'plain') start('unused', plain, signed);
+      else start('unused', phase === 'height' ? {} : { sourceHeight: 720 });
+      const prefix = 'ERROR: Sign in\n';
+      const suffix = '\nERROR: unsupported URL';
+      const data = Buffer.from(prefix + '😀'.repeat(40000) + suffix);
+      for (let i = 0; i < data.length; i += 503) child.stderr.write(data.subarray(i, i + 503));
+      child.emit('close', 1);
+      const evidence = classify.mock.calls[0]![0];
+      expect(Buffer.byteLength(evidence)).toBeLessThanOrEqual(64 * 1024);
+      expect(evidence.startsWith(prefix)).toBe(true);
+      expect(evidence.endsWith(suffix)).toBe(true);
+      expect(evidence.isWellFormed() && !evidence.includes('\ufffd')).toBe(true);
+      expect(ended()).toMatchObject({ type: 'error', reason: 'login required', retryable: false });
+    } finally { classify.mockRestore(); }
+  });
+
+  it('keeps a complete 64 KiB stderr intact across the midpoint of an emoji', () => {
+    const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough() });
+    vi.mocked(spawn).mockReturnValueOnce(child as unknown as ChildProcess);
+    start('unused', { sourceHeight: 720 });
+    const message = 'x'.repeat(32767) + '😀' + 'y'.repeat(32765);
+    const classify = vi.spyOn(parser, 'classifyError');
+    try {
+      child.stderr.write(message);
+      child.emit('close', 1);
+      expect(classify.mock.calls[0]![0] === message).toBe(true);
+    } finally { classify.mockRestore(); }
+  });
+
+  it.each(['ERROR: synthetic', 'DRM'])('does not invent a line or word at the suffix cut (%s)', text => {
+    const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough() });
+    vi.mocked(spawn).mockReturnValueOnce(child as unknown as ChildProcess);
+    start('unused', { sourceHeight: 720 });
+    child.stderr.write('x'.repeat(90000) + text.padEnd(32767));
+    child.emit('close', 1);
+    expect(ended()).toMatchObject({ type: 'error', reason: GENERIC_FAILURE, retryable: true });
+  });
+
+  it('still classifies a real final error after one oversized chunk', () => {
+    const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough() });
+    vi.mocked(spawn).mockReturnValueOnce(child as unknown as ChildProcess);
+    start('unused', { sourceHeight: 720 });
+    child.stderr.write('x'.repeat(100000) + '\nERROR: actual failure');
+    child.emit('close', 1);
+    expect(ended()).toMatchObject({ type: 'error', reason: 'actual failure', retryable: true });
+  });
+  it.each([
+    { ...plain, fileName: 'bad.zip\u0085' }, { ...plain, fileName: 'bad\udfff.zip' }, { ...plain, fileName: 'LPT².pdf' },
+    { baseName: 'COM¹' }, { baseName: 'bad\ud800' }, { dir: 'D:\\\ud800' },
+  ])('refuses a rewritten stored output before writing cookies or spawning %j', async over => {
+    const files = testCookieFiles(dir);
+    const write = vi.fn(files.write);
+    makeEngine({ cookieFiles: { ...files, write } });
+    const launch = vi.mocked(spawn).mockClear().mockImplementationOnce(() => { throw Error('unexpected spawn'); });
+    try {
+      const job = makeJob({ dir, ...over });
+      const loaded = parseSnapshotFile({ version: 1, jobs: [job], groups: [] });
+      expect(loaded?.jobs[0]).toMatchObject(over);
+      const read = vi.mocked(readdirSync).mockClear();
+      engine.start(loaded!.jobs[0]!, signed);
+      await engine.discard(job);
+      expect(read).not.toHaveBeenCalled();
+      expect(write).not.toHaveBeenCalled();
+      expect(launch).not.toHaveBeenCalled();
+      expect(ended()).toMatchObject({ type: 'error', retryable: false });
+    } finally { launch.mockReset(); }
+  });
+
+  it('allows a genuine trailing hash in a signed-in file name', async () => {
+    makeEngine({ cookieFiles: testCookieFiles(dir) });
+    start('plain-ok', { ...plain, fileName: 'real#' }, signed);
+    expect(await waitFor(ended)).toMatchObject({ type: 'done', fileName: 'real#' });
+  });
   it.each(['media', 'plain'])('preserves a literal %s path with Arabic, template syntax and variable names', async kind => {
     const folder = join(dir, 'تنزيل $TEMP %TEMP%');
     const baseName = 'تجربة ${TEMP} $TEMP 100% %(ext)s';
@@ -1870,6 +1951,18 @@ describe('media finished path', () => {
       fixture.reset();
     }
   });
+
+  it.each(['empty', 'carriage return', 'followed by a valid report'])(
+    'never adopts a pre-existing file after an empty report (%s)', mode => {
+      writeFileSync(join(dir, 'Clip.mp4'), 'existing');
+      const read = vi.mocked(readdirSync).mockClear();
+      const report = mode === 'empty' ? '' : mode === 'carriage return' ? '\r' : '\nFETCHLY_FILE 720 ' + join(dir, 'Clip.mp4');
+      const { job, mark } = complete(dir, 'Clip', report);
+      expect(job).toMatchObject({ state: 'failed', reason: 'finished without a file', fileName: null });
+      expect(read).not.toHaveBeenCalled();
+      expect(mark).not.toHaveBeenCalled();
+    },
+  );
 
   it.each([['Clip.avi', 'failed'], ['Clip.mp4', 'done']])('scans for %s only when no path was printed', (leaf, state) => {
     writeFileSync(join(dir, leaf), 'finished');

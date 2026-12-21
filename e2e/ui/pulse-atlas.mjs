@@ -22,6 +22,7 @@ import { settingsRecovery } from './settings-recovery.mjs';
 import { workflows } from './workflows.mjs';
 import { dock } from './dock.mjs';
 import { bridge } from './synthetic.mjs';
+import { organize } from './organize.mjs';
 import { qaAdd } from './qa-add.mjs';
 import { qaQueue } from './qa-queue.mjs';
 import { qaSettings } from './qa-settings.mjs';
@@ -32,7 +33,7 @@ import { actionHints } from './action-hints.mjs';
 
 const cases = new Map([
   ['dashboard', dashboard], ['file-menu', fileMenu], ['action-hints', actionHints],
-  ['qa-add', qaAdd], ['qa-queue', qaQueue], ['qa-settings', qaSettings],
+  ['organize', organize], ['qa-add', qaAdd], ['qa-queue', qaQueue], ['qa-settings', qaSettings],
   ['interactions', interactions], ['pulse', pulse], ['gallery', gallery], ['audio', audio],
   ['motion', motion], ['startup', startup], ['smart-paste', smartPaste], ['dock', dock], ['layout', layout], ['workflows', workflows],
   ['settings-recovery', settingsRecovery], ['link-checks', linkChecks],
@@ -67,7 +68,7 @@ const browser = await chromium.launch({
   args: ['--disable-background-networking', '--host-resolver-rules=MAP * ~NOTFOUND', '--disable-quic'],
 });
 
-async function check({ name, language, snapshot, stacked, startup, width = 1150, height = 750 }, run) {
+async function check({ name, language, snapshot, stacked, startup, preferences, schedule, width = 1150, height = 750 }, run) {
   const context = await browser.newContext({
     ...(startup ? { locale: language } : {}),
     serviceWorkers: 'block', offline: true, acceptDownloads: false, viewport: { width, height },
@@ -80,7 +81,7 @@ async function check({ name, language, snapshot, stacked, startup, width = 1150,
       blocked++;
       return route.abort('blockedbyclient');
     });
-    await context.addInitScript(bridge, { language, snapshot, stacked, startup });
+    await context.addInitScript(bridge, { language, snapshot, stacked, startup, preferences, schedule });
     await context.addInitScript(offlineAudio);
     const page = await context.newPage();
     page.setDefaultTimeout(3000);

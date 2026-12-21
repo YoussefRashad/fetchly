@@ -16,9 +16,13 @@ export function InstallScreen({ onInstalled }: Props) {
 
   useEffect(() => window.fetchly.onInstallProgress((name, pct) => setProgress((p) => ({ ...p, [name]: pct }))), []);
 
+  // Setup is sequential and skips existing components. Show only the current transfer's percentage.
+  const active = S.installTools.find(([name]) => progress[name] !== undefined && installPercent(progress[name]) < 100);
+
   async function install() {
     setBusy(true);
     setError(null);
+    setProgress({});
     let res;
     try {
       res = await window.fetchly.installBinaries();
@@ -35,34 +39,26 @@ export function InstallScreen({ onInstalled }: Props) {
   return (
     <main className="install">
       <div className="install-card">
-        <LogoMark size={40} />
+        <LogoMark size={52} />
         <h1>{S.installTitle}</h1>
-        <p>{S.installBody}</p>
-        <ul>
-          {S.installTools.map(([name, what]) => (
-            <li key={name}>
-              <span>
-                <strong>{name}</strong> — {what}
-              </span>
-              {/* Drawn once this tool has reported progress, so no indeterminate bar shows before Install. */}
-              {progress[name] !== undefined && (
-                <>
-                  <span
-                    className="lane-track"
-                    role="progressbar"
-                    aria-label={S.installProgress(name)}
-                    aria-valuemin={0}
-                    aria-valuemax={100}
-                    aria-valuenow={installPercent(progress[name])}
-                  >
-                    <i className="lane-fill" style={{ '--f': installFill(progress[name]) } as CSSProperties} />
-                  </span>
-                  <span className="pct"> {progress[name]}%</span>
-                </>
-              )}
-            </li>
-          ))}
-        </ul>
+        <p className="note">{S.installBody}</p>
+        <span className="sr-only" role="status">{busy ? (active?.[1] ?? S.installing) : ''}</span>
+        {busy && active && (
+          <div className="install-progress" key={active[0]}>
+            <span>{active[1]}</span>
+            <span className="pct" dir="ltr">{installPercent(progress[active[0]])}%</span>
+            <span
+              className="lane-track"
+              role="progressbar"
+              aria-label={S.installProgress(active[1])}
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={installPercent(progress[active[0]])}
+            >
+              <i className="lane-fill" style={{ '--f': installFill(progress[active[0]]) } as CSSProperties} />
+            </span>
+          </div>
+        )}
         {error && (
           <p className="error" role="alert">
             {error}

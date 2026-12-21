@@ -4,6 +4,29 @@ import { snapshot } from './synthetic.mjs';
 
 export async function linkChecks(check) {
   for (const language of ['en', 'ar']) {
+    await check({ name: 'A rejected link check unlocks retry and a delayed sheet returns to its actual opener', language, snapshot: snapshot() }, async page => {
+      const input = page.locator('.urlbar input');
+      const url = 'https://example.invalid/retry';
+      await input.fill(url);
+      await input.press('Enter');
+      await page.evaluate(() => window.fixture.settle('reject'));
+      const error = page.locator('.urlbar [role=alert]');
+      await error.waitFor();
+      assert.match(await error.innerText(), language === 'ar' ? /حاول مرة أخرى/ : /Try again/);
+      assert.equal(await input.inputValue(), url);
+      assert.ok(await page.locator('.urlbar button[type=submit]').isEnabled());
+      await input.press('Enter');
+      const opener = page.locator('.rail-filters button').nth(1);
+      await opener.focus();
+      await page.evaluate(() => window.fixture.settle('ok', { kind: 'media', title: 'Retry', thumbnail: null, heights: [720] }));
+      await page.locator('.dialog.sheet h2:focus').waitFor();
+      assert.equal(await error.count(), 0);
+      await page.keyboard.press('Escape');
+      await page.locator('.rail-filters button:focus').waitFor();
+      assert.ok(await opener.evaluate(el => el.matches(':focus')));
+      assert.deepEqual(await page.evaluate(() => window.fixture.probes), [url, url]);
+      assert.deepEqual(await page.evaluate(() => window.fixture.adds), []);
+    });
     for (const [requested, finalChoice] of [['audio:mp3', 'audio:mp3'], ['max:720', 'max:720'], ['max:2160', 'best']]) {
       await check({ name: 'Early quality preference ' + requested, language, snapshot: snapshot(), width: 720, height: 480 }, async page => {
         const input = page.locator('.urlbar input');

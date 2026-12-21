@@ -3,11 +3,13 @@ import { NotRegularFile, ownedLeaf } from '../ownedLeaf';
 import { existsSync, lstatSync, readdirSync, rmSync } from 'node:fs';
 import { extname, join, win32 } from 'node:path';
 import { ERROR_TEXT, NOT_REGULAR_FILE, SAVE_FAILED_PREFIX } from '../../shared/errors';
+import { scheduleStatus } from '../../shared/speedWindow';
 import type { AddRequest, Group, GroupVerb, Job, JobVerb, Result, Settings, Snapshot } from '../../shared/types';
 import { ExtrasError, type Engine, type EngineEvent, type RunExtras } from '../engines/engine';
-import { AddRefused, dirKey, folderName, freeName, itemBaseName, nameConflicts } from '../naming';
+import { AddRefused, dirKey, folderName, freeName, itemBaseName, nameConflicts, nameKey } from '../naming';
 import { FOLDER_NOT_FIXED } from '../extras';
 import { directoryKeys, folderIdentity, isFixedDir, touchesToolDir } from '../reservedDir';
+import { localMinute } from '../schedule';
 import { ACTIVE, canApply, transition, type JobEvent } from './state';
 import type { Store } from './store';
 import { isUsableDoneName } from './validate';
@@ -24,7 +26,7 @@ const COULD_NOT_START = 'could not start the download';
 
 const ok = (): Result<null> => ({ ok: true, value: null });
 /** A failure with a fixed code: its English text and the code. */
-const fail = (code: 'pauseNotConfirmed' | 'cancelNotConfirmed' | 'closing' | 'cutOff' | 'folderNotFixed' | 'badRequest'): Result<null> => ({
+const fail = (code: 'pauseNotConfirmed' | 'cancelNotConfirmed' | 'closing' | 'cutOff' | 'folderNotFixed' | 'destinationConflict'): Result<null> => ({
   ok: false,
   error: ERROR_TEXT[code],
   code,
@@ -34,6 +36,58 @@ const noop = (): void => undefined;
 function claimedName(job: Job): string | null {
   if (job.state === 'skipped') return null;
   return job.kind === 'media' ? job.baseName : job.fileName;
+}
+
+/**
+ * Find equal names and dot-prefix claims (the same rule as nameConflicts) without comparing every
+ * pair on startup. Resolve folders only for possible matches, and discard the index after this scan.
+ * Admission and destructive verbs always get a fresh view of junctions.
+ */
+function recoveredConflicts(jobs: Job[]): Set<string> {
+  const conflicts = new Set<string>();
+  if (!jobs.some(j => j.state === 'queued')) return conflicts;
+  const claims = new Map<string, Job[]>();
+  const queued = new Set<string>();
+  for (const job of jobs) {
+    const name = claimedName(job);
+    if (name === null) continue;
+    const key = nameKey(name);
+    if (job.state === 'queued') queued.add(key);
+    const owners = claims.get(key);
+    if (owners) owners.push(job);
+    else claims.set(key, [job]);
+  }
+
+  const keys = directoryKeys();
+  const indexed = new Map<string, Map<string, string>>();
+  for (const [name, owners] of claims) {
+    // A single representative per folder suffices once all other exact owners are marked.
+    const compare = (prefix: string): void => {
+      if (!queued.has(name) && !queued.has(prefix)) return;
+      const candidates = claims.get(prefix);
+      if (!candidates) return;
+      let folders = indexed.get(prefix);
+      if (!folders) {
+        folders = new Map();
+        for (const candidate of candidates) {
+          for (const key of keys(candidate.dir)) folders.set(key, candidate.id);
+        }
+        indexed.set(prefix, folders);
+      }
+      for (const owner of owners) {
+        for (const key of keys(owner.dir)) {
+          const other = folders.get(key);
+          if (other !== undefined && other !== owner.id) {
+            conflicts.add(owner.id);
+            conflicts.add(other);
+          }
+        }
+      }
+    };
+    if (owners.length > 1) compare(name);
+    for (let dot = name.indexOf('.'); dot >= 0; dot = name.indexOf('.', dot + 1)) compare(name.slice(0, dot));
+  }
+  return conflicts;
 }
 
 /** A finite, non-negative number, else null. */
@@ -100,7 +154,7 @@ export interface QueueDeps {
  * are required, so no caller can forget them. referer and userAgent are stored as given: they must already
  * satisfy reduceReferer (equal to their own reduction) and isUserAgent, or be null.
  */
-export interface QueueAdd extends AddRequest {
+export interface QueueAdd extends Omit<AddRequest, 'folderChoice'> {
   /** One listing per exact destination spelling, consumed only during this call. */
   listings: ReadonlyMap<string, readonly string[]>;
   referer: string | null;
@@ -125,10 +179,18 @@ interface FolderNames {
   disk: readonly string[];
 }
 
+interface Admission {
+  /** A confirmed speed restart may keep its slot on this pass only. */
+  continuing?: string;
+  /** An explicit settings save retries any rate the engine did not confirm. */
+  settingsSaved?: boolean;
+}
+
 export class Queue {
   private jobs: Job[];
   private groups: Group[];
   private settings: Settings;
+  private policy: ReturnType<typeof scheduleStatus>;
   private readonly store: Store;
   private readonly folderIdentity: (dir: string) => string | null;
   private readonly media: Engine;
@@ -144,6 +206,8 @@ export class Queue {
   private waitToken = 0;
   /** Jobs whose cancel is waiting for the engine: never started meanwhile. */
   private readonly cancelling = new Set<string>();
+  /** Last manual pause/cancel waiting on each chain, visible even during an async speed restart. */
+  private readonly pendingStops = new Map<string, Promise<void>>();
   /** Per job, the tail of its verb chain. */
   private readonly chains = new Map<string, Promise<void>>();
   /**
@@ -151,12 +215,14 @@ export class Queue {
    * one sent since that aria2 has not refused. A file job's limit that aria2 did not confirm is
    * removed, so the next settings save sends it again.
    */
-  private readonly limits = new Map<string, number | null>();
+  private readonly limits = new Map<string, { bytes: number | null }>();
   private readonly changedListeners: ((s: Snapshot) => void)[] = [];
   private readonly finishedListeners: ((e: Finished) => void)[] = [];
   private readonly saveListeners: ((error: string | null) => void)[] = [];
   /** The groups announced so far in the running outer state change (announcingOnce); null outside one. */
   private announcedGroups: Set<string> | null = null;
+  /** An engine can report its own failure before start() returns. Keep it in the current admission loop. */
+  private starting: { id: string; failed: boolean; terminal: Job[] } | null = null;
   private lastNotify = 0;
   private notifyPending = false;
   private lastSave = 0;
@@ -178,12 +244,13 @@ export class Queue {
     if (deps.straysCleared) this.jobs = this.jobs.map((j) => (j.interrupted ? { ...j, interrupted: false } : j));
     // A legacy snapshot may already have queued two owners of the same partial files.
     // Hold them before the first schedule; cancelling one releases the remaining owner's name.
-    const keys = directoryKeys();
-    this.jobs = this.jobs.map((job) => job.state === 'queued' && this.sharedDestination(job, keys)
+    const conflicts = recoveredConflicts(this.jobs);
+    this.jobs = this.jobs.map((job) => job.state === 'queued' && conflicts.has(job.id)
       ? transition(job, { type: 'pause' }) : job);
     this.groups = [...deps.initial.groups];
     this.settings = deps.settings;
     this.now = deps.now ?? Date.now;
+    this.policy = this.currentPolicy();
     this.setTimer = deps.setTimer ?? ((fn, ms) => setTimeout(fn, ms));
     this.media.on((ev) => this.onEngineEvent(ev));
     this.file.on((ev) => this.onEngineEvent(ev));
@@ -237,8 +304,29 @@ export class Queue {
 
   setSettings(s: Settings): void {
     this.settings = s;
-    this.commit();
-    this.retune();
+    this.commit({ settingsSaved: true });
+  }
+
+  private currentPolicy(): ReturnType<typeof scheduleStatus> {
+    return scheduleStatus(this.settings, localMinute(new Date(this.now())));
+  }
+
+  private applyPolicy(next: ReturnType<typeof scheduleStatus>, settingsSaved = false): void {
+    const previous = this.policy;
+    this.policy = next;
+    if (settingsSaved || previous.effectiveKbps !== next.effectiveKbps) this.retune();
+  }
+
+  /** A clock sample alone never persists a derived speed or wakes a paused row. */
+  refreshSchedule(): void {
+    if (this.closed) return;
+    const next = this.currentPolicy();
+    if (!this.policy.startsAllowed && next.startsAllowed && this.jobs.some(job => this.eligible(job))
+      && this.jobs.filter(job => ACTIVE.has(job.state)).length < this.settings.maxConcurrent) {
+      this.commit();
+      return;
+    }
+    this.applyPolicy(next);
   }
 
   /**
@@ -379,7 +467,7 @@ export class Queue {
   /** Runs the verb after the job's earlier verbs; ok when it did its work or had nothing to do. */
   job(id: string, verb: JobVerb): Promise<Result<null>> {
     if (this.closed) return Promise.resolve(fail('closing'));
-    return this.enqueue(id, () => this.runVerb(id, verb, false));
+    return this.enqueue(id, () => this.runVerb(id, verb, false), verb);
   }
 
   /** One verb per member, each on its member's chain; the first error, else ok. */
@@ -389,7 +477,7 @@ export class Queue {
     // Check every member before scheduling any destructive work, including removal of completed rows.
     if (verb === 'cancel' && members.some((j) => j.interrupted)) return fail('cutOff');
     const keys = directoryKeys();
-    const results = await Promise.all(members.map((m) => this.enqueue(m.id, () => this.runVerb(m.id, verb, true, keys))));
+    const results = await Promise.all(members.map((m) => this.enqueue(m.id, () => this.runVerb(m.id, verb, true, keys), verb)));
     return results.find((r) => !r.ok) ?? ok();
   }
 
@@ -403,7 +491,7 @@ export class Queue {
   }
 
   async pauseAll(): Promise<void> {
-    await Promise.all(this.jobs.map((j) => this.enqueue(j.id, () => this.pauseVerb(j.id))));
+    await Promise.all(this.jobs.map((j) => this.enqueue(j.id, () => this.pauseVerb(j.id), 'pause')));
   }
 
   /**
@@ -428,11 +516,15 @@ export class Queue {
   // ---- verbs ----
 
   /** Chains `run` behind the job's earlier verbs. It starts on a later microtask, never in this tick. */
-  private enqueue(id: string, run: () => Promise<Result<null>>): Promise<Result<null>> {
+  private enqueue(id: string, run: () => Promise<Result<null>>, verb?: JobVerb): Promise<Result<null>> {
     const previous = this.chains.get(id) ?? Promise.resolve();
     // A verb still waiting when closing started does nothing.
-    const result = previous.then(() => (this.closed ? fail('closing') : run()));
+    const result: Promise<Result<null>> = previous.then(() => {
+      if (this.pendingStops.get(id) === tail) this.pendingStops.delete(id);
+      return this.closed ? fail('closing') : run();
+    });
     const tail = result.then(noop, noop);
+    if (verb === 'pause' || verb === 'cancel') this.pendingStops.set(id, tail);
     this.chains.set(id, tail);
     void tail.then(() => {
       if (this.chains.get(id) === tail) this.chains.delete(id);
@@ -483,7 +575,7 @@ export class Queue {
     const job = this.find(id);
     if (!job || !canApply(job, 'resume')) return ok();
     if (job.interrupted) return skipCutOff ? ok() : fail('cutOff');
-    if (this.sharedDestination(job, keys)) return fail('badRequest');
+    if (this.sharedDestination(job, keys)) return fail('destinationConflict');
     this.apply(id, { type: 'resume' });
     this.commit();
     return ok();
@@ -492,7 +584,7 @@ export class Queue {
   private async retryVerb(id: string, keys?: ReturnType<typeof directoryKeys>): Promise<Result<null>> {
     const job = this.find(id);
     if (!job || !canApply(job, 'retry')) return ok();
-    if (this.sharedDestination(job, keys)) return fail('badRequest');
+    if (this.sharedDestination(job, keys)) return fail('destinationConflict');
     this.apply(id, { type: 'retry' });
     this.commit();
     return ok();
@@ -548,7 +640,7 @@ export class Queue {
     if (!job || !TERMINAL.has(job.state)) return ok();
     if (withFile && job.state === 'done' && job.fileName !== null) {
       if (!isFixedDir(job.dir) || this.inToolDir?.(job.dir)) return fail('folderNotFixed');
-      if (this.sharedDestination(job)) return fail('badRequest');
+      if (this.sharedDestination(job)) return fail('destinationConflict');
       try {
         const leaf = ownedLeaf(job.dir, job.fileName, readdirSync(job.dir));
         if (leaf !== null) rmSync(join(job.dir, leaf));
@@ -567,15 +659,20 @@ export class Queue {
   /** A limit restart, queued by setSettings. It looks again when it runs; a stop that is not confirmed leaves the job running. */
   private async restartVerb(id: string): Promise<Result<null>> {
     const job = this.find(id);
+    if (this.pendingStops.has(id)) return ok();
     if (!job || !usesYtdlp(job) || (job.state !== 'probing' && job.state !== 'downloading')) return ok();
-    if (this.limits.get(id) === this.share()) return ok();
+    if (this.limits.get(id)?.bytes === this.share()) return ok();
     try {
       await this.media.stop(id);
     } catch {
       return ok(); // keeps its old limit; the next settings change tries again
     }
-    this.apply(id, { type: 'requeue' });
-    this.commit();
+    if (this.closed) return ok();
+    const current = this.find(id);
+    if (!current || !canApply(current, 'requeue')) return ok();
+    const pause = this.pendingStops.has(id);
+    this.apply(id, { type: pause ? 'pause' : 'requeue' });
+    this.commit(pause ? {} : { continuing: id });
     return ok();
   }
 
@@ -675,6 +772,8 @@ export class Queue {
 
   /** A job's engine gave up on it: retried after a delay when it may be, else failed or skipped and announced. */
   private onFailure(job: Job, ev: { outcome: 'failed' | 'skipped'; reason: string; retryable: boolean }): void {
+    const start = this.starting?.id === job.id ? this.starting : null;
+    if (start) start.failed = true;
     if (ev.outcome === 'failed' && ev.retryable && job.attempts < MAX_ATTEMPTS) {
       const attempts = job.attempts + 1;
       this.replace({ ...job, state: 'queued', attempts, reason: `retrying (${attempts}/${MAX_ATTEMPTS})`, speed: 0, eta: null });
@@ -687,11 +786,15 @@ export class Queue {
         this.waiting.delete(job.id);
         this.commit();
       }, RETRY_DELAYS_MS[attempts - 1] ?? 60000);
-      this.commit();
+      if (!start) this.commit();
       return;
     }
     const type = ev.outcome === 'skipped' && canApply(job, 'skip') ? 'skip' : 'fail';
     this.apply(job.id, { type, reason: ev.reason });
+    if (start) {
+      start.terminal.push(job);
+      return;
+    }
     this.announcingOnce(() => {
       this.commit();
       this.announce(job);
@@ -764,14 +867,27 @@ export class Queue {
     }
   }
 
+  private eligible(job: Job): boolean {
+    return job.state === 'queued' && !this.waiting.has(job.id) && !this.cancelling.has(job.id) && !this.pendingStops.has(job.id);
+  }
+
   /** Moves queued jobs to probing while slots are free, oldest first. Returns their ids; nothing while closed. */
-  private schedule(): string[] {
+  private schedule({ continuing, settingsSaved }: Admission): string[] {
     if (this.closed) return [];
+    this.applyPolicy(this.currentPolicy(), settingsSaved);
+    if (!this.policy.startsAllowed && continuing === undefined) return [];
+    // Recheck at admission, even if a schedule was disabled several commits before a slot freed up.
+    const keys = directoryKeys();
     let active = this.jobs.filter((j) => ACTIVE.has(j.state)).length;
     const started: string[] = [];
     for (const job of [...this.jobs]) {
       if (active >= this.settings.maxConcurrent) break;
-      if (job.state !== 'queued' || this.waiting.has(job.id) || this.cancelling.has(job.id)) continue;
+      if (!this.policy.startsAllowed && job.id !== continuing) continue;
+      if (!this.eligible(job)) continue;
+      if (this.sharedDestination(job, keys)) {
+        this.apply(job.id, { type: 'pause' });
+        continue;
+      }
       this.replace(transition(job, { type: 'start' }));
       active += 1;
       started.push(job.id);
@@ -783,12 +899,16 @@ export class Queue {
    * After a state change: transition, prune empty groups, save, then start the engines; tell the window once.
    * Each start first asks extrasFor (X17). A job it throws for fails without an engine call, its attempts and data
    * untouched, and its freed slot is filled by another round of this loop: never by a call to itself. Each such
-   * round ends at least one job, so the loop ends. The jobs that failed so are announced after the one notify.
+   * round ends at least one job or puts it on a retry timer. A synchronous spawn failure takes the same
+   * path through the loop. Terminal failures are announced after the one notify.
    */
-  private commit(): void {
+  private commit(admission: Admission = {}): void {
     const failedAtStart: Job[] = [];
     for (;;) {
-      const started = this.schedule();
+      // A confirmed speed restart may keep its existing slot only in this admission
+      // pass. The exception never belongs to a queued row, a retry or a saved job.
+      const started = this.schedule(admission);
+      admission = {};
       this.groups = this.groups.filter((g) => this.jobs.some((j) => j.groupId === g.id));
       this.save();
       if (started.length === 0) break;
@@ -814,8 +934,14 @@ export class Queue {
       // The share counts only the jobs that really start.
       const limit = this.share();
       for (const { job, extras } of ready) {
-        this.limits.set(job.id, limit);
-        this.engineOf(job).start(job, { settings: this.settings, rateLimitBytes: limit, extras });
+        this.limits.set(job.id, { bytes: limit });
+        this.starting = { id: job.id, failed: false, terminal: failedAtStart };
+        try {
+          this.engineOf(job).start(job, { settings: this.settings, rateLimitBytes: limit, extras });
+          if (this.starting.failed) failedThisRound = true;
+        } finally {
+          this.starting = null;
+        }
       }
       if (!failedThisRound) break;
     }
@@ -898,10 +1024,13 @@ export class Queue {
 
   /** One speed budget: each active job's share in bytes/s, null = no limit. Never 0. */
   private share(): number | null {
-    const { speedLimitKbps, maxConcurrent } = this.settings;
+    const { maxConcurrent } = this.settings;
+    const { effectiveKbps: speedLimitKbps } = this.policy;
     if (speedLimitKbps === 0) return null;
     const active = this.jobs.filter((j) => ACTIVE.has(j.state)).length;
-    return Math.max(1, Math.floor((speedLimitKbps * 1024) / Math.max(maxConcurrent, active)));
+    // Legacy settings can contain a finite number that overflows when converted to bytes.
+    const budget = Math.min(speedLimitKbps, Number.MAX_SAFE_INTEGER) * 1024;
+    return Math.max(1, Math.floor(budget / Math.max(maxConcurrent, active)));
   }
 
   /**
@@ -912,7 +1041,7 @@ export class Queue {
     if (this.closed) return;
     const limit = this.share();
     for (const job of this.jobs) {
-      if (!ACTIVE.has(job.state) || this.limits.get(job.id) === limit) continue;
+      if (!ACTIVE.has(job.state) || this.limits.get(job.id)?.bytes === limit) continue;
       if (!usesYtdlp(job)) this.sendLimit(job.id, limit);
       else if (job.state !== 'merging') void this.enqueue(job.id, () => this.restartVerb(job.id));
     }
@@ -924,9 +1053,11 @@ export class Queue {
    * The removal is guarded: a newer limit recorded meanwhile is not wiped by this older failure.
    */
   private sendLimit(id: string, limit: number | null): void {
-    this.limits.set(id, limit);
+    // Identity also distinguishes A -> B -> A and a new launch of the same job.
+    const sent = { bytes: limit };
+    this.limits.set(id, sent);
     const forget = (): void => {
-      if (this.limits.get(id) === limit) this.limits.delete(id);
+      if (this.limits.get(id) === sent) this.limits.delete(id);
     };
     let answer: Promise<boolean>;
     try {
