@@ -1,24 +1,30 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { isLanguageSetting, isThemeSetting } from '../../../shared/i18n';
-import type { BinStatus, ErrorInfo, PairingsView, ServerStatus, Settings } from '../../../shared/types';
+import type { AppStatus, BinStatus, ErrorInfo, PairingsView, ServerStatus, Settings } from '../../../shared/types';
 import { errorText, settingsOutcome, statusMessage } from '../errors';
+import { unsupportedFolder } from '../model/folderChoice';
 import { presets } from '../model/dock';
+import { matchesSettings, pendingEdits, rebaseSettings } from '../model/settingsDraft';
 import type { SettingsSection } from '../model/settingsSection';
 import { S } from '../strings';
 import { Icon } from './Icon';
+import { SmartFolders } from './SmartFolders';
+import { DownloadSchedule } from './DownloadSchedule';
 import { decodeQuality, encodeQuality, parseLangs, qualityOptions } from './quality';
 import { useDialogFocus } from './useDialogFocus';
 import '../settingsControls.css';
+import '../organization.css';
 
 import type { Updates } from '../useUpdates';
 
 interface Props {
   updates: Updates;
   settings: Settings;
+  schedule: AppStatus['schedule'];
   onSaved(s: Settings): void;
   onPreviewLanguage(language: Settings['language']): void;
-  pendingSave: Settings | null;
-  onPendingSave(request: Settings | null): void;
+  pendingSave: Partial<Settings> | null;
+  onPendingSave(request: Partial<Settings> | null): void;
   /** Something to tell after the dialog closed (a save that worked with a warning); App shows it in its banner. */
   onNotice(info: ErrorInfo): void;
   onClose(): void;
@@ -216,38 +222,46 @@ function BrowserPanel({ draftPort }: { draftPort: number }) {
   );
 }
 
-function matchesSettings(request: Settings, stored: Settings): boolean {
-  return (Object.keys(request) as (keyof Settings)[]).every(key => {
-    if (key === 'defaultQuality') return encodeQuality(request.defaultQuality) === encodeQuality(stored.defaultQuality);
-    if (key === 'subtitleLangs') return request.subtitleLangs.length === stored.subtitleLangs.length &&
-      request.subtitleLangs.every((lang, i) => lang === stored.subtitleLangs[i]);
-    return request[key] === stored[key];
-  });
-}
-
-export function SettingsDialog({ updates, settings, pendingSave, onPendingSave, onSaved, onPreviewLanguage, onNotice, onClose: closeDrawer, initialSection, inert }: Props) {
+export function SettingsDialog({ updates, settings, schedule, pendingSave, onPendingSave, onSaved, onPreviewLanguage, onNotice, onClose: closeDrawer, initialSection, inert }: Props) {
   const root = useRef<HTMLDivElement>(null);
   // True while a Save is pending: the drawer then refuses to close, so it cannot be reopened over a stale draft or
   // remounted by that Save's language change (amendment 2, A4). The close function reads the ref (Esc's document
   // listener keeps the first render's function); the state disables Save and Close.
   const savingRef = useRef(false);
   const [saving, setSaving] = useState(false);
+  const saveButton = useRef<HTMLButtonElement>(null);
+  const restoreSaveFocus = useRef(false);
+  // Disabling Save sends keyboard focus to the body. Restore it only if the drawer stayed
+  // open and focus hasn't moved to a different control or a browser hand-off sheet.
+  useLayoutEffect(() => {
+    if (saving || !restoreSaveFocus.current) return;
+    restoreSaveFocus.current = false;
+    if (!inert && document.activeElement === document.body) saveButton.current?.focus();
+  }, [saving, inert]);
   // Esc (both handlers) and the Close button all go through this.
   const onClose = (): void => {
     if (savingRef.current) return;
     closeDrawer();
   };
   const onKeyDown = useDialogFocus(root, onClose, SETTINGS_RETURN_FOCUS);
-  const [draft, setDraft] = useState(pendingSave ?? settings);
+  const [edits, setEdits] = useState<Partial<Settings>>(() => pendingSave ?? {});
+  const draft = rebaseSettings(settings, edits);
+  const folderHintId = useId();
+  const showFolderHint = unsupportedFolder(draft.downloadDir);
+  const invalidFolder = showFolderHint && draft.downloadDir !== settings.downloadDir;
+  const [picking, setPicking] = useState(false);
+  const [checked, setChecked] = useState(false);
   // Keep the editing mode independent of the number. Typing 2048 must not unmount the field.
-  const [customLimit, setCustomLimit] = useState(() => !presets.includes(draft.speedLimitKbps));
+  const [customMode, setCustomLimit] = useState<boolean | null>(null);
+  const customLimit = customMode ?? !presets.includes(draft.speedLimitKbps);
   const [invalidLimit, setInvalidLimit] = useState(false);
   const limitField = useRef<HTMLInputElement>(null);
   const revealLimit = useRef(false);
   const limitHintId = useId();
   const limitUnitsId = useId();
   const limitErrorId = useId();
-  const [langs, setLangs] = useState((pendingSave ?? settings).subtitleLangs.join(', '));
+  const [typedLangs, setLangs] = useState<string | null>(null);
+  const langs = typedLangs ?? draft.subtitleLangs.join(', ');
   const [verified, setVerified] = useState(false);
   const [binsUnavailable, setBinsUnavailable] = useState(false);
   const [readingBins, setReadingBins] = useState(false);
@@ -329,7 +343,10 @@ export function SettingsDialog({ updates, settings, pendingSave, onPendingSave, 
     }
   }, [customLimit, invalidLimit]);
 
-  const set = <K extends keyof Settings>(key: K, value: Settings[K]) => setDraft((d) => ({ ...d, [key]: value }));
+  const set = <K extends keyof Settings>(key: K, value: Settings[K]) => {
+    setVerified(false);
+    setEdits(d => ({ ...d, [key]: value }));
+  };
 
   async function browse() {
     try {
@@ -344,7 +361,7 @@ export function SettingsDialog({ updates, settings, pendingSave, onPendingSave, 
     }
   }
 
-  async function verify(request: Settings) {
+  async function verify(request: Partial<Settings>) {
     try {
       const stored = await window.fetchly.getSettings();
       onSaved(stored);
@@ -357,13 +374,23 @@ export function SettingsDialog({ updates, settings, pendingSave, onPendingSave, 
   }
 
   async function save() {
-    if (savingRef.current) return;
+    if (savingRef.current || picking) return;
     // A pending write is always checked before validating an unrelated, newer draft.
+    if (!pendingSave) {
+      setChecked(true);
+      const invalid = dialog.current?.querySelector<HTMLElement>('[data-setting-invalid="true"]');
+      if (invalid) {
+        invalid.focus({ preventScroll: true });
+        invalid.scrollIntoView({ block: 'center' });
+        return;
+      }
+    }
     if (!pendingSave && limitField.current && !limitField.current.validity.valid) {
       setInvalidLimit(true);
       limitField.current.focus();
       return;
     }
+    restoreSaveFocus.current = document.activeElement === saveButton.current;
     savingRef.current = true;
     setSaving(true);
     setError(null);
@@ -378,7 +405,8 @@ export function SettingsDialog({ updates, settings, pendingSave, onPendingSave, 
       try {
         res = await window.fetchly.setSettings(request);
       } catch {
-        await verify(request);
+        // Capture intent against the submission baseline. A later Dock speed edit must survive reopening.
+        await verify(pendingEdits(settings, request));
         return;
       }
       const { saved, notice, failure } = settingsOutcome(res);
@@ -459,16 +487,22 @@ export function SettingsDialog({ updates, settings, pendingSave, onPendingSave, 
           <label>
             {S.downloadDir}
             <span className="row">
-              <input disabled={saving} type="text" dir="ltr" value={draft.downloadDir} onChange={(e) => set('downloadDir', e.target.value)} spellCheck={false} />
+              <input disabled={saving} type="text" dir="ltr" value={draft.downloadDir}
+                data-setting-invalid={invalidFolder} aria-invalid={invalidFolder}
+                aria-describedby={showFolderHint ? folderHintId : undefined}
+                onChange={(e) => set('downloadDir', e.target.value)} spellCheck={false} />
               <button disabled={saving} type="button" onClick={() => void browse()}>
                 {S.browse}
               </button>
             </span>
           </label>
+          {showFolderHint && <small className="folder-warning" id={folderHintId} role="alert">{S.destination.unsupported}</small>}
           <label className="check">
             <input disabled={saving} type="checkbox" checked={draft.askEveryTime} onChange={(e) => set('askEveryTime', e.target.checked)} />
             {S.askEveryTime}
           </label>
+          <SmartFolders rules={draft.folderRules} saved={settings.folderRules} disabled={saving || picking} checked={checked}
+            onPicking={setPicking} onChange={rules => set('folderRules', rules)} />
 
           <label className="concurrency">
             {S.maxConcurrent}
@@ -522,6 +556,7 @@ export function SettingsDialog({ updates, settings, pendingSave, onPendingSave, 
                     aria-invalid={invalidLimit}
                     aria-describedby={invalidLimit ? limitErrorId : limitUnitsId}
                     onChange={(e) => {
+                      setCustomLimit(true);
                       setInvalidLimit(false);
                       set('speedLimitKbps', Number(e.target.value));
                     }}
@@ -533,6 +568,8 @@ export function SettingsDialog({ updates, settings, pendingSave, onPendingSave, 
             )}
             <small id={limitHintId}>{S.speedLimitHint}</small>
           </div>
+          <DownloadSchedule settings={settings} draft={draft} schedule={schedule} disabled={saving}
+            checked={checked} onChange={set} />
 
           <label>
             {S.defaultQuality}
@@ -554,9 +591,11 @@ export function SettingsDialog({ updates, settings, pendingSave, onPendingSave, 
             {S.preferMp4}
           </label>
           <label className="check">
-            <input disabled={saving} type="checkbox" checked={draft.autoResumeOnStart} onChange={(e) => set('autoResumeOnStart', e.target.checked)} />
+            <input data-auto-resume="" disabled={saving || (!!draft.startWindow && !draft.autoResumeOnStart)} type="checkbox"
+              checked={draft.autoResumeOnStart} onChange={(e) => set('autoResumeOnStart', e.target.checked)} />
             {S.autoResume}
           </label>
+          {draft.startWindow && !draft.autoResumeOnStart && <small>{S.scheduler.restricted}</small>}
 
           <h3 data-section="browser" tabIndex={-1}>
             <Icon name="globe" />
@@ -643,7 +682,7 @@ export function SettingsDialog({ updates, settings, pendingSave, onPendingSave, 
           <button type="button" disabled={saving} onClick={onClose}>
             {previewing ? S.cancelAppearance : S.close}
           </button>
-          <button type="button" className="primary" disabled={saving} onClick={() => void save()}>
+          <button type="button" ref={saveButton} className="primary" disabled={saving || picking} onClick={() => void save()}>
             {pendingSave ? S.checkAgain : S.save}
           </button>
         </div>

@@ -1,55 +1,47 @@
 :root {
   color-scheme: light dark;
-  font-family: 'Segoe UI', system-ui, sans-serif;
-  font-size: 14px;
+  font: 14px/1.5 "Segoe UI", system-ui, sans-serif;
+  background: light-dark(#f7f9ff, #10161f);
+  color: light-dark(#111d34, #eef4ff);
+  --soft: light-dark(#eaf0fc, #1c2737);
+  --muted: light-dark(#475671, #b4c4dc);
+  --accent: light-dark(#244ac3, #9fb6ff);
+  --line: light-dark(#cdd7ea, #344259);
+  --green: light-dark(#00775f, #68e3c1);
 }
-
-body {
-  margin: 0;
-  width: 320px;
-}
-
-main {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding: 14px;
-}
-
-h1 {
-  margin: 0;
-  font-size: 16px;
-  font-weight: 600;
-}
-
-p {
-  margin: 0;
-  line-height: 1.4;
-}
-
-form {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-input {
-  padding: 6px 8px;
-  font: inherit;
-}
-
-.actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-button {
-  padding: 6px 12px;
-  font: inherit;
-  cursor: pointer;
-}
-
-[hidden] {
-  display: none !important;
-}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { width: 352px; margin: 0; }
+main { padding: 16px 20px 12px; }
+header, .actions, .bridge { display: flex; align-items: center; gap: 10px; }
+header strong { font-size: 21px; letter-spacing: -.6px; }
+svg { width: 20px; height: 20px; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; fill: none; }
+section { margin: 16px 0; }
+h1 { margin: 0; font-size: 21px; line-height: 1.3; font-weight: 650; }
+.bridge { justify-content: center; margin: 0 auto 9px; }
+.bridge > svg:not(#wave) { width: 42px; height: 42px; padding: 9px; border-radius: 14px; background: var(--soft); color: var(--accent); }
+.bridge > svg:last-child { color: var(--green); }
+#wave { width: 172px; height: 60px; stroke: url(#flow); stroke-width: 1.3; animation: arrive .48s ease-out; }
+@keyframes arrive { from { transform: scaleY(.2); opacity: .25; } }
+.bridge:not([hidden]) ~ h1, #version-row { text-align: center; }
+.bridge:not([hidden]) ~ h1::before { content: ""; display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-inline-end: 9px; vertical-align: 3px; background: var(--green); }
+p { color: var(--muted); margin: 6px 0 0; overflow-wrap: anywhere; }
+#version-row, #notice { font-size: 13px; }
+#notice { padding: 12px 0; border-top: 1px solid var(--line); }
+#notice strong { display: block; color: light-dark(#192940, #e3ecfa); font-weight: 600; margin-bottom: 3px; }
+#version { font-variant-numeric: tabular-nums; }
+form { display: grid; gap: 6px; margin-bottom: 16px; }
+label { font-weight: 600; }
+button, input { font: inherit; color: inherit; border-radius: 10px; }
+input { width: 100%; background: var(--soft); border: 1px solid var(--line); padding: 9px 12px; margin-bottom: 6px; }
+button { font-weight: 600; background: var(--soft); color: var(--accent); border: none; min-height: 42px; padding: 8px 15px; cursor: pointer; }
+button:hover { background: light-dark(#dde7fc, #273952); }
+#pair { color: light-dark(white, #0a1834); background: light-dark(#2449c5, #9bb1ff); }
+#pair:hover { filter: brightness(1.08); }
+#check-again { margin-inline-start: auto; width: 42px; padding: 0; display: grid; place-items: center; }
+.actions { justify-content: space-between; }
+#unpair { color: var(--muted); background: none; }
+#unpair:hover { color: light-dark(#a61a2f, #ff9fa7); background: light-dark(#fee9ed, #3a2431); }
+:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) { #wave { animation: none; } }
+@media (forced-colors: active) { button { border: 1px solid ButtonText; } }

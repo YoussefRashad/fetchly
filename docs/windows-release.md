@@ -5,17 +5,17 @@ Fetchly ships as a Windows x64 Portable executable. This checkout only builds lo
 ## Prepare a candidate
 
 1. Review the source revision, local changes and test evidence. Obtain owner review of sensitive pairing, extension and persisted-state changes before committing. Require CI on the approved revision. A working-tree build is for evaluation only.
-2. Confirm the desktop version and matching lockfile. A beta appends `-beta.N` to the three-part version. The extension keeps its numeric core. Check the Portable asset name in `electron-builder.yml` against the update parser.
+2. Confirm the desktop version and matching lockfile. A beta appends `-beta.N` to the three-part version. The extension keeps the three-part numeric core. For extension-only releases append an increasing fourth component from 1 to 65535 and use a separate extension tag. Leave previous assets unchanged. Check the Portable asset name in `electron-builder.yml` against the update parser.
 3. Run typecheck, lint, the focused regression tests, the full suite under the shared lock and both builds as described in AGENTS.md. Run the isolated desktop and extension checks on Windows. Include first launch, interruption, recovery and an upgrade from the previous public version when available.
-4. Run `npm run dist:portable` from a clean release workspace. It builds the app and generates the icon and third-party notices before packaging with publishing disabled. Confirm that `resources/NOTICES.txt` and the tested `app.asar` are in the archive. Review redistribution terms and notices for the exact dependencies being shipped. Media tools are downloaded separately at runtime.
+4. Run `npm run dist:portable` from a clean release workspace. It builds the app, bundles the Fetchly icon and generates third-party notices before packaging with publishing disabled. Confirm that `resources/NOTICES.txt` and the tested `app.asar` are in the archive. Verify the Fetchly mark in Explorer, the running window, the taskbar and the tray. Review redistribution terms and notices for the exact dependencies being shipped. Media tools are downloaded separately at runtime.
 5. Use a trusted build environment. Keep signing credentials and service configuration outside the checkout. Never put a key, password or access token in a ticket, chat, command line or release asset.
 
 ## Unsigned public beta
 
-Use the [public beta notes](releases/v0.1.0-beta.1.md) and label the GitHub entry as a pre-release. Keep it out of the stable channel. The reviewed revision must include the app, extension and beta version changes. Do not point the tag at an earlier feature branch or at a checkout with uncommitted work.
+Use the [public beta notes](releases/v0.1.0-beta.2.md) and label the GitHub entry as a pre-release. Keep it out of the stable channel. The reviewed revision must include the app, extension and beta version changes. Do not point the tag at an earlier feature branch or at a checkout with uncommitted work.
 
 - Build the Portable and extension on the approved revision. Record the version and SHA-256 of the exact output. The unsigned preview needs explicit disclosure in both the release description and README.
-- Zip the seven production extension files with `manifest.json` at the root. Verify each member against `extension/dist`. Include the executable, optional extension ZIP and checksums. Never attach the working tree, test profiles or internal evidence.
+- Zip the 11 production files, including all four PNGs under `icons/`, with `manifest.json` at the root. Verify every GitHub member against `extension/dist`. Package the Chrome Web Store edition separately from `dist/chrome-store` and check its restricted permissions. Include the executable, optional extension ZIP and checksums. Never attach the working tree, test profiles or internal evidence.
 - Test the actual launcher and pairing on the build intended for distribution. Recompute the checksums after any rebuild. Verify a downloaded copy of each staged asset and its digest before publication.
 - Keep the release in draft until the owner authorizes publication. Never mark an unsigned preview as latest. The signed stable gate below remains mandatory for the stable channel.
 
@@ -37,7 +37,12 @@ Use PowerShell 7.2 or newer and a trusted 7-Zip installation. Supply the expecte
 ./scripts/verify-release.ps1 -Directory dist -SevenZip 'C:\Program Files\7-Zip\7z.exe' -Publisher $approvedSubject
 ```
 
-The gate checks the embedded application against the unpacked copy and checks the size, product version, Windows trust status, timestamp and expected signer of both executables. Only a successful gate outputs the final SHA-256 checksum line. A matching digest alone cannot establish publisher identity. Keep failure evidence for unsigned and mismatched builds.
+The stable gate uses `scripts/verify-portable-content.ps1` to compare the nested NSIS x64 payload
+(`Fetchly.exe`, `resources/app.asar` and `resources/NOTICES.txt`) against the unpacked build.
+It also checks size, product version, Windows trust, timestamp and expected signer of both executables.
+The standalone content comparison can be exercised on an unsigned beta. It grants no signing or release approval.
+For an offline check under the suite lock, run
+`./e2e/real/portable-content.ps1 -SevenZip 'C:\Program Files\7-Zip\7z.exe'` from the repository root. Only a successful gate outputs the final SHA-256 checksum line. A matching digest alone cannot establish publisher identity. Keep failure evidence for unsigned and mismatched builds.
 
 ## Publish only with approval
 

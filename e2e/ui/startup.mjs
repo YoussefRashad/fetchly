@@ -33,6 +33,44 @@ export async function startup(test) {
       await ready(page);
     });
 
+    await test({ name: 'compact setup shows only the current transfer without technical details', language, startup: 'afterInstall', snapshot: queue, width: 375, height: 550 }, async page => {
+      const setup = page.locator('.install');
+      const install = setup.getByRole('button', { name: language === 'ar' ? 'تنزيل وتثبيت' : 'Download and install' });
+      await install.waitFor();
+      assert.doesNotMatch(await setup.innerText(), /yt-dlp|ffmpeg|aria2c|GitHub/);
+      assert.equal(await setup.locator('details,summary').count(), 0);
+      await page.evaluate(() => { window.fixture.holdInstall = true; });
+      await install.click();
+      assert.ok(await setup.locator('button').isDisabled());
+      const bar = setup.getByRole('progressbar');
+      assert.equal(await bar.count(), 0);
+      await page.evaluate(() => window.fixture.installProgress('ffmpeg', 0));
+      await bar.waitFor();
+      assert.equal(await bar.getAttribute('aria-valuenow'), '0');
+      assert.match(await setup.innerText(), /\b0%/);
+      await page.evaluate(() => window.fixture.installProgress('ffmpeg', 48));
+      await setup.locator('[role=progressbar][aria-valuenow="48"]').waitFor();
+      assert.equal(await bar.getAttribute('aria-valuenow'), '48');
+      assert.equal(await bar.getAttribute('aria-label'), language === 'ar' ? 'تقدّم إعداد دمج الصوت والفيديو' : 'Setup progress for Audio and video merging');
+      assert.match(await setup.innerText(), /48%/);
+      assert.doesNotMatch(await setup.innerText(), /yt-dlp|ffmpeg|aria2c|GitHub/);
+      assert.ok(await setup.evaluate(el => el.scrollWidth <= el.clientWidth));
+      await page.evaluate(() => {
+        window.fixture.installProgress('ffmpeg', 100);
+        window.fixture.installProgress('aria2c', 12);
+      });
+      await setup.locator('[role=progressbar][aria-valuenow="12"]').waitFor();
+      assert.equal(await bar.count(), 1);
+      await page.evaluate(() => { window.fixture.outcome = 'reject'; window.fixture.releaseInstall(); });
+      await setup.getByRole('alert').waitFor();
+      assert.equal(await bar.count(), 0);
+      await setup.locator('button').click();
+      await setup.locator('button:disabled').waitFor();
+      assert.equal(await bar.count(), 0);
+      await page.evaluate(() => window.fixture.releaseInstall());
+      await setup.getByRole('alert').waitFor();
+    });
+
     await test({ name: 'a lost installation reply unlocks only manual retry', language, startup: 'afterInstall', snapshot: queue }, async page => {
       const install = page.locator('.install button');
       await install.waitFor();

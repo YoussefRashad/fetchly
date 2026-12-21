@@ -145,6 +145,7 @@ export function usePasteBatch({ snapshot, onProbeStart, onProbeEnd, invalidatePr
     return {
       batch: {
         playlist,
+        retryDir: batch.rows.find(row => row.line === line)?.retryDir,
         pending: batch.phase === 'pending',
         select(selected) {
           const live = current.current;
@@ -160,7 +161,7 @@ export function usePasteBatch({ snapshot, onProbeStart, onProbeEnd, invalidatePr
           save(next);
           return true;
         },
-        finish(outcome) {
+        finish(outcome, retryDir) {
           const live = current.current;
           if (!live) return;
           const next = finishAdd(live, id, outcome, probe.kind);
@@ -173,7 +174,7 @@ export function usePasteBatch({ snapshot, onProbeStart, onProbeEnd, invalidatePr
             save(null);
             return;
           }
-          save(next);
+          save(outcome === 'uncertain' ? updateRow(next, line, { retryDir }) : next);
           if (outcome === 'uncertain') inspection.reset();
           if (outcome === 'added') void prepare();
         },

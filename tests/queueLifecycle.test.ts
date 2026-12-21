@@ -210,6 +210,36 @@ const saved = (store: Store): Snapshot => store.load().snapshot;
 const starts = (): string[] => calls.filter((c) => c.startsWith('start:'));
 
 describe('queueLifecycle with a real Queue and Store (F2)', () => {
+  it('preserves a closed start window across engine replacement and never auto-resumes paused rows', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date(2026, 0, 12, 21, 59));
+      const r = run([
+        queuedJob('waiting'),
+        { ...queuedJob('manual'), state: 'paused' },
+        { ...queuedJob('cut-off'), state: 'paused', interrupted: true },
+      ], { startWindow: { startMinute: 1320, endMinute: 360 }, autoResumeOnStart: true });
+      r.control.strays = false;
+      r.control.trayFailures = 1;
+      await r.host.start();
+      expect(r.host.queue()).toBeNull();
+      await r.host.retry();
+      await flush();
+      expect(starts()).toEqual([]);
+      expect(saved(r.store).jobs.map(j => j.state)).toEqual(['queued', 'paused', 'paused']);
+      const queue = r.host.queue()!;
+      vi.setSystemTime(new Date(2026, 0, 12, 22, 0));
+      r.queues[0]!.refreshSchedule();
+      expect(starts()).toEqual([]);
+      queue.refreshSchedule();
+      expect(starts()).toEqual(['start:waiting']);
+      expect(await queue.job('cut-off', 'resume')).toMatchObject({ ok: false, code: 'cutOff' });
+      expect(queue.snapshot().jobs.map(j => j.state)).toEqual(['probing', 'paused', 'paused']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('imports nothing from Electron', () => {
     const source = readFileSync(join(__dirname, '../src/main/queueLifecycle.ts'), 'utf8');
     expect(source).not.toMatch(/from ['"]electron['"]/u);
@@ -417,6 +447,17 @@ describe('queueLifecycle with a real Queue and Store (F2)', () => {
       expect(r.saveStates).toEqual([null]);
       expect(r.sent.at(-1)).toEqual({ channel: 'fetchly:changed', args: [q?.snapshot()] });
       expect(calls).toEqual(['start:v1']);
+    });
+
+    it('removes browser headers from startup and subsequent renderer events only', async () => {
+      const headers = { referer: 'https://example.org/private', userAgent: 'Browser/1' };
+      const r = run([makeJob({ state: 'paused', ...headers })]);
+      await r.host.start();
+      const expected = { jobs: [{ referer: null, userAgent: null }] };
+      expect(r.sent.at(-1)).toMatchObject({ channel: 'fetchly:changed', args: [expected] });
+      r.host.queue()?.confirmStraysGone();
+      expect(r.sent.at(-1)).toMatchObject({ channel: 'fetchly:changed', args: [expected] });
+      expect(r.host.queue()?.snapshot().jobs[0]).toMatchObject(headers);
     });
 
     it('pushes later changes of the queue to the window', async () => {

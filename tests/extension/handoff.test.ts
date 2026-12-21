@@ -174,7 +174,8 @@ import { cookie } from '../logins/fixtures';
  * What these specs do not cover (manual rows of plan section 9): the real menu item's behaviour (rows 12 to 15, 20), a menu click
  * that wakes a stopped worker (row 20), the worker stopping between polls (row 17).
  */
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, expectTypeOf, it, vi } from 'vitest';
+import type { CallResult } from '../../extension/src/lib/client';
 import { type Candidate, OUTCOMES, REQUEST_ID_RE, TITLE_MAX, URL_MAX } from '../../src/shared/protocol';
 import { a3Routes } from '../../src/main/server/handoffRoutes';
 import { clickReply, createPollLoop, type ToastView } from '../../extension/src/lib/contentModel';
@@ -201,6 +202,7 @@ interface Call {
 
 /** The handlers over a fake chrome and a stub client. */
 function rig(o: {
+  storeEdition?: boolean;
   cookies?: { getAll(d: { url: string }): Promise<unknown> };
   uiLanguage?: string;
   chrome?: FakeChrome;
@@ -224,6 +226,7 @@ function rig(o: {
   let probe: { sizes(): { handoffs: number; polls: number } } | undefined;
   const start = (): void => {
     probe = registerHandoff({
+      storeEdition: o.storeEdition ?? false,
       cookies: o.cookies ?? { getAll: async () => null },
       runtime: chrome.runtime, contextMenus: chrome.contextMenus, tabs: chrome.tabs, i18n: chrome.i18n,
       client, nav: { userAgent: UA }, now: clock.now, selectCandidates: o.selectCandidates ?? (async () => []),
@@ -264,6 +267,94 @@ function rig(o: {
   };
 }
 type Rig = ReturnType<typeof rig>;
+
+async function verifyReceiver(r: Rig): Promise<void> {
+  const accept = vi.fn(() => ({ ok: true as const, requestId: RID }));
+  const route = a3Routes({ handoff: { accept, result: () => null } }).find(entry => entry.path === '/v1/handoff')!;
+  const response = await route.handle({
+    body: r.calls[0]!.body as Record<string, unknown>, origin: 'chrome-extension://' + r.chrome.runtime.id,
+    pairing: { id: PAIRING_ID } as never, port: PORT,
+  });
+  expect(response.status).toBe(200);
+  expect(accept).toHaveBeenCalledTimes(1);
+}
+
+describe('YouTube inline preview handoff', () => {
+  const url = 'https://www.youtube.com/results?search_query=sample';
+  const message = { type: 'fetchly:preview', videoId: 'abcde123_-Z' };
+  it('builds the canonical watch URL in the worker, reuses throttling and never reads browser data', async () => {
+    let reads = 0;
+    const r = rig({
+      cookies: { getAll: async () => { reads++; return []; } },
+      selectCandidates: async () => { reads++; return []; },
+    });
+    const sender = tabSender(r.chrome, { url });
+    await r.send(message, sender);
+    await verifyReceiver(r);
+    await r.send(HANDOFF, sender);
+    expect(reads).toBe(0);
+    expect(r.calls).toEqual([{ path: '/v1/handoff', body: {
+      source: 'button', url: 'https://www.youtube.com/watch?v=abcde123_-Z',
+      pageTitle: null, referer: null, candidates: [], cookies: null, userAgent: null,
+    } }]);
+  });
+  it('refuses wrong senders, embedded frames, extra keys, invalid IDs and store builds before any call', async () => {
+    for (const storeEdition of [false, true]) {
+      const r = rig({ storeEdition });
+      const sender = tabSender(r.chrome, { url });
+      for (const videoId of [true, 'abc', 'abcde123_-Z&', 'a/bcde12345', 'abcde123_-Z\n', null]) {
+        await r.send({ ...message, videoId }, sender);
+      }
+      await r.send({ ...message, url }, sender);
+      for (const bad of ['https://youtube.com.fake.org/', 'http://www.youtube.com/', 'https://www.youtube.com:81/', 'https://example.org/']) {
+        await r.send(message, tabSender(r.chrome, { url: bad }));
+        await r.send(message, tabSender(r.chrome, { url, frameUrl: bad }));
+      }
+      await r.send(message, tabSender(r.chrome, { url, frameUrl: 'https://m.youtube.com/results' }));
+      await r.send(message, { ...sender, url: undefined });
+      await r.send(message, { ...sender, id: 'other' });
+      await r.send(message, tabSender(r.chrome, { url, frameId: 1 }));
+      if (storeEdition) await r.send(message, sender);
+      expect(r.calls).toEqual([]);
+    }
+  });
+});
+
+describe('Chrome Web Store edition', () => {
+  for (const input of ['menu', 'button']) {
+    it(input + ' sends only the selected URL and source and never reads cookies or stream history', async () => {
+      let reads = 0;
+      const r = rig({ storeEdition: true,
+        cookies: { getAll: async () => { reads++; return []; } },
+        selectCandidates: async () => { reads++; return []; },
+      });
+      const url = 'https://files.example.org/clip.mp4';
+      if (input === 'menu') await r.click({ linkUrl: url, pageUrl: PAGE_URL });
+      else await r.send(HANDOFF, tabSender(r.chrome, { frameId: 0, url }));
+      await verifyReceiver(r);
+      expect(reads).toBe(0);
+      expect(r.calls).toEqual([{ path: '/v1/handoff', body: {
+        source: input, url, cookies: null, candidates: [], userAgent: null, pageTitle: null, referer: null,
+      } }]);
+    });
+  }
+
+  it('refuses embedded buttons and restricted origins in both flows', async () => {
+    const r = rig({ storeEdition: true });
+    await r.send(HANDOFF, tabSender(r.chrome, { frameId: 1 }));
+    for (const host of ['YOUTUBE.COM.', 'm.youtube.com', 'youtu.be', 'www.youtube-nocookie.com', 'cdn.googlevideo.com']) {
+      const url = 'https://' + host + '/watch';
+      await r.click({ linkUrl: url });
+      await r.click({ linkUrl: PAGE_URL, pageUrl: url });
+      await r.click({ linkUrl: PAGE_URL, frameUrl: url });
+      await r.click({ linkUrl: PAGE_URL }, { id: 1, url });
+      await r.send(HANDOFF, tabSender(r.chrome, { frameId: 0, url }));
+    }
+    expect(r.calls).toHaveLength(0);
+    await r.click({ linkUrl: 'https://notyoutube.com/file' });
+    expect(r.calls).toHaveLength(1);
+  });
+});
 
 /** Asserts that a message was refused: no reply, no call, nothing to a tab, and the channel not held open. */
 async function expectRefused(r: Rig, message: unknown, sender: unknown, why = ''): Promise<void> {
@@ -725,7 +816,7 @@ describe('the menu item is made at every module start, with the click listener f
 // ---------------------------------------------------------------------------------------------
 describe('the CallResult mapping of section 7, row by row', () => {
   // [label, what client.call resolves with, toast key]
-  const ROWS: [string, unknown, string][] = [
+  const ROWS = [
     ['not_paired', { ok: false, kind: 'not_paired' }, 'pairFirst'],
     ['unpaired', { ok: false, kind: 'unpaired' }, 'pairFirst'],
     ['401 bad_token', refused(401, 'bad_token'), 'pairFirst'],
@@ -769,7 +860,13 @@ describe('the CallResult mapping of section 7, row by row', () => {
     ['301', refused(301, null), 'mismatch'],
     ['418', refused(418, null), 'mismatch'],
     ['an unknown kind', { ok: false, kind: 'something_new' }, 'mismatch'],
-  ];
+  ] as const;
+
+  it('covers each client failure kind explicitly, independent of the catch-all', () => {
+    type FailureKind = Extract<CallResult, { ok: false }>['kind'];
+    type Covered = Exclude<(typeof ROWS)[number][1]['kind'], 'something_new'>;
+    expectTypeOf<Covered>().toEqualTypeOf<FailureKind>();
+  });
 
   it('every toast key the rows can give is a key of both string tables, and the rows cover all twelve worker toasts', () => {
     const keys = new Set(ROWS.map((r) => r[2]));

@@ -52,8 +52,8 @@
  *   further attempt is made for that surface in this document (`new CSSStyleSheet()` is not called again, even when the sheet could be made now). The
  *   flags are per surface: `toastFailed` and `buttonFailed`, or their replacements.
  * H5 (BLOCKING). The manifest matches standalone SVG documents, where createElement('div') makes no HTML element (no style, no attachShadow).
- *   - mount() makes the host with `document.createElementNS('http://www.w3.org/1999/xhtml', 'div')`, in every document. (The elements inside the closed root
- *     keep createElement: build.test.ts pins the source forms.)
+ *   - mount() makes the host with `document.createElementNS('http://www.w3.org/1999/xhtml', 'div')` in every document.
+ *     The toast's inner elements, including the close button, also need the XHTML namespace.
  *   - The WHOLE of mount(): host creation, every setHostStyle, attachShadow, the sheet, adoption and the append, sits inside ONE failure boundary: a throw at
  *     any step leaves no host in the document (not even a bare one) and gives null, so nothing is shown; the failure is not remembered unless it is the sheet's.
  *   - startTracking starts the poll loop whatever the working toast did, including when rendering it throws, and answers by the running check (G2).
@@ -263,6 +263,300 @@ describe('G2: the button host after the page replaced its documentElement (ensur
     page.frame();
   };
 
+  it('keeps the anchor over a brief player collapse and cancels the delayed hide on recovery', async () => {
+    const { page, host } = await placed();
+    const v = page.video!;
+    const geometry = v.rect;
+    const writes = vi.spyOn(host.style, 'setProperty');
+    v.rect = { ...geometry, width: 0, height: 0 };
+    place(page);
+    expect(host.style.getPropertyValue('display')).toBe('block');
+    buttons(page)[0]?.button?.fire('click', true);
+    expect(page.chrome.messages()).toEqual([]);
+    page.clock.advance(85);
+    v.rect = geometry;
+    place(page);
+    page.clock.advance(350);
+    page.frame();
+    expect(writes).not.toHaveBeenCalled();
+  });
+
+  it('hides after sustained loss even with repeated layout events, then reuses the same host', async () => {
+    const { page, host } = await placed();
+    const v = page.video!;
+    const geometry = v.rect;
+    v.rect = { ...geometry, width: 0, height: 0 };
+    place(page);
+    page.clock.advance(100);
+    place(page);
+    expect(host.style.getPropertyValue('display')).toBe('block');
+    page.clock.advance(100);
+    page.frame();
+    expect(host.style.getPropertyValue('display')).toBe('none');
+    v.rect = geometry;
+    place(page);
+    expect(host.style.getPropertyValue('display')).toBe('block');
+    expect(buttons(page)[0]?.host).toBe(host);
+  });
+
+  it('never delays fullscreen or scroll-away hiding during a player swap', async () => {
+    const { page, host } = await placed();
+    const v = page.video!;
+    const geometry = v.rect;
+    v.rect = { ...geometry, width: 0 };
+    place(page);
+    page.doc.fullscreenElement = v;
+    place(page);
+    expect(host.style.getPropertyValue('display')).toBe('none');
+    page.doc.fullscreenElement = null;
+    v.rect = geometry;
+    place(page);
+    v.rect = { ...geometry, top: -900 };
+    place(page);
+    expect(host.style.getPropertyValue('display')).toBe('none');
+  });
+
+  it.each(['/', '/results', '/feed/subscriptions', '/@channel/videos', '/playlist'])(
+    'never overlays a YouTube hover card on %s, even with a player-sized preview',
+    async (pathname) => {
+      const page = await boot({ video: true });
+      page.win.location = { hostname: 'www.youtube.com', pathname };
+      page.frame();
+      expect(buttons(page)).toHaveLength(0);
+      expect(connectedHosts(page.doc)).toHaveLength(0);
+    },
+  );
+
+  it.each(['/watch', '/shorts/example', '/embed/example', '/live/example', '/clip/example'])(
+    'keeps the YouTube player on %s eligible, excluding sidebar previews',
+    async (pathname) => {
+      const page = await boot({ video: true });
+      page.win.location = { hostname: 'm.youtube.com', pathname };
+      page.frame();
+      expect(buttons(page)).toHaveLength(1);
+      const control = buttons(page)[0]!.button!;
+      page.video!.preview = true;
+      control.fire('click', true);
+      expect(page.chrome.messages()).toEqual([]);
+      place(page);
+      expect(buttons(page)).toHaveLength(0);
+    },
+  );
+
+  it('rejects stale clicks on SPA navigation and restores the player when returning from a feed', async () => {
+    const page = await boot({ video: true });
+    page.win.location = { hostname: 'youtube.com', pathname: '/watch' };
+    page.frame();
+    const control = buttons(page)[0]!.button!;
+    page.win.location.pathname = '/';
+    control.fire('click', true);
+    expect(page.chrome.messages()).toEqual([]);
+    place(page);
+    expect(buttons(page)).toHaveLength(0);
+    page.win.location.pathname = '/watch';
+    place(page);
+    expect(buttons(page)[0]?.button).toBe(control);
+    control.fire('click', true);
+    expect(page.chrome.messages()).toEqual([{ type: 'fetchly:handoff' }]);
+  });
+
+  it('does not apply YouTube feed rules to unrelated hosts with similar names', async () => {
+    const page = await boot({ video: true });
+    page.win.location = { hostname: 'notyoutube.com', pathname: '/' };
+    page.frame();
+    expect(buttons(page)).toHaveLength(1);
+  });
+
+  async function previewPage(path = '/watch?v=abcde123_-Z&list=ignored', top = true) {
+    const page = await boot({ video: true, top });
+    Object.assign(page.win.location, { hostname: 'www.youtube.com', pathname: '/results', origin: 'https://www.youtube.com' });
+    const card = page.doc.createElement('ytd-video-preview');
+    card.rect = page.video!.rect;
+    const link = page.doc.createElement('a');
+    link.setAttribute('href', path);
+    page.doc.documentElement!.appendChild(card);
+    card.appendChild(link);
+    link.appendChild(page.video!);
+    page.frame();
+    return { page, card, link };
+  }
+
+  it('keeps the mark inside the hover card and sends only its ID after trusted activation', async () => {
+    const { page, card } = await previewPage();
+    const ui = buttons(page)[0]!;
+    expect(ui.host.parent).toBe(card);
+    expect(ui.host.style.getPropertyValue('position')).toBe('absolute');
+    place(page);
+    expect(buttons(page)[0]?.host).toBe(ui.host);
+    ui.button!.fire('click', false);
+    expect(page.chrome.messages()).toEqual([]);
+    ui.button!.fire('click', true);
+    expect(page.chrome.messages()).toEqual([{ type: 'fetchly:preview', videoId: 'abcde123_-Z' }]);
+  });
+
+  it('handles a delayed preview href without unrelated mutations, clicks or scroll', async () => {
+    const page = installPage();
+    Object.assign(page.win.location, { hostname: 'www.youtube.com', pathname: '/results', origin: 'https://www.youtube.com' });
+    const card = page.doc.createElement('ytd-video-preview');
+    const link = page.doc.createElement('a');
+    const video = page.addVideo();
+    card.rect = video.rect;
+    page.doc.documentElement!.appendChild(card);
+    card.appendChild(link);
+    link.appendChild(video);
+    let hrefChanged = () => {};
+    vi.stubGlobal('MutationObserver', class {
+      constructor(private readonly notify: () => void) {}
+      observe(_root: unknown, opts: { subtree?: boolean; attributeFilter?: string[] }) {
+        if (opts.subtree && opts.attributeFilter?.includes('href')) hrefChanged = this.notify;
+      }
+      disconnect() {}
+    });
+    vi.resetModules();
+    await import(/* @vite-ignore */ CONTENT);
+    page.frame();
+    expect(buttons(page)).toHaveLength(0);
+    link.setAttribute('href', '/watch?v=01234567890');
+    hrefChanged();
+    page.clock.advance(500);
+    page.frame();
+    expect(buttons(page)).toHaveLength(1);
+    buttons(page)[0]!.button!.fire('click', true);
+    expect(page.chrome.messages()).toEqual([{ type: 'fetchly:preview', videoId: '01234567890' }]);
+  });
+
+  it.each(['removed', 'empty', 'hidden'])('refuses a click before a new frame on a %s player', async mode => {
+    const { page } = await placedButton();
+    const button = buttons(page)[0]!.button!;
+    if (mode === 'removed') page.video!.remove();
+    else if (mode === 'empty') page.video!.rect.width = 0;
+    else vi.stubGlobal('getComputedStyle', () => ({ visibility: 'hidden' }));
+    button.fire('click', true);
+    expect(page.chrome.messages()).toEqual([]);
+  });
+
+  it('selects the visible sidebar preview after the previous video was hidden', async () => {
+    const page = installPage();
+    Object.assign(page.win.location, { hostname: 'www.youtube.com', pathname: '/watch', origin: 'https://www.youtube.com' });
+    const card = page.doc.createElement('ytd-video-preview');
+    page.doc.documentElement!.appendChild(card);
+    for (const id of ['abcde123_-Z', '01234567890']) {
+      const link = page.doc.createElement('a');
+      link.setAttribute('href', '/watch?v=' + id);
+      const video = page.addVideo();
+      card.rect = video.rect;
+      if (id === 'abcde123_-Z') video.rect = { ...video.rect, width: 0, height: 0 };
+      card.appendChild(link);
+      link.appendChild(video);
+    }
+    vi.resetModules();
+    await import(/* @vite-ignore */ CONTENT);
+    page.frame();
+    buttons(page)[0]!.button!.fire('click', true);
+    expect(page.chrome.messages()).toEqual([{ type: 'fetchly:preview', videoId: '01234567890' }]);
+  });
+
+  it('rejects an invisible player and overlapping candidates, including DOM changes after placement', async () => {
+    const { page, card } = await previewPage();
+    const control = buttons(page)[0]!.button!;
+    const second = page.doc.createElement('video');
+    const link = page.doc.createElement('a');
+    link.setAttribute('href', '/watch?v=01234567890');
+    second.rect = { ...card.rect };
+    link.appendChild(second);
+    card.appendChild(link);
+    control.fire('click', true);
+    expect(page.chrome.messages()).toEqual([]);
+    place(page);
+    expect(buttons(page)).toHaveLength(0);
+    second.rect.width = 0;
+    place(page);
+    expect(buttons(page)).toHaveLength(1);
+    page.video!.rect = { ...card.rect, height: 0 };
+    control.fire('click', true);
+    expect(page.chrome.messages()).toEqual([]);
+    place(page);
+    expect(buttons(page)).toHaveLength(0);
+  });
+
+  it('rechecks a recycled card after a refused click even without a resize', async () => {
+    const { page, link } = await previewPage();
+    const control = buttons(page)[0]!.button!;
+    link.setAttribute('href', '/watch?v=01234567890');
+    control.fire('click', true);
+    expect(page.chrome.messages()).toHaveLength(0);
+    page.frame();
+    buttons(page)[0]!.button!.fire('click', true);
+    expect(page.chrome.messages()).toEqual([{ type: 'fetchly:preview', videoId: '01234567890' }]);
+  });
+
+  it.each(['rtl', 'ltr'])('anchors the logo inside the visible area of a clipped %s card', async direction => {
+    const { page, card } = await previewPage();
+    vi.stubGlobal('getComputedStyle', () => ({ direction }));
+    const rect = { left: direction === 'rtl' ? -220 : 900, top: -200, width: 640, height: 280 };
+    page.video!.rect = card.rect = rect;
+    place(page);
+    const host = buttons(page)[0]!.host;
+    const x = rect.left + Number.parseFloat(host.style.getPropertyValue('left'));
+    const y = rect.top + Number.parseFloat(host.style.getPropertyValue('top'));
+    expect(x).toBeGreaterThanOrEqual(0);
+    expect(x + host.offsetWidth).toBeLessThanOrEqual(page.win.innerWidth);
+    expect(y).toBeGreaterThanOrEqual(0);
+    expect(y + host.offsetHeight).toBeLessThanOrEqual(80);
+  });
+
+  it('keeps the gate busy when YouTube swaps a preview for the main player', async () => {
+    const { page, card } = await previewPage();
+    const old = buttons(page)[0]!.button!;
+    old.fire('click', true);
+    page.doc.documentElement!.appendChild(page.video!);
+    page.win.location.pathname = '/watch';
+    card.remove();
+    place(page);
+    const fresh = buttons(page)[0]!.button!;
+    expect(fresh).not.toBe(old);
+    expect(fresh.disabled).toBe(true);
+    expect(fresh.getAttribute('aria-busy')).toBe('true');
+    expect(fresh.getAttribute('aria-label')).toBe(EN.sending);
+    expect((fresh.children[1] as FakeElement).textContent).toBe(EN.compactBusy);
+    old.fire('click', true);
+    fresh.fire('click', true);
+    expect(page.chrome.messages()).toHaveLength(1);
+    page.clock.advance(5000);
+    expect(fresh.disabled).toBe(false);
+    expect(fresh.getAttribute('aria-busy')).toBe('false');
+    expect(fresh.getAttribute('aria-label')).toBe(EN.sendWithFetchly);
+    expect((fresh.children[1] as FakeElement).textContent).toBe(EN.download);
+  });
+
+  it('rejects a recycled preview, a detached card or an embedded frame', async () => {
+    const { page, card, link } = await previewPage();
+    const control = buttons(page)[0]!.button!;
+    link.setAttribute('href', '/watch?v=01234567890');
+    control.fire('click', true);
+    expect(page.chrome.messages()).toEqual([]);
+    place(page);
+    card.remove();
+    control.fire('click', true);
+    expect(page.chrome.messages()).toEqual([]);
+    expect(buttons((await previewPage('/watch?v=abcde123_-Z', false)).page)).toHaveLength(0);
+  });
+
+  it.each(['https://example.org/watch?v=abcde123_-Z', '/watch?v=x', '/watch?v=abcde123_-Z&v=01234567890', '/redirect?v=abcde123_-Z'])(
+    'skips ambiguous or invalid previews for %s', async path => {
+      expect(buttons((await previewPage(path)).page)).toHaveLength(0);
+    },
+  );
+
+  it('Compact uses a local logo with a stable accessible name and an expandable label', async () => {
+    const { page } = await placed();
+    const button = buttons(page)[0]!.button!;
+    expect(button.getAttribute('aria-label')).toBe('Download with Fetchly');
+    expect((button.children[0] as FakeElement).getAttribute('aria-hidden')).toBe('true');
+    expect((button.children[1] as FakeElement).textContent).toBe('Download');
+    expect(button.getAttribute('data-tight')).toBe('no');
+  });
+
   it('control: the first placement mounts one button host under the documentElement, shown and placed over the video; a later placement reuses it', async () => {
     const { page, host } = await placed();
     expect(host.parent).toBe(page.doc.documentElement);
@@ -302,6 +596,26 @@ describe('G2: the button host after the page replaced its documentElement (ensur
     expect(hosts).toHaveLength(1);
     expect(hosts[0]?.host).toBe(fresh?.host);
     expect(hosts[0]?.host).not.toBe(host);
+  });
+
+  it('keeps a replacement button busy until the pending hand-off is acknowledged', async () => {
+    const { page, host } = await placed();
+    buttons(page)[0]!.button!.fire('click', true);
+    page.doc.replaceDocumentElement([page.video!]);
+    place(page);
+    const replacement = buttons(page)[0]!;
+    expect(replacement.host).not.toBe(host);
+    const control = replacement.button!;
+    expect(control.disabled).toBe(true);
+    expect(control.getAttribute('aria-busy')).toBe('true');
+    expect(control.getAttribute('aria-label')).toBe(EN.sending);
+    control.fire('click', true);
+    expect(page.chrome.messages()).toEqual([{ type: 'fetchly:handoff' }]);
+    page.chrome.sent[0]!.resolve({ shown: true });
+    await flush();
+    expect(control.disabled).toBe(false);
+    expect(control.getAttribute('aria-busy')).toBe('false');
+    expect(control.getAttribute('aria-label')).toBe(EN.sendWithFetchly);
   });
 
   it('mounting the new button fails (the sheet cannot be made): no button is shown anywhere, and nothing throws', async () => {
@@ -617,7 +931,7 @@ describe('H2: a host that content.ts drops is dead (no listener, an empty root, 
       placeAgain(page);
       (page.doc.documentElement as FakeElement).appendChild(host);
       expect(live(page.doc), 'the old button host is live again, next to the current one').toHaveLength(1);
-      (was.controls[0] as FakeElement).fire('click', true);
+      was.controls.find((node) => node.tagName === 'button')!.fire('click', true);
       expect(page.chrome.messages(), 'the old button sent a hand-off').toEqual([]);
       // The control: the current button sends.
       buttons(page)[0]?.button?.fire('click', true);
@@ -629,8 +943,10 @@ describe('H2: a host that content.ts drops is dead (no listener, an empty root, 
       placeAgain(page);
       const current = buttons(page)[0]?.host as FakeElement;
       page.doc.setDocumentElement(oldRoot);
+      // swappedButton moved the real player to the replacement root. Restore it as well.
+      oldRoot.appendChild(page.video!);
       expect(live(page.doc), 'restoring the old root made the old button live again').toEqual([]);
-      (was.controls[0] as FakeElement).fire('click', true);
+      was.controls.find((node) => node.tagName === 'button')!.fire('click', true);
       expect(page.chrome.messages(), 'the old button sent a hand-off').toEqual([]);
       placeAgain(page);
       const hosts = live(page.doc);
@@ -647,7 +963,7 @@ describe('H2: a host that content.ts drops is dead (no listener, an empty root, 
     it('teardown with the host connected (the first click of a dead script): the host is dead, and the page cannot make it live again', async () => {
       const { page, host, was } = await placedButton();
       killContext(page);
-      (was.controls[0] as FakeElement).fire('click', true);
+      was.controls.find((node) => node.tagName === 'button')!.fire('click', true);
       expect(page.win.listenerCount('pagehide'), 'the script was not torn down').toBe(0);
       expectDead(was, 'the button host');
       (page.doc.documentElement as FakeElement).appendChild(host);
@@ -1048,7 +1364,19 @@ describe('H5: standalone SVG documents, and one failure boundary around the whol
       const hosts = toasts(page);
       expect(hosts, 'no toast in the SVG document: the host was made with createElement').toHaveLength(1);
       expect(hosts[0]?.title).toBe(EN.busy);
-      expect(hosts[0]?.host.parent).toBe(page.doc.documentElement);
+      const wrapper = hosts[0]?.host.parent;
+      expect(wrapper?.parent).toBe(page.doc.documentElement);
+      expect(page.doc.getElementsByTagName('foreignObject')[0]).toBe(wrapper);
+      expect(page.doc.getElementsByTagName('foreignObject')[0]?.getAttribute('pointer-events')).toBe('none');
+      expect(hosts[0]?.host.style.getPropertyValue('pointer-events')).toBe('auto');
+      const { controls } = snapshotOf(hosts[0]!.host);
+      // The SVG fake returns generic elements without a style interface for non-XHTML tags.
+      for (const control of controls) expect(control.style, control.className).toBeDefined();
+      const close = controls.find(control => control.tagName === 'button')!;
+      expect(close.type).toBe('button');
+      expect(close.textContent).toBe(EN.closeToast);
+      close.fire('click', true);
+      expect(toasts(page)).toHaveLength(0);
     });
 
     it.each(['bare', 'throws'] as const)('a toast when the XHTML div does not mount (%s) gives failed: not answered, nothing shown, nothing left, nothing thrown; it shows once the div mounts', async (mode) => {
@@ -1107,6 +1435,7 @@ describe('H5: standalone SVG documents, and one failure boundary around the whol
       quiet(() => page.frame());
       const hosts = buttons(page);
       expect(hosts, 'no button in the SVG document').toHaveLength(1);
+      expect(hosts[0]?.button?.style).toBeDefined();
       expect(hosts[0]?.host.style.getPropertyValue('left')).not.toBe('');
       hosts[0]?.button?.fire('click', true);
       expect(page.chrome.messages()).toEqual([{ type: 'fetchly:handoff' }]);

@@ -205,6 +205,10 @@ const PAUSE_FAILED = { ok: false, error: PAUSE_NOT_CONFIRMED, code: 'pauseNotCon
 const CANCEL_FAILED = { ok: false, error: CANCEL_NOT_CONFIRMED, code: 'cancelNotConfirmed' };
 const CLOSING_FAILED = { ok: false, error: CLOSING, code: 'closing' };
 const CUT_OFF_FAILED = { ok: false, error: CUT_OFF, code: 'cutOff' };
+const DESTINATION_CONFLICT = {
+  ok: false, code: 'destinationConflict',
+  error: 'Another download uses the same file or its parts. Cancel the duplicate or remove it from the list without deleting the file.',
+};
 /** The save error a listener is told about when the store throws `reason`. */
 const saveMessage = (reason: string): string => `could not save the download list: ${reason}`;
 /** SAVE_RETRY_MS as the plan states it (OQ2); one spec checks the exported constant against it. */
@@ -338,8 +342,8 @@ describe('destination aliases', () => {
       const failed = makeJob({ ...paused('failed', alias), state: 'failed', interrupted: false });
       const q = build({}, { jobs: [queued, failed, paused('other', alias)], groups: [] });
       expect(states(q)).toEqual(['paused', 'failed', 'paused']);
-      expect((await q.job('queued', 'resume')).ok).toBe(false);
-      expect((await q.job('failed', 'retry')).ok).toBe(false);
+      expect(await q.job('queued', 'resume')).toEqual(DESTINATION_CONFLICT);
+      expect(await q.job('failed', 'retry')).toEqual(DESTINATION_CONFLICT);
       q.resumeAllPaused();
       await tick();
       expect(file.started).toHaveLength(0);
@@ -358,9 +362,38 @@ describe('destination aliases', () => {
       const finished = makeJob({ ...paused('finished', real), state: 'done', interrupted: false });
       const q = build({}, { jobs: [finished, paused('other', alias)], groups: [] });
       writeFileSync(join(real, 'report.zip'), 'owned');
-      expect((await q.job('finished', 'removeWithFile')).ok).toBe(false);
+      expect(await q.job('finished', 'removeWithFile')).toEqual(DESTINATION_CONFLICT);
       expect(readFileSync(join(real, 'report.zip'), 'utf8')).toBe('owned');
       expect(ids(q)).toEqual(['finished', 'other']);
+    } finally {
+      unlinkSync(alias);
+    }
+  });
+
+  it('holds all recovered owners, including nested prefixes in either order, without holding unrelated siblings', () => {
+    const { real, alias } = junction();
+    try {
+      const jobs = [
+        makeJob({ dir: alias, baseName: 'clip.f137.part' }),
+        makeJob({ dir: real, baseName: 'Clip' }),
+        makeJob({ dir: real, baseName: 'CLIP.mp4' }),
+        makeJob({ dir: real, baseName: 'clip' }),
+        makeJob({ dir: real, baseName: 'clip', state: 'failed' }),
+        makeJob({ dir, baseName: 'Clip' }),
+        makeJob({ dir: alias, baseName: 'Clip2' }),
+        makeJob({ dir: real, baseName: 'Clip2', state: 'skipped' }),
+        makeJob({ dir: alias, baseName: 'S.part' }),
+        makeJob({ dir: real, baseName: 'S.mp4' }),
+        makeJob({ dir: real, baseName: 'σ' }),
+        makeJob({ dir: alias, baseName: 'ς.part', state: 'failed' }),
+        makeJob({ dir: alias, baseName: 'Media', state: 'paused' }),
+        makeJob({ dir: real, baseName: 'Media.mkv' }),
+      ];
+      const q = build({ maxConcurrent: 1 }, { jobs, groups: [] });
+      expect(states(q)).toEqual([
+        'paused', 'paused', 'paused', 'paused', 'failed', 'probing', 'queued', 'skipped', 'queued', 'queued',
+        'paused', 'failed', 'paused', 'paused',
+      ]);
     } finally {
       unlinkSync(alias);
     }
@@ -506,7 +539,7 @@ describe('adding: referer, userAgent and oneShotLogin (A3, M1)', () => {
   const SET: Fields = { referer: R, userAgent: UA, oneShotLogin: false };
   const NEUTRAL: Fields = { referer: null, userAgent: null, oneShotLogin: false };
   const NEW_KEYS = ['referer', 'userAgent', 'oneShotLogin'] as const;
-  const withFields = (req: AddRequest, fields: Fields): QueueAddArg => ({
+  const withFields = (req: Omit<AddRequest, 'folderChoice'>, fields: Fields): QueueAddArg => ({
     ...req, ...fields, listings: listed(req.dir, req.probe.kind === 'playlist' ? req.probe.title : undefined),
   });
   const members = (q: Queue): Job[] => q.snapshot().jobs.filter((j) => j.groupId !== null);
@@ -2409,6 +2442,318 @@ describe('transition, save, then start; save failures (7.4)', () => {
   });
 });
 
+const localTime = (hour: number, minute: number) => new Date(2026, 0, 12, hour, minute).getTime();
+const speedWindow = { startMinute: 540, endMinute: 1020, capKbps: 2048 };
+
+describe('scheduled starts', () => {
+  const startWindow = { startMinute: 1320, endMinute: 360 };
+  beforeEach(() => { clock = localTime(21, 59); });
+
+  it('opens only the available slots and leaves manually paused jobs alone overnight', async () => {
+    const q = build({ startWindow, maxConcurrent: 2 });
+    q.add(playlist(6));
+    await q.job(jobAt(q, 5).id, 'pause');
+    expect(media.started).toEqual([]);
+    const before = saves.length;
+    clock = localTime(22, 0);
+    q.refreshSchedule();
+    q.refreshSchedule();
+    expect(media.started.map(s => s.job.id)).toEqual(ids(q).slice(0, 2));
+    expect(saves).toHaveLength(before + 1);
+    clock = localTime(6, 0);
+    media.emit(done(jobAt(q, 0).id)); // the next minute callback has not fired yet
+    q.refreshSchedule();
+    expect(media.stopped).toEqual([]);
+    media.emit(done(jobAt(q, 1).id));
+    expect(states(q)).toEqual(['done', 'done', 'queued', 'queued', 'queued', 'paused']);
+    expect(media.started).toHaveLength(2);
+    q.setSettings(makeSettings({ startWindow: null, maxConcurrent: 2 }));
+    expect(states(q)).toEqual(['done', 'done', 'probing', 'probing', 'queued', 'paused']);
+  });
+
+  it('reserves names, honors manual resume and cancel, and skips a missed window', async () => {
+    const q = build({ startWindow });
+    q.add(fileReq());
+    q.add(fileReq());
+    expect(jobAt(q, 1).fileName).not.toEqual('a.zip');
+    const first = jobAt(q, 0).id;
+    await q.job(first, 'pause');
+    await q.job(first, 'resume');
+    clock = localTime(6, 1);
+    q.refreshSchedule();
+    expect(states(q)).toEqual(['queued', 'queued']);
+    clock = localTime(22, 0);
+    const cancel = q.job(first, 'cancel');
+    q.refreshSchedule();
+    expect(await cancel).toEqual(OK);
+    expect(file.started.map(s => s.job.id)).toEqual(ids(q));
+    expect(file.started).toHaveLength(1);
+  });
+
+  it.each(['opening', 'disabling'])('rechecks destinations that became aliases while waiting before %s', action => {
+    const real = join(dir, 'real');
+    const later = join(dir, 'later');
+    mkdirSync(real);
+    const q = build({ startWindow });
+    q.add({ ...fileReq(), dir: real, listings: listed(real) });
+    q.add({ ...fileReq(), dir: later, listings: listed(later) });
+    expect(q.snapshot().jobs.map(j => j.fileName)).toEqual(['a.zip', 'a.zip']);
+    symlinkSync(real, later, 'junction');
+    try {
+      if (action === 'opening') {
+        clock = localTime(22, 0);
+        q.refreshSchedule();
+      } else q.setSettings(makeSettings({ startWindow: null }));
+      expect(file.started).toHaveLength(0);
+      expect(states(q)).toEqual(['paused', 'paused']);
+    } finally {
+      unlinkSync(later);
+    }
+  });
+
+  it('still checks previously blocked destinations after disabling with all slots taken', () => {
+    const real = join(dir, 'real');
+    const later = join(dir, 'later');
+    mkdirSync(real);
+    const q = build({ startWindow, maxConcurrent: 2 });
+    q.add(playlist(2));
+    q.add({ ...fileReq(), dir: real, listings: listed(real) });
+    q.add({ ...fileReq(), dir: later, listings: listed(later) });
+    symlinkSync(real, later, 'junction');
+    try {
+      q.setSettings(makeSettings({ startWindow: null, maxConcurrent: 2 }));
+      expect(states(q)).toEqual(['probing', 'probing', 'queued', 'queued']);
+      media.emit(done(jobAt(q, 0).id));
+      media.emit(done(jobAt(q, 1).id));
+      expect(file.started).toHaveLength(0);
+      expect(states(q)).toEqual(['done', 'done', 'paused', 'paused']);
+    } finally {
+      unlinkSync(later);
+    }
+  });
+
+  it('does not persist an opening with only backoff-blocked work', () => {
+    clock = localTime(5, 59);
+    const q = build({ startWindow });
+    q.add(video());
+    media.emit(error(jobAt(q, 0).id, 'busy', true));
+    clock = localTime(6, 0);
+    q.refreshSchedule();
+    const before = saves.length;
+    clock = localTime(22, 0);
+    q.refreshSchedule();
+    expect(saves).toHaveLength(before);
+    fire(5000);
+    expect(media.started).toHaveLength(2);
+  });
+
+  it('requires both retry backoff and an open start window', async () => {
+    clock = localTime(5, 59);
+    const q = build({ startWindow });
+    q.add(video());
+    const id = jobAt(q, 0).id;
+    media.emit(error(id, 'busy', true));
+    clock = localTime(6, 0);
+    fire(5000);
+    expect(states(q)).toEqual(['queued']);
+    clock = localTime(22, 0);
+    q.refreshSchedule();
+    media.emit(error(id, 'busy', true));
+    clock = localTime(6, 0);
+    q.refreshSchedule();
+    clock = localTime(22, 0);
+    q.refreshSchedule();
+    expect(media.started).toHaveLength(2);
+    fire(20000);
+    expect(media.started).toHaveLength(3);
+    clock = localTime(6, 0);
+    media.emit(error(id, 'failed', false));
+    await q.job(id, 'retry');
+    expect(states(q)).toEqual(['queued']);
+    expect(media.started).toHaveLength(3);
+  });
+
+  it('continues only a confirmed speed restart, never a retry or replacement', async () => {
+    clock = localTime(5, 59);
+    const q = build({ startWindow, speedWindow, maxConcurrent: 1 });
+    q.add(playlist(2));
+    const id = jobAt(q, 0).id;
+    clock = localTime(9, 1);
+    q.refreshSchedule();
+    await tick();
+    expect(media.started.map(s => s.job.id)).toEqual([id, id]);
+    expect(media.started[1]?.ctx.rateLimitBytes).toBe(2097152);
+    media.emit(error(id, 'busy', true));
+    fire(5000);
+    expect(states(q)).toEqual(['queued', 'queued']);
+    expect(media.started).toHaveLength(2);
+  });
+
+  it('drops the restart exception when a slot disappears while stopping', async () => {
+    clock = localTime(5, 59);
+    const q = build({ startWindow, speedWindow, maxConcurrent: 2 });
+    q.add(video());
+    q.add(fileReq());
+    const release = holdStops();
+    clock = localTime(9, 1);
+    q.refreshSchedule();
+    await tick();
+    q.setSettings(makeSettings({ startWindow, speedWindow, maxConcurrent: 1 }));
+    release();
+    await tick();
+    file.emit(done(jobAt(q, 1).id, 'a.zip'));
+    expect(media.started).toHaveLength(1);
+    expect(states(q)).toEqual(['queued', 'done']);
+  });
+
+  it('rechecks a now-unavailable destination at launch and fills the slot with a safe job', () => {
+    let blocked = false;
+    const q = build({ startWindow, maxConcurrent: 1 }, undefined, true, {
+      extrasFor: job => {
+        if (blocked && job.title === 'unsafe') throw new ExtrasError(FOLDER_NOT_FIXED);
+        return null;
+      },
+    });
+    q.add(video('unsafe'));
+    q.add(video('safe'));
+    blocked = true;
+    clock = localTime(22, 0);
+    q.refreshSchedule();
+    expect(jobAt(q, 0)).toMatchObject({ state: 'failed', reason: FOLDER_NOT_FIXED });
+    expect(media.started.map(s => s.job.title)).toEqual(['safe']);
+  });
+});
+
+describe('scheduled speed budget', () => {
+  it('limits the first restored launch before wiring, and a new one ahead of the timer', () => {
+    clock = localTime(9, 1);
+    const q = buildBare({ speedWindow, maxConcurrent: 2 }, { jobs: [makeJob({ dir })], groups: [] });
+    expect(media.started[0]?.ctx.rateLimitBytes).toBe(1048576);
+    expect(media.started[0]?.ctx.settings.speedLimitKbps).toBe(0);
+    clock = localTime(17, 0);
+    q.add(fileReq());
+    expect(file.started[0]?.ctx.rateLimitBytes).toBeNull();
+  });
+
+  it('applies a crossed boundary once and never replays a missed window', async () => {
+    clock = localTime(8, 59);
+    const q = build({ speedWindow, maxConcurrent: 2 });
+    q.add(video());
+    q.add(fileReq());
+    const before = saves.length;
+    clock = localTime(17, 1);
+    q.refreshSchedule();
+    await tick();
+    expect(media.stopped).toEqual([]);
+    expect(file.rateLimits).toEqual([]);
+    expect(saves).toHaveLength(before);
+    clock = localTime(9, 1);
+    q.refreshSchedule();
+    q.refreshSchedule();
+    await tick();
+    expect(media.stopped).toEqual([jobAt(q, 0).id]);
+    expect(media.started.map(s => s.ctx.rateLimitBytes)).toEqual([null, 1048576]);
+    expect(file.rateLimits).toEqual([[jobAt(q, 1).id, 1048576]]);
+    expect(saves).toHaveLength(before + 1);
+  });
+
+  it.each([
+    [120, 180, 3, []], // spring gap skips the whole window
+    [120, 181, 3, [1048576]],
+    [60, 120, 1, []], // both occurrences inside the window
+    [90, 120, 1, [null]],
+  ] as const)('samples 01:59 to %i–%i on a jump to hour %i', (startMinute, endMinute, hour, limits) => {
+    clock = localTime(1, 59);
+    const q = build({ speedWindow: { startMinute, endMinute, capKbps: 2048 }, maxConcurrent: 2 });
+    q.add(fileReq());
+    clock = localTime(hour, 0);
+    q.refreshSchedule();
+    expect(file.rateLimits.map(([, value]) => value)).toEqual(limits);
+  });
+
+  it('tracks the latest base and retries unconfirmed rates only on an explicit save', async () => {
+    clock = localTime(9, 0);
+    const q = build({ speedWindow, maxConcurrent: 1 });
+    q.add(fileReq());
+    const send = vi.spyOn(file, 'setRateLimit').mockResolvedValueOnce(false);
+    const settings = makeSettings({ speedWindow, maxConcurrent: 1, speedLimitKbps: 512 });
+    q.setSettings(settings);
+    await tick();
+    clock = localTime(17, 0);
+    q.refreshSchedule();
+    expect(send).toHaveBeenCalledTimes(1);
+    q.setSettings(settings);
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(send).toHaveBeenLastCalledWith(jobAt(q, 0).id, 524288);
+  });
+
+  it.each(['pause', 'group pause', 'pause all', 'cancel'] as const)(
+    'does not launch again when %s arrives during an unresolved stop',
+    async verb => {
+      clock = localTime(8, 59);
+      const q = build({ speedWindow, maxConcurrent: 1 });
+      q.add(playlist(1));
+      const id = jobAt(q, 0).id;
+      const release = holdStops();
+      clock = localTime(9, 0);
+      q.refreshSchedule();
+      await tick();
+      expect(media.stopped).toEqual([id]);
+      const pending = verb === 'group pause' ? q.group(groupAt(q).id, 'pause')
+        : verb === 'pause all' ? q.pauseAll() : q.job(id, verb);
+      release();
+      await pending;
+      expect(states(q)).toEqual(verb === 'cancel' ? [] : ['paused']);
+      expect(media.started).toHaveLength(1);
+    },
+  );
+
+  it('retunes signed-in files once at the latest cap and skips merging jobs', async () => {
+    clock = localTime(8, 59);
+    const q = build({ speedWindow, maxConcurrent: 2 });
+    q.add({ ...fileReq(), oneShotLogin: true });
+    q.add(video());
+    media.emit({ type: 'merging', jobId: jobAt(q, 1).id });
+    const release = holdStops();
+    clock = localTime(9, 0);
+    q.refreshSchedule();
+    await tick();
+    q.setSettings(makeSettings({ speedWindow, speedLimitKbps: 512, maxConcurrent: 2 }));
+    release();
+    await tick();
+    expect(media.stopped).toEqual([jobAt(q, 0).id]);
+    expect(media.started.map(s => s.ctx.rateLimitBytes)).toEqual([null, null, 262144]);
+    expect(file.rateLimits).toEqual([]);
+  });
+
+  it('leaves the original writer on stop failure and does not relaunch during quit', async () => {
+    clock = localTime(8, 59);
+    const q = build({ speedWindow });
+    q.add(video());
+    const id = jobAt(q, 0).id;
+    media.stopFails.add(id);
+    clock = localTime(9, 0);
+    q.refreshSchedule();
+    await tick();
+    q.refreshSchedule();
+    await tick();
+    expect(media.stopped).toEqual([id]);
+    expect(states(q)).toEqual(['probing']);
+    media.stopFails.clear();
+    const release = holdStops();
+    q.setSettings(makeSettings({ speedWindow }));
+    await tick();
+    const quit = q.shutdown();
+    release();
+    await quit;
+    clock = localTime(17, 10);
+    q.refreshSchedule();
+    await tick();
+    expect(states(q)).toEqual(['paused']);
+    expect(media.started).toHaveLength(1);
+  });
+});
+
 describe('one speed budget (7.5)', () => {
   /** Applies the speed limit and slot count; every other setting keeps the helper's default. */
   const set = (q: Queue, kbps: number, max = 3): void => q.setSettings(makeSettings({ speedLimitKbps: kbps, maxConcurrent: max }));
@@ -2669,6 +3014,8 @@ describe('one speed budget (7.5)', () => {
     [100, 3, 34133],
     [1, 8, 128],
     [8, 8, 1024],
+    [Number.MAX_SAFE_INTEGER, 2, 4_611_686_018_427_387_392],
+    [1e308, 2, 4_611_686_018_427_387_392], // a legacy value must never yield Infinity
     [0.0001, 3, 1], // never 0: a limit of 0 bytes means no limit to the engines
   ])('a limit of %s KB/s over %s slots gives each job %s bytes/s, to both engines', (kbps, slots, bytes) => {
     const q = build({ speedLimitKbps: kbps, maxConcurrent: slots });
@@ -2767,6 +3114,21 @@ describe('one speed budget (7.5)', () => {
       set(q, 300);
       await tick();
       expect(file.rateLimits).toEqual([[id, 102400]]);
+    });
+
+    it('a late failure does not wipe a newer confirmation of the same value after two edits', async () => {
+      const q = build();
+      q.add(fileReq());
+      let failFirst: (ok: boolean) => void = () => undefined;
+      const send = vi.spyOn(file, 'setRateLimit').mockImplementationOnce(() => new Promise(resolve => { failFirst = resolve; }));
+      set(q, 300);
+      set(q, 600);
+      set(q, 300);
+      await tick();
+      failFirst(false);
+      await tick();
+      set(q, 300);
+      expect(send).toHaveBeenCalledTimes(3);
     });
 
     it('a late failure of an older limit does not wipe a newer confirmed one', async () => {
@@ -3424,9 +3786,11 @@ describe('jobs cut off by a crash (7.7)', () => {
   it.each(KINDS)('preserves a cut-off %s job and its partial files until confirmation', async (kind) => {
     const q = build({}, seedOf([cutOff(kind, 'x')]), false);
     const before = q.snapshot();
+    const engine = kind === 'media' ? media : file;
     expect(await q.job('x', 'cancel')).toEqual(CUT_OFF_FAILED);
     expect(q.snapshot()).toEqual(before);
-    expect((kind === 'media' ? media : file).discarded).toEqual([]);
+    expect(engine.stopped).toEqual([]);
+    expect(engine.discarded).toEqual([]);
     expect(q.reservesPath(join(dir, kind === 'media' ? 'x.mp4' : 'x.zip'))).toBe(true);
     q.confirmStraysGone();
     expect(await q.job('x', 'cancel')).toEqual(OK);
@@ -5225,6 +5589,42 @@ describe('folder identity claims', () => {
   });
 });
 
+it('keeps the retry delay and announces the group once after synchronous failures', () => {
+  const q = build({ maxConcurrent: 1 });
+  const start = vi.spyOn(media, 'start');
+  start.mockImplementationOnce(job => media.emit(error(job.id, 'temporary', true)));
+  start.mockImplementation(job => media.emit(error(job.id, 'permanent', false)));
+  q.add(playlist(3));
+  expect(states(q)).toEqual(['queued', 'failed', 'failed']);
+  expect(jobAt(q, 0).attempts).toBe(1);
+  expect(finished).toEqual([]);
+  expect(start).toHaveBeenCalledTimes(3);
+  fire(5000);
+  expect(start).toHaveBeenCalledTimes(4);
+  expect(states(q)).toEqual(['failed', 'failed', 'failed']);
+  expect(finished).toEqual([{ kind: 'group', title: 'React: Course?', failed: 3, skipped: 0 }]);
+});
+
+it('drains synchronous spawn failures iteratively and starts a healthy job afterwards', async () => {
+  // A NUL in argv makes Node throw synchronously, before it creates any process.
+  const engine = new MediaEngine({ command: process.execPath, prefixArgs: ['\0'] }, 'ffmpeg');
+  const outcomes: string[] = [];
+  engine.on(e => { if (e.type === 'error') outcomes.push(e.jobId); });
+  const jobs = Array.from({ length: 2000 }, (_, i) => makeJob({ dir, baseName: 'Clip ' + i, sourceHeight: 720 }));
+  const store = new Store(dir, dir);
+  vi.spyOn(store, 'saveSnapshot').mockImplementation(() => undefined);
+  const q = new Queue({
+    media: engine, file, initial: { jobs, groups: [] }, store,
+    extrasFor: composeExtras(noSignIn), straysCleared: true, settings: makeSettings({ maxConcurrent: 1 }),
+  });
+  try {
+    expect(outcomes).toEqual(jobs.map(j => j.id));
+    expect(q.snapshot().jobs.every(j => j.state === 'failed' && j.reason === GENERIC_FAILURE && j.attempts === 0)).toBe(true);
+    q.add(fileReq());
+    expect(file.started).toHaveLength(1);
+  } finally { await q.shutdown(); }
+}, 30000);
+
 it('drains 5000 restored failures once each and starts another job after the getter recovers', async () => {
   let available = false;
   const releases: (() => void)[] = [];
@@ -5265,7 +5665,7 @@ describe.each(['media', 'file'] as const)('stored %s work folder at dispatch', k
     ['D:100% Media', true], ['D:$Media', true], ['D:\\100% Media', false], ['D:\\$Media', false],
     ['unrelated', false], ['pre-A5 data folder', false],
   ] as const)('%s checks the waiting row only when a slot opens', async (scenario, refused) => {
-    const { createWorkFolder, isWorkFolder, sweepWorkFolders } = await import('../../src/main/workFolder');
+    const { createWorkFolder, isWorkFolder } = await import('../../src/main/workFolder');
     const root = realpathSync.native(dir);
     const data = join(root, 'data');
     mkdirSync(data);
@@ -5275,7 +5675,7 @@ describe.each(['media', 'file'] as const)('stored %s work folder at dispatch', k
     mkdirSync(earlier);
     writeFileSync(join(data, 'ytdlp-work-123ABC'), 'regular');
     writeFileSync(join(data, 'deno.exe'), 'inert');
-    await killThenSweep(async () => false, vi.fn(), () => sweepWorkFolders(data, get))();
+    await killThenSweep(async () => false, vi.fn())();
     let path = join(root, scenario);
     if (scenario.startsWith('D:')) path = scenario;
     else if (scenario === 'pre-A5 data folder') path = data;

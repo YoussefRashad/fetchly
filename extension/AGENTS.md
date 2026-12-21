@@ -27,20 +27,22 @@ Rules, each enforced by the code or a spec today:
 - Every message is checked for its sender and its exact key set, and a refused one causes no work:
   - Popup messages (`fetchly:status`, `fetchly:pair`, `fetchly:unpair`): the sender's id, `popup.html` URL and no
     tab are all checked (`fromPopup`, `messages.ts`).
-  - Content-script messages (`fetchly:handoff`, `fetchly:poll`): this extension's id, an integer tab and frame id
+  - Content-script messages (`fetchly:handoff`, `fetchly:preview`, `fetchly:poll`): this extension's id, an integer tab and frame id
     and an http(s) tab URL; a poll comes from frame 0 (`handoff.ts`). The content script accepts `fetchly:toast`
     and `fetchly:track` only from the worker. Details: `.ai/context/critical-modules.md`, "Extension".
 - A hand-off starts only from a trusted click: the button handler returns at once unless `event.isTrusted`
   (`content.ts`; `tests/extension/build.test.ts` checks the test is there, not its order). The worker allows one
   hand-off per tab per 3000 ms and, per tab, one poll call in flight and at most one per 1000 ms (`handoff.ts`, X12
   and X20).
-- What leaves the extension in a hand-off is built in the worker, never taken from the page's message
-  (`handoffInput.ts`): the URL comes from the sender's tab or the menu click, and one that is not http(s), holds
+- The worker constructs hand-offs (`handoffInput.ts`, `handoff.ts`). A full-build preview supplies a validated
+  video ID from a top-level YouTube page. The worker constructs the watch URL. Other URLs come from the sender's
+  tab or the menu click. A URL that is not http(s), holds
   userinfo or a control character, or is over 8192 units is not sent: `buildHandoff` answers `badLink`. Two
   refusals come first, with no `badLink`: a button message from a tab that is not http(s) fails the sender check,
   and a throttled click is dropped. The button sends no Referer; the menu's Referer keeps only the origin and path.
-  `candidates` is `[]` and `cookies` is `null`. Widening any of these changes what browser data reaches the app: a
-  sensitive change with its spec.
+  In the full build only, ordinary buttons may include stream candidates from the clicking frame and a menu
+  request may include matching browser cookies. Previews and all store requests omit candidates, cookies,
+  Referer, page title and user agent. Changes to these limits are sensitive and need specs.
 - `lib/` files get `chrome.runtime`, `chrome.tabs`, `chrome.contextMenus`, `chrome.i18n`, `fetch`, WebCrypto,
   IndexedDB, the navigator, timers and the proof and poll clocks injected (`service-worker.ts` wires them;
   `content.ts` wires the page side). `pairedAt` is the exception: `messages.ts` takes it from `Date.now()`. A lib
@@ -52,11 +54,11 @@ Rules, each enforced by the code or a spec today:
   the extension storage API. A stored record of another shape reads as none and is deleted, so a change to
   `PairingRecord` un-pairs every installed browser. Treat it like a persisted-file change: specs first and the
   owner's review.
-- `manifest.json` has ten keys: `permissions: ["contextMenus"]`, `host_permissions` for `http://127.0.0.1/*`,
-  `http://*/*` and `https://*/*`, `incognito: "not_allowed"`, and one content script (`content.js`, every frame,
-  `document_idle`). No `storage`, `cookies`, `webRequest`, `tabs`, `scripting` or `activeTab`, no optional
-  permissions and no externally connectable pages. It stays LF-only (`.gitattributes`). Any new key or permission
-  is a sensitive change with its spec.
+- The full build's `manifest.json` requests `contextMenus`, `webRequest` and `cookies`, with loopback and
+  HTTP(S) host permissions and an all-frame content script. The separate `npm run build:ext:store` manifest
+  requests only `contextMenus` with loopback host access. Its top-frame content script excludes YouTube and
+  related domains. Both builds use `document_idle`, forbid incognito, and have no optional permissions or
+  externally connectable pages. Keep LF endings. Any new key or permission is a sensitive change with its spec.
 - The build runs two passes (`npm run build:ext`). Pass 1 (`vite.config.mjs`) refuses an emitted `popup.html` with
   an inline script or an `on*=` handler attribute, and copies `manifest.json` byte for byte. Pass 2
   (`vite.content.config.mjs`) emits `content.js` as a classic script with no import or export; its source holds no

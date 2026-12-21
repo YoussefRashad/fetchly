@@ -1,7 +1,7 @@
-import { existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { renameSync, existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_SETTINGS, normalizeSettings, Store } from '../../src/main/jobs/store';
 import { normalizeSettings as normalizeSettingsOfValidate } from '../../src/main/jobs/validate';
 import type { Group } from '../../src/shared/types';
@@ -16,7 +16,64 @@ beforeEach(() => {
 
 const group: Group = { id: 'g1', title: 'Course', url: 'https://example.com/list', dir: 'D:\\Dl\\Course', createdAt: 1 };
 
+const readFailures = vi.hoisted(() => new Map<string, string>());
+
+vi.mock('node:fs', async importOriginal => {
+  const fs = await importOriginal<typeof import('node:fs')>();
+  return {
+    ...fs,
+    renameSync: vi.fn(fs.renameSync),
+    readFileSync(path: string, encoding: BufferEncoding) {
+      const code = readFailures.get(path);
+      if (code) {
+        readFailures.delete(path);
+        throw Object.assign(Error('locked'), { code });
+      }
+      return fs.readFileSync(path, encoding);
+    },
+  };
+});
+
 describe('Store', () => {
+  it.each(['read', 'rename'])('refuses to start with an empty queue after a failed %s', operation => {
+    const p = join(dir, 'jobs.json');
+    const data = operation === 'read' ? '{"version":1,"jobs":[],"groups":[]}' : 'broken';
+    writeFileSync(p, data);
+    const locked = () => { throw Object.assign(Error('locked'), { code: 'EACCES' }); };
+    if (operation === 'read') readFailures.set(p, 'EACCES');
+    else vi.mocked(renameSync).mockImplementationOnce(locked);
+    expect(() => new Store(dir, DOWNLOADS).load()).toThrow('Download list unavailable');
+    expect(readFileSync(p, 'utf8')).toBe(data);
+    expect(readdirSync(dir)).toEqual(['jobs.json']);
+  });
+  it.each(['EACCES', 'EBUSY'])('stops before admitting queued jobs when reading settings fails with %s', code => {
+    const store = new Store(dir, DOWNLOADS);
+    const settings = makeSettings({
+      startWindow: { startMinute: 1320, endMinute: 360 },
+      speedWindow: { startMinute: 360, endMinute: 1320, capKbps: 128 },
+    });
+    store.saveSettings(settings);
+    store.saveSnapshot({ jobs: [makeJob({ state: 'queued' })], groups: [] });
+    const path = join(dir, 'settings.json');
+    const before = readFileSync(path, 'utf8');
+    readFailures.set(path, code);
+    expect(() => store.load()).toThrow('Settings unavailable');
+    expect(readFileSync(path, 'utf8')).toBe(before);
+    expect(store.load()).toMatchObject({ settings, snapshot: { jobs: [{ state: 'queued' }] } });
+  });
+
+  it('waits for settings access before setting aside a damaged download list', () => {
+    const jobs = join(dir, 'jobs.json');
+    const settings = join(dir, 'settings.json');
+    writeFileSync(jobs, 'broken');
+    writeFileSync(settings, '{}');
+    readFailures.set(settings, 'EACCES');
+    const store = new Store(dir, DOWNLOADS);
+    expect(() => store.load()).toThrow('Settings unavailable');
+    expect(readFileSync(jobs, 'utf8')).toBe('broken');
+    expect(store.load().recoveredCorrupt).toMatch(/jobs\.json\.corrupt-\d+$/);
+  });
+
   describe('Windows Downloads lookup at startup', () => {
     function unavailable(): never {
       throw new Error('Downloads lookup failed');

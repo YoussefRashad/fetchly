@@ -162,6 +162,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Script } from 'node:vm';
+import { RESTRICTED_HOSTS } from '../../extension/src/lib/edition';
 import { build, parseSync } from 'vite';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
@@ -276,19 +277,40 @@ describe('extension/vite.content.config.mjs (X13, DV7)', () => {
 });
 
 describe('a real build of the extension (both passes)', () => {
+  it('builds the store package with toolbar icons, top-frame UI and no passive or signed-in collection', async () => {
+    const outDir = join(TMP, 'store');
+    for (const configFile of [CONFIG, CONTENT_CONFIG]) {
+      await build({ configFile, mode: 'store', configLoader: 'native', logLevel: 'silent',
+        build: { outDir, emptyOutDir: configFile === CONFIG } });
+    }
+    const manifest = JSON.parse(text(outDir, 'manifest.json'));
+    expect(manifest.permissions).toEqual(['contextMenus']);
+    expect(manifest.host_permissions).toEqual(['http://127.0.0.1/*']);
+    expect(manifest.content_scripts[0].all_frames).toBe(false);
+    expect(manifest.content_scripts[0].exclude_matches).toEqual(RESTRICTED_HOSTS.map(host => '*://*.' + host + '/*'));
+    const code = text(outDir, 'service-worker.js');
+    expect(code).not.toMatch(/chrome\.(cookies|webRequest)|fetchly-candidates|onHeadersReceived/u);
+    for (const size of [16, 32, 48, 128]) {
+      const data = readFileSync(join(outDir, manifest.icons[size]));
+      expect([data.readUInt32BE(16), data.readUInt32BE(20)]).toEqual([size, size]);
+    }
+  }, BUILD_TIMEOUT);
+
   const out = join(TMP, 'dist');
   beforeAll(async () => {
     await runBoth(undefined, out);
   }, BUILD_TIMEOUT);
 
-  it('holds manifest.json, popup.html, popup.js, service-worker.js and content.js, no source map, and nothing but .js .css .html .json', () => {
+  it('holds manifest.json, popup.html, popup.js, service-worker.js and content.js, no source map, and only the expected scripts, styles, markup, manifest and icons', () => {
     const files = names(out);
     for (const f of ['manifest.json', 'popup.html', 'popup.js', 'service-worker.js', 'content.js']) expect(files, f).toContain(f);
     expect(files.filter((f) => f.endsWith('.map'))).toEqual([]);
-    expect(files.filter((f) => !/\.(js|css|html|json)$/u.test(f))).toEqual([]);
+    expect(files.filter((f) => !/\.(js|css|html|json)$/u.test(f)).sort()).toEqual(
+      [16, 32, 48, 128].map((size) => 'icons/icon' + size + '.png').sort(),
+    );
     // The two entry names are exact: nothing like popup-3f2a.js.
     expect(files.filter((f) => /^(popup|service-worker)[^/]*\.js$/u.test(f)).sort()).toEqual(['popup.js', 'service-worker.js']);
-    expect(files.filter((f) => f.includes('/'))).toEqual([]);
+    expect(files.filter((f) => f.includes('/'))).toEqual([16, 32, 48, 128].map((n) => 'icons/icon' + n + '.png').sort());
   });
 
   it('emits manifest.json unchanged, byte for byte', () => {
@@ -354,6 +376,7 @@ describe('a real build of the extension (both passes)', () => {
     for (const t of html.matchAll(/<[a-z][a-z0-9-]*\b([^>]*)>/giu)) expect(t[1] ?? '').not.toMatch(/(^|[\s"'/])on[a-z]+\s*=/iu);
     const refs = [...html.matchAll(/\s(?:src|href)\s*=\s*["']([^"']+)["']/giu)].map((r) => (r[1] ?? '').replace(/^\.?\//u, ''));
     expect(refs).toContain('popup.js');
+    expect(refs).toContain('icons/icon48.png');
     for (const r of refs) expect(existsSync(join(out, r)), r).toBe(true);
   });
 
@@ -745,6 +768,7 @@ describe('NB-b: the plugin fetchly-content-script\'s closeBundle after a failed 
     const manifest = readFileSync(join(ROOT, 'extension', 'manifest.json'));
     writeFileSync(join(dir, 'manifest.json'), manifest);
     const m = JSON.parse(manifest.toString('utf8')) as { action: { default_popup: string }; background: { service_worker: string }; content_scripts: { js: string[] }[] };
+    if (complete) cpSync(join(ROOT, 'extension', 'icons'), join(dir, 'icons'), { recursive: true });
     if (complete) for (const f of [m.action.default_popup, m.background.service_worker, ...m.content_scripts.flatMap((s) => s.js)]) writeFileSync(join(dir, f), '');
     return dir;
   }
@@ -831,7 +855,9 @@ describe('the generateBundle hook of the plugin fetchly-extension-shell (AM-6): 
   interface ShellPlugin {
     name: string;
     configResolved(config: { root: string; build: { outDir: string } }): void;
+    buildStart?(): void;
     generateBundle(this: unknown, options: unknown, bundle: Record<string, unknown>): void;
+    closeBundle(): void;
   }
   class BundleError extends Error {}
   let plugin: ShellPlugin | undefined;
@@ -852,10 +878,11 @@ describe('the generateBundle hook of the plugin fetchly-extension-shell (AM-6): 
   const bundleWith = (extra: Record<string, unknown>): Record<string, unknown> => ({ ...GOOD, ...extra });
 
   /** Runs the hook with only `this.error` (which throws, like rollup's) and `this.emitFile`; returns what it emitted. */
-  function run(bundle: Record<string, unknown>): { fileName?: unknown; source?: unknown }[] {
+  function run(bundle: Record<string, unknown>, outDir = 'dist'): { fileName?: unknown; source?: unknown }[] {
     if (!plugin) throw new Error('the plugin fetchly-extension-shell is not in the default export\'s plugins');
     const emitted: { fileName?: unknown; source?: unknown }[] = [];
-    plugin.configResolved({ root: join(ROOT, 'extension'), build: { outDir: 'dist' } });
+    plugin.configResolved({ root: join(ROOT, 'extension'), build: { outDir } });
+    plugin.buildStart?.();
     plugin.generateBundle.call(
       {
         error: (message: string): never => {
@@ -900,6 +927,19 @@ describe('the generateBundle hook of the plugin fetchly-extension-shell (AM-6): 
   it('every case above is the control bundle plus ONE change: the control still passes after each failing run', () => {
     expect(() => run(bundleWith({ 'popup2.js': entry('popup2.js', 'popup', false) }))).toThrow(BundleError);
     expect(() => run(GOOD)).not.toThrow();
+  });
+
+  it('preserves the collision error on a clean output directory and checks popup safety again on the next build', () => {
+    const outDir = mkdtempSync(join(TMP, 'shell-collision-'));
+    const collision = bundleWith({ 'popup2.js': entry('popup2.js', 'popup', false) });
+    expect(() => run(collision, outDir)).toThrow(/collides.*popup2\.js/u);
+    expect(() => plugin!.closeBundle()).not.toThrow();
+
+    run(GOOD, outDir);
+    expect(() => plugin!.closeBundle()).toThrow(/popup\.html/u);
+    writeFileSync(join(outDir, 'popup.html'), '<script src="popup.js">unsafe()</script>');
+    run(GOOD, outDir);
+    expect(() => plugin!.closeBundle()).toThrow(/inline script body/u);
   });
 });
 
@@ -1381,12 +1421,16 @@ describe('extension/src/content.ts: X21 and the glue\'s source checks', () => {
     });
 
     // H5 (NEW). The host: createElementNS with the XHTML namespace literal and a plain tag.
-    it('every createElementNS call has the XHTML namespace as a string literal and a plain lower-case tag with no hyphen, and it is never style; there is at least one', () => {
+    it('apart from four fixed logo SVG tags and the standalone SVG wrapper every createElementNS call has the XHTML namespace as a string literal and a plain lower-case tag with no hyphen, and it is never style; there is at least one', () => {
       const code = parsed().code;
       const calls = [...code.matchAll(/\bcreateElementNS\s*\(\s*([^)]*?)\s*\)/gu)].map((m) => splitParams(m[1] ?? ''));
       expect(calls.length, 'mount() makes the host with createElementNS').toBeGreaterThanOrEqual(1);
       for (const args of calls) {
         expect(args.length, `createElementNS(${args.join(', ')})`).toBe(2);
+        if (args[0] === "'http://www.w3.org/2000/svg'") {
+          expect(args[1]).toMatch(/^'(svg|rect|path|polygon|foreignObject)'$/u);
+          continue;
+        }
         expect(args[0], `createElementNS(${args.join(', ')}): the namespace`).toMatch(/^(['"`])http:\/\/www\.w3\.org\/1999\/xhtml\1$/u);
         expect(args[1], `createElementNS(${args.join(', ')}): the tag`).toMatch(/^(['"`])[a-z][a-z0-9]*\1$/u);
         expect(args[1], `createElementNS(${args.join(', ')}): a style element`).not.toMatch(/^(['"`])style\1$/iu);

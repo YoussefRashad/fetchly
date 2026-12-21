@@ -174,7 +174,7 @@ const base = {
       const listed = (await page.locator('main.install li strong').allTextContents()).map((t) => t.trim());
       const seen = new Set();
       const t0 = Date.now();
-      await clickButton(page, 'Install');
+      await clickButton(page, 'Download and install');
       await waitFor(
         async () => {
           for (const li of await page.locator('main.install li').allTextContents().catch(() => [])) {
@@ -776,7 +776,7 @@ Object.assign(base, {
         const mtimes = Object.fromEntries(['yt-dlp.exe', 'ffmpeg.exe', 'aria2c.exe'].map((f) => [f, statSync(join(BIN, f)).mtimeMs]));
         const pcts = new Set();
         const t0 = Date.now();
-        if (shell === 'install') await clickButton(ctx2.page, 'Install');
+        if (shell === 'install') await clickButton(ctx2.page, 'Download and install');
         await waitFor(
           async () => {
             for (const t of await ctx2.page.locator('main.install li .pct').allTextContents().catch(() => [])) pcts.add(t.trim());

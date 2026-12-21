@@ -49,6 +49,42 @@ export async function settingsRecovery(check) {
     assert.equal(await page.evaluate(() => window.fixture.writes), 1);
   });
 
+  await test('A lost Save and failed reread cannot rewind a later Dock edit', async page => {
+    await open(page);
+    await drawer(page).locator('input[type=number]').first().fill('7');
+    await page.evaluate(() => {
+      const api = window.fetchly;
+      const read = api.getSettings;
+      const save = api.setSettings;
+      api.setSettings = async next => {
+        api.setSettings = save;
+        await save(next);
+        api.getSettings = async () => {
+          api.getSettings = read;
+          throw Error('SYNTHETIC_IPC_EXCEPTION');
+        };
+        throw Error('SYNTHETIC_IPC_EXCEPTION');
+      };
+    });
+    await primary(page).click();
+    await expectNotice(page, false);
+    await page.keyboard.press('Escape');
+    await drawer(page).waitFor({ state: 'detached' });
+    await page.locator('[data-control=dock]').click();
+    await page.locator('.fd-toggle').press('Enter');
+    await page.locator('.fd-cap').selectOption('2048');
+    await page.locator('.fd-confirm').click();
+    await page.waitForFunction(() => window.fixture.speeds.length === 1);
+    await page.locator('.fd-open').click();
+    await open(page);
+    await drawer(page).getByRole('button', { name: 'Check again' }).click();
+    await drawer(page).getByRole('button', { name: 'Save', exact: true }).click();
+    await drawer(page).waitFor({ state: 'detached' });
+    const now = await page.evaluate(() => window.fetchly.getSettings());
+    assert.equal(now.speedLimitKbps, 2048);
+    assert.equal(now.maxConcurrent, 7);
+  });
+
   await test('Older browser poll cannot undo Unpair', async page => {
     await page.evaluate(() => {
       let count = 0;
@@ -138,6 +174,52 @@ export async function settingsRecovery(check) {
     const run = (name, task) => check({ language, name, snapshot: snapshot() }, task);
     const button = (page, name) => drawer(page).getByRole('button', { name, exact: true });
     const pair = page => button(page, ar ? 'ربط متصفح' : 'Pair a browser');
+    await run('Keyboard Save restores focus after a delayed refusal and preserves the locked draft', async page => {
+      await open(page);
+      const limit = drawer(page).locator('input[type=number]').first();
+      await limit.fill('6');
+      await page.evaluate(() => {
+        window.fixture.writes = 0;
+        window.fetchly.setSettings = async () => {
+          window.fixture.writes++;
+          await new Promise(resolve => { window.fixture.refuseSave = resolve; });
+          return { ok: false, code: 'chooseFolder', error: 'SYNTHETIC_IPC_EXCEPTION' };
+        };
+      });
+      await primary(page).press('Enter');
+      await drawer(page).locator('.dialog-actions .primary:disabled').waitFor();
+      assert.equal(await drawer(page).locator('input:enabled, select:enabled, .limit-presets button:enabled').count(), 0);
+      await page.keyboard.press('Escape');
+      await page.evaluate(() => window.fixture.refuseSave());
+      await expectNotice(page, ar);
+      assert.ok(await primary(page).evaluate(el => el.matches(':focus')), 'Save should regain keyboard focus');
+      assert.equal(await limit.inputValue(), '6');
+      assert.equal(await page.evaluate(() => window.fixture.writes), 1);
+      await page.keyboard.press('Escape');
+      await drawer(page).waitFor({ state: 'detached' });
+      await page.locator('.rail-settings:focus').waitFor();
+    });
+    await run('A hand-off restores the focused drawer field before a language Save restores the rail', async page => {
+      await open(page);
+      const limit = drawer(page).locator('input[type=number]').first();
+      await limit.focus();
+      await page.evaluate(() => window.fixture.offer({
+        url: 'https://example.invalid/focus', handoffId: 'qa-focus',
+        probe: { kind: 'file', fileName: 'example.zip', size: 1024, resumable: true },
+      }));
+      const sheet = page.locator('.dialog.sheet');
+      await sheet.locator('h2:focus').waitFor();
+      assert.ok(await limit.evaluate(el => !!el.closest('[inert]')));
+      await page.keyboard.press('Escape');
+      await sheet.waitFor({ state: 'detached' });
+      await drawer(page).locator('input[type=number]:focus').waitFor();
+      assert.ok(await limit.evaluate(el => el.matches(':focus')));
+      const next = ar ? 'en' : 'ar';
+      await drawer(page).locator('select').first().selectOption(next);
+      await primary(page).press('Enter');
+      await drawer(page).waitFor({ state: 'detached' });
+      await page.locator('html[lang="' + next + '"] .rail-settings:focus').waitFor();
+    });
     for (const accepted of [false, true]) {
       await run('Save loses reply, write applied ' + accepted, async page => {
         await open(page);
@@ -186,8 +268,9 @@ export async function settingsRecovery(check) {
           throw Error('SYNTHETIC_IPC_EXCEPTION');
         };
       });
-      await primary(page).click();
+      await primary(page).press('Enter');
       await expectNotice(page, ar);
+      assert.ok(await primary(page).evaluate(el => el.matches(':focus')));
       await button(page, ar ? 'تحقق مرة أخرى' : 'Check again').click();
       await button(page, ar ? 'حفظ' : 'Save').waitFor();
       assert.equal(await page.evaluate(() => window.fixture.writes), 1);

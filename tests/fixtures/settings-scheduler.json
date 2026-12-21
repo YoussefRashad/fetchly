@@ -1,0 +1,34 @@
+{
+  "legacy": {
+    "theme": "dark",
+    "autoResumeOnStart": true,
+    "speedLimitKbps": 1024
+  },
+  "disabled": {
+    "startWindow": null,
+    "speedWindow": null
+  },
+  "malformed": {
+    "theme": "dark",
+    "startWindow": {
+      "startMinute": 0,
+      "endMinute": 0
+    },
+    "speedWindow": {
+      "startMinute": 0,
+      "endMinute": 2,
+      "capKbps": 0
+    }
+  },
+  "valid": {
+    "startWindow": {
+      "startMinute": 1320,
+      "endMinute": 360
+    },
+    "speedWindow": {
+      "startMinute": 540,
+      "endMinute": 1020,
+      "capKbps": 2048
+    }
+  }
+}

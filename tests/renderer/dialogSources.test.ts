@@ -216,14 +216,17 @@ it('forwards inert to nav.rail (6.3.7)', () => {
   expect(attribute(rail, 'inert')).toBe('{inert}');
 });
 
-it('renders the install card, mark, tool names, progress lanes and percent text (6.3.8)', () => {
+it('shows one setup action and accessible progress without a tool list or technical details', () => {
   const file = parsed('components/InstallScreen.tsx');
   expect(attribute(tags(file, 'main')[0], 'className')).toBe('install');
   const card = nodes(file, isTag).find((tag) => attribute(tag, 'className') === 'install-card');
   expect(card, 'install-card').toBeDefined();
   const content = card!.parent;
   expect(tags(content, 'LogoMark').length).toBeGreaterThan(0);
-  expect(tags(content, 'strong').length).toBeGreaterThan(0);
+  expect(tags(content, 'button')).toHaveLength(1);
+  expect(tags(content, 'details')).toHaveLength(0);
+  expect(tags(content, 'ul')).toHaveLength(0);
+  expect(content.getText()).not.toMatch(/technicalDetails|installDetails|yt-dlp|ffmpeg|aria2c|GitHub/);
   const children = nodes(content, isTag);
   expect(children.some((tag) => attribute(tag, 'className') === 'pct')).toBe(true);
   const track = children.find((tag) => attribute(tag, 'className') === 'lane-track');

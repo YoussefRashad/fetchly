@@ -14,6 +14,8 @@ import type { BinName, BinStatus } from '../shared/types';
 
 export type { BinName, BinStatus };
 
+export class InstallVerificationError extends Error {}
+
 export class MaintenanceBusy extends Error {
   constructor() { super('Download tools are busy'); }
 }
@@ -141,7 +143,7 @@ function knownWriteFailure(name: BinName, err: unknown): Error | null {
 
 function entryId(stat: BigIntStats, kind: 'directory' | 'file'): string {
   if (!stat.dev || !stat.ino || !(kind === 'directory' ? stat.isDirectory() : stat.isFile())) {
-    throw Error('Cannot verify install staging entry');
+    throw new InstallVerificationError('Cannot verify install staging entry');
   }
   return String(stat.dev) + ':' + String(stat.ino);
 }
@@ -160,7 +162,7 @@ class InstallStage {
   }
 
   private checkDirectory(): void {
-    if (entryId(lstatSync(this.dir, { bigint: true }), 'directory') !== this.id) throw Error('Install directory replaced');
+    if (entryId(lstatSync(this.dir, { bigint: true }), 'directory') !== this.id) throw new InstallVerificationError('Install directory replaced');
   }
 
   open(path: string, create = exclusiveWrite): Writable {
@@ -171,7 +173,7 @@ class InstallStage {
       try {
         this.files.set(path, entryId(fstatSync(fd, { bigint: true }), 'file'));
       } catch {
-        stream.destroy(Error('Cannot verify install file'));
+        stream.destroy(new InstallVerificationError('Cannot verify install file'));
       }
     });
     return stream;
@@ -179,7 +181,7 @@ class InstallStage {
 
   verified(path: string): string {
     this.checkDirectory();
-    if (entryId(lstatSync(path, { bigint: true }), 'file') !== this.files.get(path)) throw Error('Install file replaced');
+    if (entryId(lstatSync(path, { bigint: true }), 'file') !== this.files.get(path)) throw new InstallVerificationError('Install file replaced');
     return path;
   }
 
@@ -196,7 +198,7 @@ class InstallStage {
       linkSync(this.verified(path), destination);
       return;
     }
-    if (entryId(lstatSync(destination, { bigint: true }), 'file') !== previousId) throw Error('Installed tool replaced');
+    if (entryId(lstatSync(destination, { bigint: true }), 'file') !== previousId) throw new InstallVerificationError('Installed tool replaced');
     renameSync(this.verified(path), destination);
     this.files.delete(path);
   }
@@ -380,7 +382,7 @@ export class Binaries {
     const previousId = entryId(stat, 'file');
     const local = versionKey(name, await this.readVersion(name, path));
     if (!local) throw new Error(`cannot compare the installed ${name} version`);
-    if (entryId(lstatSync(path, { bigint: true }), 'file') !== previousId) throw Error('Installed tool replaced');
+    if (entryId(lstatSync(path, { bigint: true }), 'file') !== previousId) throw new InstallVerificationError('Installed tool replaced');
     return { local, previousId };
   }
 
@@ -517,6 +519,7 @@ export class Binaries {
     const source = Readable.fromWeb(res.body as unknown as WebReadableStream<Uint8Array>);
     const failure = await pipeTracked(source, [measure], openSink, this.closing.signal);
     if (failure !== null) {
+      if (failure.error instanceof InstallVerificationError) throw failure.error;
       if (failure.side === 'read') throw new Error(`could not download ${name}: the connection was lost`, { cause: failure.error });
       if (failure.side === 'write') {
         const message = failure.error instanceof Error ? failure.error.message : String(failure.error);

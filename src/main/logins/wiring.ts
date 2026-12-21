@@ -42,15 +42,12 @@ export function resolverProbe(deps: ResolverProbeDeps): ResolverDeps['probe'] {
 }
 
 /**
- * Sweep leftover cookies and empty work folders only after confirmed stray cleanup.
+ * Sweep leftover cookies only after confirmed stray cleanup.
  */
-export function killThenSweep(kill: () => Promise<boolean>, sweepCookies: () => void, sweepWork: () => void): () => Promise<boolean> {
+export function killThenSweep(kill: () => Promise<boolean>, sweepCookies: () => void): () => Promise<boolean> {
   return async () => {
     const cleared = await kill();
-    if (cleared) {
-      sweepCookies();
-      sweepWork();
-    }
+    if (cleared) sweepCookies();
     return cleared;
   };
 }

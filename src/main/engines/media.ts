@@ -3,9 +3,11 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { discardLeaf, finishedLeaf, sameRegularFile } from '../ownedLeaf';
 import { lstatSync, readdirSync, rmSync } from 'node:fs';
 import { join, win32 } from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
 import type { WireCookie } from '../../shared/protocol';
 import type { Job } from '../../shared/types';
-import { GENERIC_FAILURE, UNSUPPORTED_SITE, WEB_PAGE } from '../appReason';
+import { CANNOT_WRITE, GENERIC_FAILURE, UNSUPPORTED_SITE, WEB_PAGE } from '../appReason';
+import { isStableLeaf } from '../naming';
 import { killTree } from '../killTree';
 import type { CookieFiles } from '../logins/cookieFile';
 import { safeClassify } from '../logins/safeReason';
@@ -19,6 +21,13 @@ import type { Engine, EngineEvent, EngineListener, StartContext } from './engine
 export interface Exe {
   command: string;
   prefixArgs: string[];
+}
+
+function stableOutput(job: Job): boolean {
+  if (!job.dir.isWellFormed()) return false;
+  const name = job.kind === 'file' ? job.fileName : job.baseName;
+  // Plain-file templates have no extension appended. yt-dlp rewrites trailing whitespace to '#'.
+  return name !== null && isStableLeaf(name) && (job.kind !== 'file' || !/[\s\u0085]$/u.test(name));
 }
 
 export interface MediaEngineOptions {
@@ -58,6 +67,44 @@ type MediaJob = Job & { baseName: string; quality: NonNullable<Job['quality']> }
 type Release = (ev: EngineEvent | null) => void;
 
 const STDERR_CAP = 64 * 1024;
+
+/** Keep small streams intact. On overflow retain the prefix and a rolling suffix in the same
+ * byte budget. Decode only on failure and separate truncated sections so they cannot form a word. */
+function captureStderr(child: ChildProcess): () => string {
+  const bytes = Buffer.alloc(STDERR_CAP);
+  const half = STDERR_CAP / 2;
+  let size = 0;
+  let next = half;
+  let truncated = false;
+  child.stderr?.setEncoding('utf8');
+  child.stderr?.on('data', (chunk: string) => {
+    const part = Buffer.from(chunk);
+    const copied = part.copy(bytes, size);
+    size += copied;
+    if (copied === part.length) return;
+    truncated = true;
+    // Only the last half-buffer of a large chunk can survive.
+    const start = Math.max(copied, part.length - half);
+    const written = part.copy(bytes, next, start);
+    next += written;
+    if (next === STDERR_CAP) next = half + part.copy(bytes, half, start + written);
+  });
+  return () => {
+    if (!truncated) return bytes.toString('utf8', 0, size);
+    // Reserve room for LF and boundary markers. The decoder holds back a partial code point.
+    const head = new StringDecoder('utf8').write(bytes.subarray(0, half - 2));
+    const tail = Buffer.concat([bytes.subarray(next), bytes.subarray(half, next)]);
+    let start = 1;
+    while ((tail[start]! & 0xc0) === 0x80) start += 1;
+    // Preserve word boundaries and never promote a partial line to a new ERROR: line.
+    const after = bytes.toString('latin1', half - 2, half - 1);
+    const before = tail.toString('latin1', start - 1, start);
+    const left = /\w/u.test(after) ? '_' : '';
+    const right = /\w/u.test(before) ? '_' : /[\r\n]/u.test(before) ? '' : ' ';
+    return head + left + '\n' + right + tail.toString('utf8', start);
+  };
+}
+
 /**
  * The same cap as the link probe: height-check output beyond it is not read. Over it the height check is ended and
  * the job downloads with no known height (the height only chooses the container). Default of `probeOutputCap`.
@@ -277,6 +324,10 @@ export class MediaEngine implements Engine {
       return;
     }
     if (this.running.has(job.id)) return;
+    if (!stableOutput(job)) {
+      this.emit({ jobId: job.id, type: 'error', outcome: 'failed', reason: CANNOT_WRITE, retryable: false });
+      return;
+    }
 
     let resolveReleased!: () => void;
     let released = false;
@@ -333,7 +384,7 @@ export class MediaEngine implements Engine {
   async discard(job: Job): Promise<void> {
     await this.stop(job.id);
     // Leave partials behind if cleanup could delete another folder's files.
-    if (!isFixedDir(job.dir)) return;
+    if (!isFixedDir(job.dir) || !stableOutput(job)) return;
     let names: string[];
     try {
       names = readdirSync(job.dir);
@@ -470,7 +521,7 @@ export class MediaEngine implements Engine {
     const chunks: Buffer[] = [];
     let size = 0;
     let overCap = false;
-    let stderr = '';
+    const stderr = captureStderr(child);
     child.stdout?.on('data', (chunk: Buffer) => {
       // Over the cap the stream keeps flowing (a child blocked on its write would never end); chunks are dropped.
       if (overCap) return;
@@ -484,10 +535,6 @@ export class MediaEngine implements Engine {
         return;
       }
       chunks.push(chunk);
-    });
-    child.stderr?.setEncoding('utf8');
-    child.stderr?.on('data', (chunk: string) => {
-      stderr = (stderr + chunk).slice(-STDERR_CAP);
     });
 
     let timedOut = false;
@@ -519,7 +566,7 @@ export class MediaEngine implements Engine {
         if (timedOut) {
           return release({ jobId: job.id, type: 'error', outcome: 'failed', reason: 'timed out reading the link', retryable: true });
         }
-        if (code !== 0) return release({ jobId: job.id, type: 'error', ...classify(stderr, cookies) });
+        if (code !== 0) return release({ jobId: job.id, type: 'error', ...classify(stderr(), cookies) });
         const height = readHeight(Buffer.concat(chunks).toString('utf8'));
         if (height === 'unreadable') {
           return release({
@@ -563,7 +610,7 @@ export class MediaEngine implements Engine {
     if (child === null) return;
 
     let stdoutBuf = '';
-    let stderr = '';
+    const stderr = captureStderr(child);
     let file: { height: number | null; path: string } | null = null;
 
     const onLine = (line: string): void => {
@@ -573,7 +620,7 @@ export class MediaEngine implements Engine {
         const { bytesDone, bytesTotal, speed, eta } = parsed;
         this.emit({ jobId: job.id, type: 'progress', bytesDone, bytesTotal, speed, eta });
       } else if (parsed.type === 'merging') this.emit({ jobId: job.id, type: 'merging' });
-      else if (parsed.type === 'file') file = { height: parsed.height, path: parsed.path };
+      else if (parsed.type === 'file' && file?.path !== '') file = { height: parsed.height, path: parsed.path };
     };
 
     child.stdout?.setEncoding('utf8');
@@ -586,10 +633,6 @@ export class MediaEngine implements Engine {
         nl = stdoutBuf.indexOf('\n');
       }
     });
-    child.stderr?.setEncoding('utf8');
-    child.stderr?.on('data', (chunk: string) => {
-      stderr = (stderr + chunk).slice(-STDERR_CAP);
-    });
 
     child.on('error', () => {
       // Only a failed spawn ends the job here; a running process ends with 'close'.
@@ -601,7 +644,7 @@ export class MediaEngine implements Engine {
     child.on('close', (code) => {
       if (stdoutBuf !== '') onLine(stdoutBuf);
       if (entry.stopping !== null) return release(null);
-      if (code !== 0) return release({ jobId: job.id, type: 'error', ...classify(stderr, cookies) });
+      if (code !== 0) return release({ jobId: job.id, type: 'error', ...classify(stderr(), cookies) });
       const saved = this.findFinished(job, file);
       if (saved) return release({ jobId: job.id, type: 'done', ...saved, actualHeight: file?.height ?? null });
       release({ jobId: job.id, type: 'error', outcome: 'failed', reason: 'finished without a file', retryable: false });
@@ -634,7 +677,7 @@ export class MediaEngine implements Engine {
     if (child === null) return;
 
     let stdoutBuf = '';
-    let stderr = '';
+    const stderr = captureStderr(child);
     const onLine = (line: string): void => {
       if (entry.stopping !== null) return;
       const parsed = parseLine(line);
@@ -652,10 +695,6 @@ export class MediaEngine implements Engine {
         nl = stdoutBuf.indexOf('\n');
       }
     });
-    child.stderr?.setEncoding('utf8');
-    child.stderr?.on('data', (chunk: string) => {
-      stderr = (stderr + chunk).slice(-STDERR_CAP);
-    });
 
     child.on('error', () => {
       // Only a failed spawn ends the job here; a running process ends with 'close'.
@@ -667,7 +706,7 @@ export class MediaEngine implements Engine {
       if (stdoutBuf !== '') onLine(stdoutBuf);
       if (entry.stopping !== null) return release(null);
       if (code !== 0) {
-        const c = safeClassify(stderr);
+        const c = safeClassify(stderr());
         // P7g: an HTML answer at run time is a web page, not a file; nothing was saved.
         if (c.reason === UNSUPPORTED_SITE) return release({ jobId: job.id, type: 'error', outcome: 'failed', reason: WEB_PAGE, retryable: false });
         return release({ jobId: job.id, type: 'error', ...c });

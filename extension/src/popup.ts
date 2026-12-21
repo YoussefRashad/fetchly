@@ -2,6 +2,7 @@
  * The popup: DOM glue only. It feeds clicks to popupModel and renders its state with textContent. Every
  * request and every secret stays in the service worker (E8d).
  */
+import { STORE_EDITION } from './lib/edition';
 import { dirOf, resolveLang } from '../../src/shared/i18n';
 import { createPopupModel, type ModelState } from './lib/popupModel';
 import { pick } from './lib/strings';
@@ -34,22 +35,40 @@ el('version-label').textContent = t.version;
 el('code-label').textContent = t.codeLabel;
 el('name-label').textContent = t.nameLabel;
 el('pair').textContent = t.pairButton;
-checkAgain.textContent = t.checkAgain;
+checkAgain.setAttribute('aria-label', t.checkAgain);
+checkAgain.title = t.checkAgain;
+const bridge = el('bridge');
+const wave = el('wave');
+for (let i = 0; i < 11; i++) {
+  const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+  const y = 2 + i * 5;
+  path.setAttribute('d', 'M0 27 C38 27 47 ' + (y * 1.7 - 19) + ' 93 27 S145 ' + (54 - y) + ' 186 27');
+  path.setAttribute('opacity', String(0.38 + i / 20));
+  wave.appendChild(path);
+}
+const privacy = document.createElement('strong');
+privacy.textContent = t.privacy;
+el('notice').append(privacy, STORE_EDITION ? t.storeNotice : t.fullNotice);
 pairAgain.textContent = t.pairAgain;
 unpair.textContent = t.unpair;
 
 function render(s: ModelState): void {
   const v = viewOf(s.reply, t);
   title.textContent = v.title;
-  hint.textContent = v.hint;
-  hint.hidden = v.hint === '';
+  const connected = s.reply.state === 'connected';
+  bridge.hidden = !connected || s.formOpen;
+  const guide = s.formOpen || v.hint === t.notPairedHint ? t.pairGuide : connected ? t.connectedGuide : '';
+  hint.textContent = v.hint && v.hint !== t.notPairedHint ? v.hint : guide;
+  hint.hidden = !hint.textContent;
   const appVersion = s.reply.state === 'connected' ? s.reply.appVersion : undefined;
   version.textContent = appVersion ?? '';
   versionRow.hidden = appVersion === undefined;
   form.hidden = !(v.showForm || s.formOpen);
   unpair.hidden = !v.showUnpair;
   checkAgain.hidden = !s.showCheckAgain;
-  pairAgain.hidden = !s.showPairAgain;
+  pairAgain.hidden = !s.showPairAgain || !form.hidden;
+  // A status refresh briefly hides the form. Keep unsent input through that transition.
+  if (connected && form.hidden) code.value = '';
 }
 
 const model = createPopupModel({
@@ -63,10 +82,18 @@ const model = createPopupModel({
 
 form.addEventListener('submit', (e) => {
   e.preventDefault();
-  model.submit(code.value, name.value);
+  const draft = code.value;
+  code.value = '';
+  model.submit(draft, name.value);
 });
 checkAgain.addEventListener('click', () => model.checkAgain());
-pairAgain.addEventListener('click', () => model.pairAgain());
-unpair.addEventListener('click', () => model.unpair());
+pairAgain.addEventListener('click', () => {
+  model.pairAgain();
+  code.focus();
+});
+unpair.addEventListener('click', () => {
+  code.value = '';
+  model.unpair();
+});
 
 model.open();

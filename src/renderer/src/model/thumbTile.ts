@@ -13,7 +13,8 @@ export interface ThumbView {
 export function probeThumb(probe: ProbeResult): ThumbView {
   if (probe.kind === 'media') return { src: acceptThumbnail(probe.thumbnail), icon: 'film' };
   if (probe.kind === 'playlist') return { src: null, icon: 'stack' };
-  return { src: null, icon: 'file' };
+  if (probe.kind === 'file') return { src: null, icon: 'file' };
+  return probe satisfies never;
 }
 
 /** A URL may have belonged to another job. Only a standalone media job can borrow its session image. */

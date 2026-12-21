@@ -152,6 +152,14 @@ describe('toast queue (6.2)', () => {
     const state = tick(A1(), 6999.75);
     check(pause(state, 'hover', false, 6999.75), [shown(1, a, 0.25)], 6999.75, 2);
   });
+  it('accounts for time spent rendering without increasing a delay on clock skew', () => {
+    const state = tick(A1(), 6900);
+    expect(toastDelay(state, 6950)).toBe(50);
+    expect(toastDelay(state, 7010)).toBe(0);
+    expect(toastDelay(state, 6800)).toBe(100);
+    expect(toastDelay(pause(state, 'focus', true, 6910), 7050)).toBeNull();
+  });
+
   it('bounds the delay at zero when a running state has no time left', () => {
     for (const left of [0, -0.25]) {
       const state = { ...A1(), shown: [shown(1, a, left)] };

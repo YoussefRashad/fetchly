@@ -46,8 +46,8 @@ const LIB_FILES = SRC_FILES.filter((f) => /^extension\/src\/lib\/[^/]+\.ts$/u.te
 describe('extension/manifest.json (section 2, DV2)', () => {
   const m = json('extension/manifest.json');
 
-  it('has exactly the ten top-level keys (A3c adds content_scripts)', () => {
-    expect(Object.keys(m).sort()).toEqual(['action', 'background', 'content_scripts', 'description', 'host_permissions', 'incognito', 'manifest_version', 'name', 'permissions', 'version']);
+  it('has exactly the eleven top-level keys, including packaged icons', () => {
+    expect(Object.keys(m).sort()).toEqual(['action', 'background', 'content_scripts', 'description', 'host_permissions', 'icons', 'incognito', 'manifest_version', 'name', 'permissions', 'version']);
   });
 
   it('has the section 2 value for each key, and A3 5.1\'s permissions, host_permissions and content_scripts', () => {
@@ -55,7 +55,8 @@ describe('extension/manifest.json (section 2, DV2)', () => {
     expect(m['name']).toBe('Fetchly');
     expect(typeof m['description']).toBe('string');
     expect((m['description'] as string).trim()).not.toBe('');
-    expect(m['action']).toEqual({ default_popup: 'popup.html' });
+    expect(m['icons']).toEqual(Object.fromEntries([16, 32, 48, 128].map((size) => [size, 'icons/icon' + size + '.png'])));
+    expect(m['action']).toEqual({ default_popup: 'popup.html', default_icon: { 16: 'icons/icon16.png', 32: 'icons/icon32.png' } });
     expect(m['background']).toEqual({ service_worker: 'service-worker.js', type: 'module' });
     expect([...(m['permissions'] as string[])].sort()).toEqual(['contextMenus', 'cookies', 'webRequest']);
     // The three host patterns, in any order, each once: the loopback server and the two web schemes of the content script (DV3).
@@ -82,7 +83,10 @@ describe('extension/manifest.json (section 2, DV2)', () => {
 
   it('keeps the numeric desktop version in the Chrome manifest, including on desktop betas', () => {
     const desktop = String(json('package.json')['version']);
-    expect(m['version']).toBe(desktop.replace(/-beta\.[1-9]\d{0,8}$/u, ''));
+    const version = String(m['version']).split('.');
+    expect(version.slice(0, 3).join('.')).toBe(desktop.replace(/-beta\.[1-9]\d{0,8}$/u, ''));
+    expect(version.every(part => Number(part) <= 65535)).toBe(true);
+    if (version.length === 4) expect(Number(version[3])).toBeGreaterThan(0);
     expect(String(m['version'])).toMatch(/^(0|[1-9]\d{0,4})(\.(0|[1-9]\d{0,4})){0,3}$/u);
   });
 
@@ -406,7 +410,10 @@ describe('A3c wiring and module boundaries (plan 5.1, 5.2, section 6)', () => {
     }
     visit(file);
     expect(uses).toHaveLength(1);
-    const prop = uses[0]!.parent;
+    const conditional = uses[0]!.parent;
+    expect(ts.isConditionalExpression(conditional) && conditional.condition.getText(file)).toBe('STORE_EDITION');
+    expect(ts.isConditionalExpression(conditional) && conditional.whenTrue.kind).toBe(ts.SyntaxKind.NullKeyword);
+    const prop = conditional.parent;
     expect(ts.isPropertyAssignment(prop) && prop.name.getText(file) === 'cookies').toBe(true);
     const registration = prop.parent.parent;
     expect(ts.isCallExpression(registration) && registration.expression.getText(file)).toBe('registerHandoff');
@@ -426,8 +433,8 @@ describe('A3c wiring and module boundaries (plan 5.1, 5.2, section 6)', () => {
     expect(read('extension/src/content.ts')).not.toMatch(/\btoken\b/iu);
   });
 
-  it('content.ts imports only contentModel, strings and the shared protocol, text and i18n (never client, store, messages, handoff or handoffInput)', () => {
-    const bad = importSpecs('extension/src/content.ts').filter((s) => !(s === './lib/contentModel' || s === './lib/strings' || SHARED.test(s)));
+  it('content.ts imports only contentModel, strings, logo and the shared protocol, text and i18n (never client, store, messages, handoff or handoffInput)', () => {
+    const bad = importSpecs('extension/src/content.ts').filter((s) => !(s === './lib/contentModel' || s === '../../src/shared/logo' || s === './lib/strings' || SHARED.test(s)));
     expect(bad).toEqual([]);
     expect(importSpecs('extension/src/content.ts')).toEqual(expect.arrayContaining(['./lib/contentModel', './lib/strings']));
   });
@@ -445,7 +452,7 @@ describe('A3c wiring and module boundaries (plan 5.1, 5.2, section 6)', () => {
   it('handoff.ts may use candidate types alongside its A3c dependencies', () => {
     const file = 'extension/src/lib/handoff.ts';
     const candidateModules = ['./candidateModel', './candidateStore'];
-    const allowed = ['./handoffInput', './contentModel', './strings', ...candidateModules];
+    const allowed = ['./edition', './handoffInput', './contentModel', './strings', ...candidateModules];
     expect(importSpecs(file).filter(name => !allowed.includes(name) && !SHARED.test(name))).toEqual([]);
     for (const node of sf(file).statements) {
       if (!(ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) || !node.moduleSpecifier ||

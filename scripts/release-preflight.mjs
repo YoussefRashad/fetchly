@@ -12,9 +12,13 @@ const name = 'Fetchly-' + pkg.version + '-portable-x64.exe';
 
 // The extension manifest only accepts numeric components. A desktop beta keeps its numeric core.
 const core = typeof pkg.version === 'string' ? pkg.version.replace(/-beta\.[1-9]\d{0,8}$/u, '') : '';
+// An extension-only release may append a positive Chrome build revision to the desktop core.
+const revision = typeof extension.version === 'string' && extension.version.startsWith(core + '.')
+  ? extension.version.slice(core.length + 1) : '';
+const aligned = extension.version === core || (/^[1-9]\d{0,4}$/u.test(revision) && Number(revision) <= 65535);
 if (!/^(?:0|[1-9]\d{0,4})(?:\.(?:0|[1-9]\d{0,4})){2}$/u.test(core) ||
     core.split('.').some(part => Number(part) > 65535) || core === '0.0.0' ||
-    extension.version !== core || lock.version !== pkg.version || lock.packages[''].version !== pkg.version) {
+    !aligned || lock.version !== pkg.version || lock.packages[''].version !== pkg.version) {
   throw Error('Align the desktop and lockfile versions and use their numeric core for the extension.');
 }
 

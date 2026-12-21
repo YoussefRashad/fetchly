@@ -1,7 +1,11 @@
 # Local server protocol and IPC conventions
 
 Fetchly has no hosted API. It has two internal interfaces: the loopback HTTP server the browser extension calls,
-and the IPC bridge the window calls. Errors for both: `.ai/context/error-contract.md`.
+and the IPC bridge the window calls. See `.ai/context/error-contract.md` for errors.
+
+The initial `snapshot` and all `fetchly:changed` events use `rendererSnapshot`. Stored browser
+`referer` and `userAgent` values are null on this bridge. Only main retains the original header
+values for tool requests and persistence. The job URL still supports thumbnail matching.
 
 ## Loopback server (protocol 1)
 
@@ -28,8 +32,9 @@ planned routes: the frozen `docs/superpowers/plans/2026-11-22-phase2-architectur
 | `/v1/handoff` | token | `{ source, url, pageTitle, referer, userAgent, candidates, cookies }` | `{ requestId }` |
 | `/v1/handoff/result` | token | `{ requestId }` | `{ state: 'pending' }` or `{ state: 'done', outcome, message }` |
 
-A `button` sends the tab URL, a null top-level `referer` and an array of 0 to 20 candidates in selection
-order. A `menu` sends the clicked link or media URL, may include a reduced frame/page Referer and requires
+A regular `button` sends the tab URL, a null top-level `referer` and an array of 0 to 20 candidates in selection
+order. A YouTube preview in the full edition also uses `button`. The worker builds a watch URL from the
+selected video ID and sends no page title, Referer, user agent, stream candidates or cookies. A `menu` sends the clicked link or media URL, may include a reduced frame/page Referer and requires
 `candidates: []`. A button requires `cookies: null` (even an empty array is invalid). A menu accepts
 `null` or an array of 0 to 300 cookies. Every element must pass `isWireCookie` in `src/shared/protocol.ts`.
 
@@ -79,7 +84,11 @@ check with exact keys, add any new error token to `ErrorToken`, update this file
 sensitive change (`src/main/server/AGENTS.md`). The A3 routes come from `a3Routes` (`src/main/server/handoffRoutes.ts`)
 and are registered after the A1 routes in `src/main/index.ts`.
 
-Extension messages (not HTTP): a content script sends `fetchly:handoff {}` and `fetchly:poll { requestId }` to the
+The full edition accepts `fetchly:preview { videoId }` from the top frame only. The tab and sender must
+share an allowed HTTPS YouTube origin. The exact 11-character ID is the only input besides the message type.
+The store edition rejects this message. Both ordinary clicks and previews share one per-tab throttle.
+
+For ordinary actions a content script sends `fetchly:handoff {}` and `fetchly:poll { requestId }` to the
 worker, which answers a poll with `pending`, `done`, `stop` or `wait`; the worker sends `fetchly:track { requestId }`
 and `fetchly:toast { toast }` to frame 0 of the tab. Exact keys, senders and limits: `.ai/context/critical-modules.md`,
 section 1.
@@ -88,7 +97,7 @@ section 1.
 
 Rules: `extension/AGENTS.md`. Design: the frozen `docs/plans/2026-11-23-phase2-a2-*.md` (pairing) and
 `docs/plans/2026-11-2*-phase2-a3-*.md` (hand-off). Only the service worker calls the client; the content script
-reaches the app through the worker's `fetchly:handoff` and `fetchly:poll` messages.
+reaches the app through the worker's `fetchly:handoff`, `fetchly:preview` and `fetchly:poll` messages.
 
 - Pairing: the popup's code is normalized in the service worker before anything is sent
   (`normalizePairingString`, `lib/pairingInput.ts`: trimmed, ASCII letters upper-cased, and after the first `-`
@@ -141,3 +150,9 @@ reaches the app through the worker's `fetchly:handoff` and `fetchly:poll` messag
   Each command returns a typed Result. A concurrent call fails with `updateBusy`.
   Unhandled update errors map to `updateFailed` without forwarding tool diagnostics.
 - Pattern for a new channel: `.ai/context/code-patterns.md`, "IPC channel".
+
+### Destination and clock contracts
+
+`previewFolder({url,probe,handoffId})` returns the saved destination, match, index, confirmation policy and playlist child without filesystem writes. A browser request uses the acknowledged main-process offer. It never consumes the offer or exposes request headers. `add` requires `folderChoice: {mode,confirmed}`. Main validates the current selection, checks the current confirmation policy and recomputes suggestions. Manual overrides still go through the usual reserved-folder and collision checks. New enabled rule targets and matched output directories use a temporary exclusive write test. Filesystem retargeting after the last check remains possible.
+
+`status().schedule` describes the current limit and admission state. Clock updates use the status channel. Save requests may omit the three new fields to preserve current values. An explicit empty list or null clears the corresponding policy.

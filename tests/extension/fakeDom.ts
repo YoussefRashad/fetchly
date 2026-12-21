@@ -212,6 +212,17 @@ export class FakeElement extends FakeNode {
   lang = '';
   type = '';
   disabled = false;
+  preview = false;
+  getElementsByTagName(tag: string): FakeElement[] {
+    return descendants(this).filter(el => el.tagName === tag);
+  }
+  closest(selectors: string): FakeElement | null {
+    for (let node = this.parentElement; node; node = node.parentElement) {
+      if (selectors.split(', ').includes(node.tagName)) return node;
+      if (selectors === 'a[href]' && node.tagName === 'a' && node.getAttribute('href')) return node;
+    }
+    return this.preview && selectors.includes('ytd-video-preview') ? this : null;
+  }
   /** A spec sets this on a video. */
   rect = { left: 0, top: 0, width: 0, height: 0 };
   shadow: FakeShadowRoot | null = null;
@@ -260,6 +271,7 @@ export class FakeDocument extends FakeNode {
   fullscreenElement: unknown = null;
   /** An SVG (XML) document: createElement makes generic elements. */
   readonly svg: boolean;
+  get contentType(): string { return this.svg ? 'image/svg+xml' : 'text/html'; }
   /** What createElementNS(XHTML, tag) makes: an HTML element, a generic element ('bare'), or nothing (it throws). */
   xhtml: 'ok' | 'bare' | 'throws' = 'ok';
   readonly faults: Faults = { attachShadow: false, adoptSheets: false, style: null };
@@ -313,6 +325,7 @@ export class FakeDocument extends FakeNode {
 }
 
 export class FakeWindow extends FakeTarget {
+  location = { hostname: 'example.org', pathname: '/' };
   innerWidth = 1280;
   innerHeight = 720;
   /** window.top === window in the top frame. */

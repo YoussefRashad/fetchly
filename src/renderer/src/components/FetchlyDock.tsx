@@ -1,5 +1,6 @@
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react';
-import type { DockMode, Settings, Snapshot } from '../../../shared/types';
+import type { AppStatus, DockMode, Settings, Snapshot } from '../../../shared/types';
+import { clockText } from '../model/settingsDraft';
 import { allowedVerbs, formatSpeed } from '../format';
 import { canRun, dockDelay, dockDrop, dockRows, presets, speedChange } from '../model/dock';
 import { isCloseKey } from '../model/dialogFocus';
@@ -16,6 +17,7 @@ interface Props {
   mode: Exclude<DockMode, 'full'>;
   snapshot: Snapshot;
   settings: Settings;
+  schedule: AppStatus['schedule'];
   reduced: boolean;
   moving: boolean;
   saving: boolean;
@@ -52,7 +54,7 @@ function SpeedWarning({ value, cancel, confirm }: { value: number; cancel(): voi
   );
 }
 
-export function FetchlyDock({ mode, snapshot, settings, reduced, moving, saving, speedLocked, onMode, onSpeed,
+export function FetchlyDock({ mode, snapshot, settings, schedule, reduced, moving, saving, speedLocked, onMode, onSpeed,
   onDropLinks, completed, notice, onDismissNotice, commandError, onCommandError }: Props) {
   const pending = moving || saving;
   const expanded = mode === 'expanded';
@@ -71,6 +73,8 @@ export function FetchlyDock({ mode, snapshot, settings, reduced, moving, saving,
   const flash = completed > seen;
   const warning = expanded && next !== null;
   const cap = settings.speedLimitKbps;
+  const minute = schedule?.startMinute === undefined ? settings.startWindow?.startMinute : schedule.startMinute;
+  const waiting = schedule?.startsAllowed === false && minute != null ? clockText(minute) : '';
   const text = S.dock;
   const alert = problem ? text[problem] : commandError ? noticeText(commandError) : notice;
   const label = expanded ? text.collapse : text.expand;
@@ -231,6 +235,12 @@ export function FetchlyDock({ mode, snapshot, settings, reduced, moving, saving,
                 );
               })}
             </div>
+            {schedule && (schedule.active || waiting) && (
+              <div className="fd-schedule" role="status">
+                {schedule.active && <span>{S.scheduler.active} <bdi>{capLabel(schedule.effectiveKbps)}</bdi></span>}
+                {waiting && <span>{S.scheduler.waiting} <bdi dir="ltr">{waiting}</bdi></span>}
+              </div>
+            )}
             <footer className="fd-footer">
               <label className="fd-limit">
                 <span>{text.capLabel}</span>

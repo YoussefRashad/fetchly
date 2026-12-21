@@ -119,6 +119,12 @@ function locate(dir: string, fs: DirFs): Located {
 /** Volume, file id and folded missing components, or null when the folder cannot be identified. */
 export function folderIdentity(dir: string, fs: DirFs = nodeDirFs): string | null {
   if (!isFixedDir(dir)) return null;
+  return appFolderIdentity(dir, fs);
+}
+
+/** App-owned paths are looked up literally, even if they contain an aria2 substitution marker. */
+export function appFolderIdentity(dir: string, fs: DirFs = nodeDirFs): string | null {
+  if (!dir.isWellFormed() || !isFullyQualified(dir) || dir.includes('\0')) return null;
   const found = locate(dir, fs);
   return found.kind === 'unknown' ? null : JSON.stringify([String(found.dev), String(found.ino), ...found.missing]);
 }
@@ -187,7 +193,7 @@ function isPySpace(ch: string | undefined): boolean {
 }
 
 function hasStableParts(dir: string): boolean {
-  if (isPySpace(dir[0]) || isPySpace(dir.at(-1))) return false;
+  if (!dir.isWellFormed() || isPySpace(dir[0]) || isPySpace(dir.at(-1))) return false;
   return dir.split(/[\\/]/u).every((part, i) => {
     if (part === '' || part === '.' || part === '..') return true;
     if (i === 0 && DRIVE.test(part)) return true;
@@ -249,9 +255,11 @@ export type MakeResult = 'made' | 'refused' | 'cannotWrite';
  *   otherwise), so the queue never gets a folder other than the one checked and made.
  * A link retargeted after this returns is the TODO.md residual (A5 R6).
  */
-export function makeDownloadDir(dir: string, reserved: string, fs: MakeFs = nodeMakeFs): MakeResult {
+export function makeDownloadDir(dir: string, reserved: string, fs: MakeFs = nodeMakeFs, existingOnly: boolean | 'childOnly' = false): MakeResult {
   const first = plan(dir, reserved, fs);
-  if (first === null) return 'refused';
+  // A saved rule is a reference to an existing folder, never a request to create a replacement.
+  if (first === null || (existingOnly === true && first.names.length > 0)) return 'refused';
+  if (existingOnly === 'childOnly' && first.names.length > 1) return 'refused';
   let at = first.real;
   for (const name of first.names) {
     at = win32.join(at, name);
@@ -269,6 +277,7 @@ export function makeDownloadDir(dir: string, reserved: string, fs: MakeFs = node
   }
   const now = plan(dir, reserved, fs);
   if (now === null || now.names.length > 0 || dirKey(now.real) !== dirKey(at)) return 'refused';
+  if (existingOnly && !first.names.length && (first.dev !== now.dev || first.ino !== now.ino)) return 'refused';
   return 'made';
 }
 
@@ -293,7 +302,26 @@ export function touchesToolDir(dir: string, binDir: string, fs: DirFs = nodeDirF
   let at = target.real;
   for (;;) {
     const parent = win32.dirname(at);
-    if (at === parent) return false;
+    if (at === parent) {
+      if (dirKey(at) === dirKey(win32.parse(tools.real).root)) return false;
+      // A same-volume share or mapped root can itself be a staging subfolder. Permit a
+      // different root only when its ID is a proven ancestor of the tool directory.
+      try {
+        const boundary = fs.stat(at);
+        if (!boundary.isDirectory() || boundary.dev !== tools.dev || !boundary.ino) return true;
+        let above = win32.dirname(tools.real);
+        for (;;) {
+          const ancestor = fs.stat(above);
+          if (!ancestor.isDirectory() || ancestor.dev !== tools.dev || !ancestor.ino) return true;
+          if (boundary.ino === ancestor.ino) return false;
+          const next = win32.dirname(above);
+          if (next === above) return true;
+          above = next;
+        }
+      } catch {
+        return true;
+      }
+    }
     try {
       const entry = fs.stat(parent);
       if (!entry.isDirectory() || !entry.dev || !entry.ino) return true;

@@ -12,7 +12,7 @@ import { sameRowProps } from '../rows';
 import { S } from '../strings';
 import { splitName } from '../model/presentation';
 import { RequestDeleteContext } from './DeleteFileDialog';
-import { LanguageContext } from './languageContext';
+import { LanguageContext, WaitingUntilContext } from './languageContext';
 import { MotionContext } from './motionContext';
 import { GalleryTile } from './GalleryTile';
 import { Icon } from './Icon';
@@ -83,6 +83,8 @@ function JobRowView({ job, live, onError, thumbSrc }: Props) {
   const canOpen = job.state === 'done' && job.fileName !== null;
   const view = laneView(laneModel(job, live), job);
   useContext(LanguageContext);
+  const waiting = useContext(WaitingUntilContext);
+  const waitLabel = waiting && job.state === 'queued' ? S.destination.waiting + ' ' + waiting : null;
   const requestDelete = useContext(RequestDeleteContext);
   const { motion, reduced } = useContext(MotionContext);
   const quality = qualityLabel(job);
@@ -210,8 +212,8 @@ function JobRowView({ job, live, onError, thumbSrc }: Props) {
         </span>
         <span className="job-quality">{quality !== '' ? <bdi dir="ltr">{quality}</bdi> : '—'}</span>
         <SizeCell job={job} />
-        <span className="job-status" title={statusText(job)} tabIndex={hasDetails ? 0 : undefined} aria-describedby={hasDetails ? nameId : undefined}>
-          {job.state === 'failed' ? (
+        <span className="job-status" title={waitLabel ?? statusText(job)} tabIndex={hasDetails ? 0 : undefined} aria-describedby={hasDetails ? nameId : undefined}>
+          {waitLabel ? <span>{S.destination.waiting} <bdi dir="ltr">{waiting}</bdi></span> : job.state === 'failed' ? (
             <>
               <span className="failure-label">{S.filters.failed}</span>
               {job.reason && <bdi className="failure-reason">{reasonText(job.reason)}</bdi>}

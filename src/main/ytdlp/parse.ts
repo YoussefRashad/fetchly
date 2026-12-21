@@ -90,12 +90,12 @@ export function parseLine(rawLine: string): Line {
     };
   }
 
-  if (line.startsWith(`${FILE_PREFIX} `)) {
+  if (line === FILE_PREFIX || line.startsWith(`${FILE_PREFIX} `)) {
     const rest = line.slice(FILE_PREFIX.length + 1);
     const space = rest.indexOf(' ');
-    if (space === -1) return { type: 'other' };
+    // An empty or truncated report must still suppress the engine's no-report fallback scan.
+    if (space === -1) return { type: 'file', height: null, path: '' };
     const path = rest.slice(space + 1);
-    if (path === '') return { type: 'other' };
     return { type: 'file', height: num(rest.slice(0, space)), path };
   }
 

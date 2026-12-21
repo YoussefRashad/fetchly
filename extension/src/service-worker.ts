@@ -5,6 +5,7 @@
  * then A4b's candidate collector (a webRequest event that wakes a stopped worker is delivered). Collection does not
  * depend on the pairing; the button reads the clicked document's candidates from the same candidate store.
  */
+import { STORE_EDITION } from './lib/edition';
 import { LARGE_BODY_LIMIT } from '../../src/shared/protocol';
 import { registerCandidates } from './lib/candidates';
 import { createCandidateStore } from './lib/candidateStore';
@@ -19,7 +20,7 @@ const clearTimer = (handle: unknown): void => {
 };
 
 const store = createStore({ idb: indexedDB, setTimer, clearTimer });
-const candidateStore = createCandidateStore({ idb: indexedDB, setTimer, clearTimer });
+const candidateStore = STORE_EDITION ? null : createCandidateStore({ idb: indexedDB, setTimer, clearTimer });
 
 const client = createClient({
   fetch: (url, init) => fetch(url, init),
@@ -46,12 +47,13 @@ registerHandoff({
   nav: navigator,
   now: () => performance.now(),
   // The age rules count in wall time (section 8).
-  selectCandidates: (tabId, click) => candidateStore.read(tabId, click, Date.now()),
+  selectCandidates: (tabId, click) => candidateStore === null ? Promise.resolve([]) : candidateStore.read(tabId, click, Date.now()),
+  storeEdition: STORE_EDITION,
   // A5: read once per menu hand-off, for the clicked link only; nothing else reads cookies.
-  cookies: chrome.cookies,
+  cookies: STORE_EDITION ? null : chrome.cookies,
 });
 
-registerCandidates({
+if (!STORE_EDITION && candidateStore !== null) registerCandidates({
   webRequest: chrome.webRequest,
   tabs: chrome.tabs,
   runtime: chrome.runtime,

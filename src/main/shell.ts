@@ -1,8 +1,9 @@
-import { Menu, nativeImage, Notification, Tray } from 'electron';
+import { Menu, Notification, Tray } from 'electron';
+import appIcon from './fetchly.png?asset';
 import type { Lang } from '../shared/i18n';
 import type { Queue } from './jobs/queue';
 import { shellStrings } from './shellStrings';
-import { finishedMessage, trayIconBitmap, trayTooltip } from './shellText';
+import { finishedMessage, trayTooltip } from './shellText';
 
 export interface ShellActions {
   showWindow(): void;
@@ -30,8 +31,7 @@ export function refreshTray(tray: Tray, actions: ShellActions, lang: Lang): void
 
 /** Creates the tray icon with its menu. Keep the returned object referenced or the icon disappears. */
 export function createTray(actions: ShellActions, lang: () => Lang): Tray {
-  const { size, data } = trayIconBitmap();
-  const tray = new Tray(nativeImage.createFromBitmap(data, { width: size, height: size }));
+  const tray = new Tray(appIcon);
   refreshTray(tray, actions, lang());
   tray.on('click', () => actions.showWindow());
   return tray;
@@ -42,7 +42,7 @@ export function attachQueue(tray: Tray, queue: Queue, showWindow: () => void, la
   queue.onChanged((s) => tray.setToolTip(trayTooltip(s, lang())));
   queue.onFinished((e) => {
     if (!Notification.isSupported()) return;
-    const note = new Notification(finishedMessage(e, lang()));
+    const note = new Notification({ ...finishedMessage(e, lang()), icon: appIcon });
     note.on('click', showWindow);
     note.show();
   });

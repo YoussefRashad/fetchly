@@ -1,6 +1,6 @@
-import { lstatSync, mkdtempSync, readdirSync, rmdirSync } from 'node:fs';
+import { lstatSync, mkdtempSync, readdirSync } from 'node:fs';
 import { join, win32 } from 'node:path';
-import { folderIdentity } from './reservedDir';
+import { appFolderIdentity, folderIdentity, isFixedDir } from './reservedDir';
 
 const WORK_NAME = /^ytdlp-work-[A-Za-z0-9]{6}$/u;
 const runFolders = new Map<string, Set<string>>();
@@ -11,7 +11,10 @@ function identity(path: string): string {
   return String(stat.dev) + ':' + String(stat.ino);
 }
 
-/** Verify the current directory on each launch. A failed check retires it for this run. */
+/**
+ * Verify the current directory on each launch. A failed check retires it for this run.
+ * Keep earlier folders: a path-based rmdir can delete a junction substituted after inspection.
+ */
 export function createWorkFolder(dataDir: string, fs: { mkdtempSync(prefix: string): string } = { mkdtempSync }): () => string {
   let current: { path: string; id: string } | undefined;
   const paths = runFolders.get(dataDir) ?? new Set<string>();
@@ -44,9 +47,10 @@ interface WorkFolderFs {
 export function isWorkFolder(
   dir: string,
   dataDir: string,
-  fs: WorkFolderFs = { readdirSync, lstatSync, folderIdentity },
+  fs: WorkFolderFs = { readdirSync, lstatSync, folderIdentity: appFolderIdentity },
   getWorkFolder?: () => string,
 ): boolean {
+  if (!isFixedDir(dir)) return true;
   let names: string[];
   try {
     names = fs.readdirSync(dataDir);
@@ -93,39 +97,11 @@ export function wouldCreateWorkFolder(dir: string, dataDir: string): boolean {
       } catch (err) {
         if ((err as NodeJS.ErrnoException | null)?.code === 'ENOENT') {
           const id = folderIdentity(parent);
-          if (id === null || id === folderIdentity(dataDir)) return true;
+          const dataId = appFolderIdentity(dataDir);
+          if (id === null || dataId === null || id === dataId) return true;
         }
       }
     }
     at = parent;
-  }
-}
-
-/** Removes only empty, plain work directories from earlier runs. */
-export function sweepWorkFolders(dataDir: string, getWorkFolder: () => string): void {
-  try {
-    const current = getWorkFolder();
-    const protectedPaths = new Set([current, ...runFolders.get(dataDir) ?? []]);
-    for (const name of readdirSync(dataDir)) {
-      if (!WORK_NAME.test(name)) continue;
-      const path = join(dataDir, name);
-      if (protectedPaths.has(path)) continue;
-      try {
-        const entry = lstatSync(path);
-        if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
-        // A case-only rename can still name a directory used in this run.
-        if ([...protectedPaths].some(used => {
-          if (path.toLowerCase() !== used.toLowerCase()) return false;
-          const id = folderIdentity(path);
-          const original = folderIdentity(used);
-          return id === null || original === null || id === original;
-        })) continue;
-        rmdirSync(path);
-      } catch {
-        // A non-empty, locked or unreadable directory stays for a later sweep.
-      }
-    }
-  } catch {
-    // Without the current directory or the listing there is nothing safe to sweep.
   }
 }

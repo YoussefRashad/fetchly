@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, renameSync } from 'node:fs';
+import { readFileSync, renameSync } from 'node:fs';
 import { join, win32 } from 'node:path';
 import { DEFAULT_SERVER_PORT } from '../../shared/protocol';
 import type { Job, Settings, Snapshot } from '../../shared/types';
@@ -30,6 +30,9 @@ export function DEFAULT_SETTINGS(downloadsDir: string | null): Settings {
     theme: 'system',
     downloadDir: downloadsDir === null ? '' : defaultDownloadDir(downloadsDir),
     askEveryTime: false,
+    folderRules: [],
+    speedWindow: null,
+    startWindow: null,
     maxConcurrent: 3,
     speedLimitKbps: 0,
     autoResumeOnStart: false,
@@ -47,6 +50,18 @@ export interface Loaded {
   recoveredCorrupt: string | null;
 }
 
+export class DownloadListUnavailable extends Error {
+  constructor(readonly language: Settings['language']) {
+    super('Download list unavailable');
+  }
+}
+
+export class SettingsUnavailable extends Error {
+  constructor() {
+    super('Settings unavailable');
+  }
+}
+
 export class Store {
   private readonly jobsPath: string;
   private readonly settingsPath: string;
@@ -60,8 +75,9 @@ export class Store {
   }
 
   load(): Loaded {
-    const { snapshot, recoveredCorrupt } = this.loadSnapshot();
-    return { snapshot, settings: this.loadSettings(), recoveredCorrupt };
+    // Check access before we can set aside a damaged list or admit jobs without their schedule.
+    const settings = this.loadSettings();
+    return { settings, ...this.loadSnapshot(settings.language) };
   }
 
   saveSnapshot(s: Snapshot): void {
@@ -74,10 +90,19 @@ export class Store {
     writeAtomic(this.dataDir, this.settingsPath, JSON.stringify(normalizeSettings(s), null, 2));
   }
 
-  private loadSnapshot(): { snapshot: Snapshot; recoveredCorrupt: string | null } {
-    if (!existsSync(this.jobsPath)) return { snapshot: { jobs: [], groups: [] }, recoveredCorrupt: null };
+  private loadSnapshot(language: Settings['language']): { snapshot: Snapshot; recoveredCorrupt: string | null } {
+    let text: string;
     try {
-      const parsed = parseSnapshotFile(JSON.parse(readFileSync(this.jobsPath, 'utf8')));
+      text = readFileSync(this.jobsPath, 'utf8');
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') {
+        return { snapshot: { jobs: [], groups: [] }, recoveredCorrupt: null };
+      }
+      // A transient read error says nothing about the validity of the stored list.
+      throw new DownloadListUnavailable(language);
+    }
+    try {
+      const parsed = parseSnapshotFile(JSON.parse(text));
       if (!parsed) throw new Error('unexpected shape');
       const jobs = parsed.jobs.map((j): Job => {
         // A job that was running when the app last stopped was cut off: its process
@@ -88,18 +113,29 @@ export class Store {
       return { snapshot: { jobs, groups: parsed.groups }, recoveredCorrupt: null };
     } catch {
       const aside = `${this.jobsPath}.corrupt-${Date.now()}`;
-      renameSync(this.jobsPath, aside);
+      try {
+        renameSync(this.jobsPath, aside);
+      } catch {
+        // Never start a writer over a list we could not preserve.
+        throw new DownloadListUnavailable(language);
+      }
       return { snapshot: { jobs: [], groups: [] }, recoveredCorrupt: aside };
     }
   }
 
   private loadSettings(): Settings {
+    let text: string | undefined;
+    try {
+      text = readFileSync(this.settingsPath, 'utf8');
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') throw new SettingsUnavailable();
+    }
     let raw: unknown;
-    if (existsSync(this.settingsPath)) {
+    if (text !== undefined) {
       try {
-        raw = JSON.parse(readFileSync(this.settingsPath, 'utf8'));
+        raw = JSON.parse(text);
       } catch {
-        // Unreadable settings use the same defaults as an empty profile.
+        // Keep the existing defaults policy for malformed JSON.
       }
     }
     // Resolve the Windows default only when no saved folder passed validation.

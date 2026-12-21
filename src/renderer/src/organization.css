@@ -1,0 +1,131 @@
+.dialog small.folder-warning {
+  display: block;
+  color: var(--bad);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.dialog input[aria-invalid="true"][aria-describedby] { border-color: var(--bad); }
+.drawer :is(.smart-folders, .download-schedule) {
+  container-type: inline-size;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+  padding-block: 10px;
+  border-block: 1px solid var(--line);
+  font-variant-numeric: tabular-nums;
+}
+.drawer :is(.smart-folders, .download-schedule) small {
+  font-size: .94rem;
+  line-height: 1.5;
+  color: var(--muted);
+}
+.drawer :is(.smart-folders, .download-schedule) [role="alert"] { color: var(--bad); }
+.drawer :is(.smart-folders, .download-schedule) [aria-invalid="true"] { border-color: var(--bad); }
+.sf-heading, .sf-heading strong, .sf-actions, .sf-destination, .sf-browse, .schedule-caption,
+.schedule-live, .schedule-caps, .fd-schedule {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px 8px;
+}
+.sf-heading, .schedule-live, .schedule-caps, .fd-schedule { justify-content: space-between; }
+.sf-heading .sf-add { color: var(--accent); font-weight: 600; }
+.sf-rule, .download-schedule [data-window] {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  padding-block: 5px;
+}
+.sf-rule + .sf-rule, .download-schedule [data-window] + [data-window] {
+  padding-block-start: 10px;
+  border-block-start: 1px solid var(--line);
+}
+.sf-actions label { margin-inline-end: auto; }
+.sf-actions button { display: grid; place-items: center; min-width: 32px; min-height: 32px; padding: 0; }
+.sf-actions [data-rule="up"] .icon { transform: rotate(180deg); }
+.sf-actions [data-rule="remove"]:enabled:hover { color: var(--bad); border-color: currentColor; }
+.sf-condition {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 8px;
+}
+.drawer .sf-condition select { grid-area: auto; appearance: auto; padding-inline-end: 5px; }
+.sf-destination bdi { flex: 1; overflow-wrap: anywhere; user-select: text; font-size: .94rem; }
+.drawer .sf-value[dir="ltr"]:placeholder-shown { direction: ltr; }
+.sf-rule:has(input[type="checkbox"]:not(:checked)) :is(b, bdi) { color: var(--muted); }
+
+.schedule-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(112px, 100%), 1fr));
+  align-items: end;
+  gap: 8px;
+}
+.schedule-fields input[type="time"] {
+  min-width: 0;
+  background: var(--surface);
+  border: 1px solid var(--field);
+  border-radius: 8px;
+  padding: 5px 6px;
+}
+.schedule-fields input { width: 100%; min-block-size: 36px; font-variant-numeric: tabular-nums; }
+.schedule-track {
+  position: relative;
+  height: 8px;
+  margin-block: 4px 6px;
+  border-radius: 4px;
+  overflow: hidden;
+  background: var(--track);
+}
+.schedule-track span { position: absolute; inset-block: 0; background: var(--lane-v); }
+[data-window="start"] .schedule-track span { background: var(--lane-a); }
+/* Hour ticks follow the clock from left to right in both languages. */
+.schedule-track::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: repeating-linear-gradient(90deg, transparent 0 calc(100% / 24 - 1px), var(--surface) 0 calc(100% / 24));
+}
+.schedule-caption, .schedule-caps { color: var(--muted); font-size: .94rem; }
+.schedule-caption bdi, .schedule-caps bdi { color: var(--ink); font-weight: 600; }
+.schedule-caption strong { margin-inline-start: auto; color: var(--lane-a); }
+.schedule-live, .fd-schedule {
+  padding: 5px 10px;
+  background: var(--tint);
+  color: var(--accent);
+  font-size: .94rem;
+  font-weight: 500;
+}
+.fd-schedule { flex: none; padding-inline: 14px; font-size: 13px; }
+.drawer .download-schedule .schedule-release { color: var(--warn); }
+.drawer .download-schedule .check:has(input:disabled) { color: var(--muted); cursor: default; }
+@media (forced-colors: none) {
+  .drawer .download-schedule .check input[role="switch"] {
+    order: 1;
+    margin-inline-start: auto;
+    inline-size: 34px;
+    block-size: 20px;
+    border-radius: 10px;
+    padding-inline: 3px;
+    justify-items: start;
+  }
+  .drawer .download-schedule .check input[role="switch"]::after {
+    content: '';
+    width: 12px;
+    height: 12px;
+    border: 0;
+    border-radius: 50%;
+    background: var(--muted);
+    transform: none;
+  }
+  .drawer .download-schedule .check input[role="switch"]:checked::after {
+    justify-self: end;
+    background: var(--on-accent);
+  }
+}
+@container (max-width: 340px) {
+  .sf-condition { grid-template-columns: minmax(0, 1fr); }
+}
+@media (forced-colors: active) {
+  .schedule-track { background: Canvas; outline: 1px solid CanvasText; }
+  .download-schedule [data-window] .schedule-track span { background: Highlight; forced-color-adjust: none; }
+}

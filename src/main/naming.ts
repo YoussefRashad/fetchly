@@ -4,7 +4,19 @@ import { win32 } from 'node:path';
 export class AddRefused extends Error {}
 
 const MAX_NAME_LENGTH = 150;
-const RESERVED = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
+const RESERVED = /^(con|prn|aux|nul|(?:com|lpt)[1-9¹²³])$/i;
+// eslint-disable-next-line no-control-regex
+const FORBIDDEN = /[\\/:*?"<>|\u0000-\u001f\u007f]/gu;
+
+function isDevice(name: string): boolean {
+  return RESERVED.test((name.split('.', 1)[0] ?? name).trim());
+}
+
+/** Stored names remain loadable. Never hand a device or a rewritten leaf to a downloader. */
+export function isStableLeaf(name: string): boolean {
+  return name.length > 0 && name.isWellFormed() && !isDevice(name) &&
+    !/[. ]$/u.test(name) && name.search(FORBIDDEN) === -1;
+}
 
 function stripTrailing(name: string): string {
   return name.replace(/[. ]+$/u, '');
@@ -21,15 +33,13 @@ function truncate(name: string, max: number): string {
 
 /** Turns any title into a name Windows accepts for a file or folder. */
 export function sanitizeName(raw: string): string {
-  let name = raw
-    // eslint-disable-next-line no-control-regex
-    .replace(/[\\/:*?"<>|\u0000-\u001f\u007f]/gu, ' ')
+  let name = raw.toWellFormed()
+    .replace(FORBIDDEN, ' ')
     .replace(/\s+/gu, ' ')
     .trim();
   name = stripTrailing(truncate(stripTrailing(name), MAX_NAME_LENGTH));
   if (name === '') return 'untitled';
-  const stem = name.split('.')[0] ?? name;
-  if (RESERVED.test(stem.trim())) name = `_${name}`;
+  if (isDevice(name)) name = '_' + stripTrailing(truncate(name, MAX_NAME_LENGTH - 1));
   return name;
 }
 
@@ -50,8 +60,6 @@ export function itemBaseName(title: string, index: number | null, total: number 
 }
 
 const MAX_EXT_LENGTH = 16;
-// eslint-disable-next-line no-control-regex
-const FORBIDDEN = /[\\/:*?"<>|\u0000-\u001f\u007f]/gu;
 
 /**
  * Turns a name chosen by a server or sent by the window into one Windows file name:
@@ -60,7 +68,7 @@ const FORBIDDEN = /[\\/:*?"<>|\u0000-\u001f\u007f]/gu;
  * name. Applying it twice gives the same result.
  */
 export function sanitizeFileName(raw: string): string {
-  const leaf = raw.split(/[\\/]/u).pop() ?? '';
+  const leaf = (raw.split(/[\\/]/u).pop() ?? '').toWellFormed().replaceAll('\u0085', '#');
   // Split before trimming the start, so that `???.pdf` keeps its extension.
   const cleaned = stripTrailing(leaf.replace(FORBIDDEN, ' ').replace(/\s+/gu, ' '));
   const dot = cleaned.lastIndexOf('.');
@@ -69,8 +77,14 @@ export function sanitizeFileName(raw: string): string {
   const rawStem = (dot <= 0 ? cleaned : cleaned.slice(0, dot)).trim();
   let stem = stripTrailing(truncate(stripTrailing(rawStem), room));
   if (stem === '') stem = 'download';
-  if (RESERVED.test((stem.split('.')[0] ?? stem).trim())) stem = `_${stripTrailing(truncate(stem, room - 1))}`;
-  return ext === '' ? stem : `${stem}.${ext}`;
+  if (isDevice(stem)) stem = `_${stripTrailing(truncate(stem, room - 1))}`;
+  // aria2 expands ${...} in out. Removing extension whitespace can also form this sequence.
+  return (ext === '' ? stem : `${stem}.${ext}`).replaceAll('${', '_{');
+}
+
+/** Reservations also cover the two lowercase forms of Greek sigma that Windows can equate. */
+export function nameKey(name: string): string {
+  return name.toLowerCase().replaceAll('ς', 'σ');
 }
 
 /** One key per folder however it is spelled: resolved, lower-cased like NTFS compares. */
@@ -86,13 +100,13 @@ export function dirKey(dir: string): string {
  * output or a partial file of a job with that name. Case-insensitive.
  */
 export function nameConflicts(candidate: string, claims: Iterable<string>, disk: Iterable<string>): boolean {
-  const cand = candidate.toLowerCase();
+  const cand = nameKey(candidate);
   for (const claim of claims) {
-    const c = claim.toLowerCase();
+    const c = nameKey(claim);
     if (c === cand || cand.startsWith(`${c}.`) || c.startsWith(`${cand}.`)) return true;
   }
   for (const file of disk) {
-    const d = file.toLowerCase();
+    const d = nameKey(file);
     if (d === cand || d.startsWith(`${cand}.`)) return true;
   }
   return false;

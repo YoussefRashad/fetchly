@@ -2,7 +2,7 @@ import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathS
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createWorkFolder, isWorkFolder, sweepWorkFolders } from '../src/main/workFolder';
+import { createWorkFolder, isWorkFolder, wouldCreateWorkFolder } from '../src/main/workFolder';
 import { killThenSweep } from '../src/main/logins/wiring';
 
 vi.mock('node:fs', async importOriginal => {
@@ -52,6 +52,23 @@ describe('createWorkFolder', () => {
 });
 
 describe('isWorkFolder', () => {
+  it('compares app metadata under a literal ${ path while keeping destination restrictions', () => {
+    const profile = join(data, 'profile-${literal}');
+    const ordinary = join(root, 'downloads');
+    const alias = join(root, 'work-link');
+    const dataAlias = join(root, 'data-link');
+    mkdirSync(profile);
+    mkdirSync(ordinary);
+    const work = createWorkFolder(profile)();
+    symlinkSync(work, alias, 'junction');
+    symlinkSync(profile, dataAlias, 'junction');
+    expect(isWorkFolder(ordinary, profile)).toBe(false);
+    expect(isWorkFolder(join(ordinary, '${unsafe}'), profile)).toBe(true);
+    expect(isWorkFolder(alias, profile)).toBe(true);
+    expect(wouldCreateWorkFolder(join(dataAlias, 'ytdlp-work-a12345'), profile)).toBe(true);
+    expect(wouldCreateWorkFolder(join(ordinary, 'ytdlp-work-a12345'), profile)).toBe(false);
+  });
+
   it('compares the current folder even when the listing omits it', () => {
     const current = createWorkFolder(data)();
     const alias = join(root, '$alias');
@@ -82,7 +99,6 @@ describe('isWorkFolder', () => {
     expect(isWorkFolder(root, data, { ...io, folderIdentity: () => 'same' })).toBe(true);
     writeFileSync(path, 'regular');
     expect(isWorkFolder(root, data, { ...io, lstatSync: () => lstatSync(path), folderIdentity: () => null })).toBe(false);
-    sweepWorkFolders(data, () => join(data, 'ytdlp-work-other1'));
     expect(readFileSync(path, 'utf8')).toBe('regular');
   });
 
@@ -102,8 +118,8 @@ describe('isWorkFolder', () => {
   });
 });
 
-describe('work folder sweep', () => {
-  it.each([true, false])('preserves occupied folders, links and unrelated entries when cleared=%s', async cleared => {
+describe('work folder retention', () => {
+  it.each([true, false])('preserves empty and occupied folders, links and unrelated entries when cleared=%s', async cleared => {
     const get = createWorkFolder(data);
     const current = get();
     const earlier = 'ytdlp-work-abc123';
@@ -119,8 +135,9 @@ describe('work folder sweep', () => {
     writeFileSync(join(target, 'sentinel'), 'target');
     symlinkSync(target, join(data, link), 'junction');
     const before = readdirSync(data);
-    await killThenSweep(async () => cleared, vi.fn(), () => sweepWorkFolders(data, get))();
-    expect(readdirSync(data).sort()).toEqual(before.filter(n => !cleared || n !== earlier).sort());
+    await killThenSweep(async () => cleared, vi.fn())();
+    expect(isWorkFolder(join(data, earlier), data)).toBe(true);
+    expect(readdirSync(data).sort()).toEqual(before.sort());
     expect(lstatSync(current).isDirectory()).toBe(true);
     expect(lstatSync(join(data, link)).isSymbolicLink()).toBe(true);
     expect(readFileSync(join(target, 'sentinel'), 'utf8')).toBe('target');
@@ -129,38 +146,23 @@ describe('work folder sweep', () => {
     expect(isWorkFolder(join(data, occupied), data)).toBe(true);
   });
 
-  it('keeps an unreadable entry and continues sweeping plain empty siblings', async () => {
-    const get = createWorkFolder(data);
-    get();
-    const denied = join(data, 'ytdlp-work-ABC123');
-    const plain = join(data, 'ytdlp-work-DEF456');
-    mkdirSync(denied);
-    mkdirSync(plain);
-    const fs = await vi.importActual<typeof import('node:fs')>('node:fs');
-    vi.mocked(lstatSync).mockImplementation(((p, opts) => {
-      if (p === denied) throw Error('denied');
-      return fs.lstatSync(p, opts);
-    }) as typeof lstatSync);
-    expect(() => sweepWorkFolders(data, get)).not.toThrow();
-    expect(readdirSync(data).sort()).toEqual([basename(get()), basename(denied)].sort());
-  });
-
-  it('continues past a refused rmdir and swallows a listing error', async () => {
-    const get = createWorkFolder(data);
-    get();
-    const locked = join(data, 'ytdlp-work-AAAAAA');
-    const empty = join(data, 'ytdlp-work-BBBBBB');
-    mkdirSync(locked);
-    mkdirSync(empty);
-    const fs = await vi.importActual<typeof import('node:fs')>('node:fs');
-    vi.mocked(rmdirSync).mockImplementation(p => {
-      if (p === locked) throw Error('busy');
-      fs.rmdirSync(p);
+  it('keeps a junction substituted after inspection and the data at its target', async () => {
+    const old = join(data, 'ytdlp-work-ABC123');
+    const target = join(root, 'target');
+    mkdirSync(old);
+    mkdirSync(target);
+    writeFileSync(join(target, 'keep'), 'protected');
+    const original = lstatSync(old, { bigint: true });
+    vi.mocked(lstatSync).mockImplementationOnce(() => {
+      renameSync(old, join(root, 'moved'));
+      symlinkSync(target, old, 'junction');
+      return original;
     });
-    sweepWorkFolders(data, get);
-    expect(readdirSync(data).sort()).toEqual([basename(get()), basename(locked)].sort());
-    vi.mocked(readdirSync).mockImplementationOnce(() => { throw Error('denied'); });
-    expect(() => sweepWorkFolders(data, get)).not.toThrow();
+    expect(isWorkFolder(target, data)).toBe(true);
+    await killThenSweep(async () => true, vi.fn())();
+    expect(rmdirSync).not.toHaveBeenCalled();
+    expect(lstatSync(old).isSymbolicLink()).toBe(true);
+    expect(readFileSync(join(target, 'keep'), 'utf8')).toBe('protected');
   });
 });
 
@@ -200,12 +202,9 @@ describe('work folder identity across launches', () => {
       }
       if (kind === 'missing') expect(isWorkFolder(root, data)).toBe(false);
       if (kind === 'directory') {
-        sweepWorkFolders(data, get);
-        expect(lstatSync(old).isDirectory()).toBe(true);
-        // Keep the fixed prefix valid so this exercises the case-only identity guard.
-        renameSync(old, old.slice(0, -6) + 'AB0123');
-        sweepWorkFolders(data, get);
-        expect(lstatSync(old).isDirectory()).toBe(true);
+        const renamed = old.slice(0, -6) + 'AB0123';
+        renameSync(old, renamed);
+        expect(isWorkFolder(renamed, data)).toBe(true);
       }
     },
   );

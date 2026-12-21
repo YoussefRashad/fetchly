@@ -94,3 +94,10 @@ Older snapshots can already contain two jobs with overlapping destinations. Conf
 A failed or skipped job always carries a `reason`. Playlist entries that cannot be downloaded become skipped jobs
 with `private`, `removed` or `unavailable`. A yt-dlp error mentioning DRM skips the job with reason `protected`
 (`src/main/ytdlp/parse.ts`).
+
+## Scheduled admission and limits
+
+- Sample local time on launch, at each admission, after settings changes, on wake and at each minute boundary. Evaluate the current minute only. Start is inclusive and end is exclusive, including windows spanning midnight.
+- Outside a start window, Add, Resume and eligible retries can queue but cannot start new work. An existing transfer can finish. A confirmed rate-change restart can continue the same active job during that admission pass only. Manual pause and cancel take priority.
+- Opening or disabling the restriction fills available slots. Each admission checks for newly conflicting names, including after a delayed slot or retry. A paused or interrupted job stays paused until explicitly resumed. Reservations and the on-disk job format are unchanged.
+- The speed window caps the base setting. Zero means unrestricted base. The lesser positive budget is split across the larger of active jobs and configured slots. Direct-file updates are serialized per writer. Video restarts wait for a confirmed stop. A clock change never starts a second writer to recover from an unconfirmed stop.

@@ -141,7 +141,7 @@ describe('App (6.6.6)', () => {
   });
   it('arms the timer with the rounded-up delay and settles through the toast ref', () => {
     const app = code('App.tsx');
-    contains(app, ['toastTick(toastsRef.current, performance.now())', 'toastDelay(toasts)', 'setTimeout(', 'Math.ceil(delay)', 'clearTimeout(', "toastPause(toastsRef.current, 'dialog', dialogOpen, performance.now())", 'toastDismiss(toastsRef.current']);
+    contains(app, ['toastTick(toastsRef.current, performance.now())', 'toastDelay(toasts, performance.now())', 'setTimeout(', 'Math.ceil(delay)', 'clearTimeout(', "toastPause(toastsRef.current, 'dialog', dialogOpen, performance.now())", 'toastDismiss(toastsRef.current']);
     contains(app, ['setToasts(('], false);
   });
   it('marks before sending cancel and unmarks failed results and rejected calls', () => {

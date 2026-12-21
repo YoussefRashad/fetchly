@@ -1,6 +1,6 @@
 {
   "name": "fetchly",
-  "version": "0.1.0-beta.1",
+  "version": "0.1.0-beta.2",
   "private": true,
   "license": "MIT",
   "description": "Download manager for Windows: videos, playlists and direct files, with pause/resume that survives restarts",
@@ -13,8 +13,9 @@
     "dev": "electron-vite dev",
     "build": "electron-vite build",
     "start": "electron-vite preview",
+    "build:ext:store": "vite build --mode store --config extension/vite.config.mjs --outDir ../dist/chrome-store && vite build --mode store --config extension/vite.content.config.mjs --outDir ../dist/chrome-store",
     "build:ext": "vite build --config extension/vite.config.mjs && vite build --config extension/vite.content.config.mjs",
-    "dist:portable": "npm run build && node scripts/app-icon.mjs out/app-icon/icon.png && node scripts/release-preflight.mjs && electron-builder --win portable --x64 --publish never",
+    "dist:portable": "npm run build && node scripts/release-preflight.mjs && electron-builder --win portable --x64 --publish never",
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json && tsc --noEmit -p tsconfig.ext.json",
     "lint": "eslint .",
     "test": "vitest run",

@@ -4,14 +4,14 @@ Living backlog · Drafts for discussion · No release commitment
 
 [Interactive preview](prototypes/index.html) · [Design critique](prototypes/critique.md) · [Implementation plan](../plans/2026-12-20-smart-paste-dock.md)
 
-[Smart Paste](smart-paste.md) and [Fetchly Dock](fetchly-dock.md) share a link review flow in the local implementation. See [verification and remaining hardware checks](../manual-checklist-smart-paste-dock.md). The other ideas remain open for discussion.
+[Smart Paste](smart-paste.md) and [Fetchly Dock](fetchly-dock.md) share a link review flow in the local implementation. See [verification and remaining hardware checks](../manual-checklist-smart-paste-dock.md). [Smart Folders and Download Scheduler](../manual-checklist-organization.md) are now in local testing. Other ideas remain open for discussion.
 
 | Idea | First useful experience | Decision to test |
 | --- | --- | --- |
 | [Smart Paste](smart-paste.md) | Paste a list, review duplicates and choose which links to prepare. | Can a large list be reviewed without losing the current URL draft or adding anything twice? |
 | [Fetchly Dock](fetchly-dock.md) | A compact floating transfer wave expands into controls and accepts dropped links. | Can users return to exactly the same queue position from any monitor? |
 | Playlist Sync | Save a playlist and review newly published entries on demand. | Distinguish new entries from reordered, removed or renamed videos by stable identities. |
-| Smart Folders | Preview destination rules by site, file type and channel before adding. | Explain which rule won and keep existing partial files in place. |
+| Smart Folders | Preview ordered exact-site and direct-file extension rules before adding. Channel matching remains future work. | Explain which rule won and keep existing partial files in place. |
 | Download Scheduler | Schedule transfer windows and speed limits by local time. | Handle sleep, clock changes and manual pauses without unexpected resumes. |
 | Floating Mini Player | Keep one transfer's progress, speed and controls visible while working. | Try a pinned transfer inside Dock first. Media playback would need a separate scope. |
 | Video Clipping | Select a time range on a timeline and preview the output duration. | Test precision and temporary disk usage on supported unprotected media. |

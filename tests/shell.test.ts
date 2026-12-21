@@ -1,6 +1,7 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { shellStrings } from '../src/main/shellStrings';
-import { finishedMessage, startupNotice, trayIconBitmap, trayTooltip } from '../src/main/shellText';
+import { finishedMessage, startupNotice, trayTooltip } from '../src/main/shellText';
 import { makeJob } from './helpers';
 
 describe('finishedMessage', () => {
@@ -125,12 +126,30 @@ describe('shellStrings', () => {
   });
 });
 
-describe('trayIconBitmap', () => {
-  it('is a square BGRA bitmap with something drawn on it', () => {
-    const { size, data } = trayIconBitmap();
-    expect(data.length).toBe(size * size * 4);
-    const opaque = data.filter((_, i) => i % 4 === 3 && data[i] === 255).length;
-    expect(opaque).toBeGreaterThan(size);
-    expect(opaque).toBeLessThan(size * size);
+describe('Windows identity', () => {
+  const source = (file: string) => readFileSync(file, 'utf8');
+
+  it('shares a single PNG between the portable executable, window and tray', () => {
+    const config = source('electron-builder.yml');
+    const main = source('src/main/index.ts');
+    const shell = source('src/main/shell.ts');
+    expect(config).toContain('icon: src/main/fetchly.png');
+    expect(main).toContain("import appIcon from './fetchly.png?asset'");
+    expect(main).toMatch(/new BrowserWindow\(\{[^}]*icon: appIcon,/u);
+    expect(shell).toContain("import appIcon from './fetchly.png?asset'");
+    expect(shell).toContain('new Tray(appIcon)');
+    expect(shell).toContain('icon: appIcon');
+    const png = readFileSync('src/main/fetchly.png');
+    expect(png.subarray(0, 8).toString('hex')).toEqual('89504e470d0a1a0a');
+    expect(png.readUInt32BE(16)).toBe(256);
+    expect(png.readUInt32BE(20)).toBe(256);
+    expect(png[25]).toBe(6); // RGBA
+  });
+
+  it('uses the packager app ID before acquiring the instance lock', () => {
+    const appId = /^appId: (\S+)/mu.exec(source('electron-builder.yml'))?.[1];
+    expect(appId).toBeTruthy();
+    const start = source('src/main/index.ts').split('app.requestSingleInstanceLock')[0];
+    expect(start).toContain(`app.setAppUserModelId('${appId}')`);
   });
 });

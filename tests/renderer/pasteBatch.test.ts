@@ -77,6 +77,10 @@ it.each([undefined, null, { ok: false }, { ok: false, code: 'unexpected' }, { ok
   'does not infer a safe retry from %j',
   (value) => expect(classifyAdd(value)).toBe('uncertain'),
 );
+it.each(['toolsStarting', 'toolsNotInstalled', 'toolsStartFailed'])('keeps the review open when main has no queue (%s)', code => {
+  expect(classifyAdd({ ok: false, code })).toBe('validation');
+});
+
 it('accepts success or specific known validation failures only', () => {
   expect(classifyAdd({ ok: true, value: null })).toBe('added');
   expect(classifyAdd({ ok: false, code: 'chooseFolder' })).toBe('validation');

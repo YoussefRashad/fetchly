@@ -1486,7 +1486,8 @@ describe('parseSettings', () => {
         defaultQuality: { kind: 'max', height: 720 },
         subtitleLangs: ['ar'],
       };
-      expect(parseSettings(old, defaults)).toEqual({ ...old, language: 'system', theme: 'system', serverPort: defaults.serverPort });
+      expect(parseSettings(old, defaults)).toEqual({ ...old, language: 'system', theme: 'system', serverPort: defaults.serverPort,
+        folderRules: [], startWindow: null, speedWindow: null });
     });
   });
 });
@@ -1517,6 +1518,7 @@ describe('normalizeSettings (A8)', () => {
     [Number.NaN, 0],
     [Number.POSITIVE_INFINITY, 0],
     [Number.NEGATIVE_INFINITY, 0],
+    [1e308, Number.MAX_SAFE_INTEGER],
   ])('turns a limit of %s into %s', (given, expected) => {
     expect(normalizeSettings(makeSettings({ speedLimitKbps: given })).speedLimitKbps).toBe(expected);
   });

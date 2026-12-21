@@ -72,6 +72,30 @@ export async function smartPaste(check) {
       await page.locator('.paste-format').first().click();
       assert.ok(!await row(page, 1).isChecked());
     });
+    await check({ name: 'distinct private queries get accessible host numbers independent of selection', language, snapshot: snapshot(), width: 720, height: 480 }, async page => {
+      const link = 'https://example.invalid/hidden/file.zip?source=';
+      const one = link + 'private-one';
+      const two = link + 'private-two';
+      await paste(page, [one, '', 'https://other.invalid/hidden', two, one].join('\n'));
+      const review = page.locator('.paste-list');
+      const labels = () => review.locator('.paste-host-position').allTextContents();
+      const firstLabel = language === 'en' ? 'Link 1 of 2' : 'الرابط 1 من 2';
+      const secondLabel = language === 'en' ? 'Link 2 of 2' : 'الرابط 2 من 2';
+      assert.deepEqual(await labels(), [firstLabel, secondLabel, firstLabel]);
+      assert.doesNotMatch(await review.innerHTML(), /hidden\/file|file\.zip|source=|private-one|private-two/u);
+      assert.ok(await row(page, 5).isDisabled());
+      const choice = review.getByRole('checkbox', { name: secondLabel });
+      assert.equal(await choice.count(), 1);
+      await choice.press('Space');
+      assert.ok(!await row(page, 4).isChecked());
+      await review.locator('[data-line="4"] .paste-host-position').click();
+      assert.ok(await row(page, 4).isChecked());
+      await button(page, 'skip').click();
+      assert.deepEqual(await labels(), [firstLabel, secondLabel, firstLabel]);
+      assert.ok(await review.evaluate(el => el.scrollWidth <= el.clientWidth));
+      assert.ok(await review.locator('.paste-host-position').evaluateAll(nodes => nodes.every(el => el.scrollWidth <= el.clientWidth)));
+      assert.deepEqual(await page.evaluate(() => window.fixture.probes), []);
+    });
     await check({ name: 'same host and type keep original line identities and a single invalid warning', language, snapshot: snapshot(), width: 720, height: 480 }, async page => {
       await paste(page, 'https://example.invalid/secret-one.zip\n\nhttps://example.invalid/secret-two.zip#private\ninvalid text');
       const list = page.locator('.paste-list');
@@ -403,7 +427,7 @@ export async function smartPaste(check) {
         if (panel === 'drawer') await page.locator('.rail-settings').click();
         else await single(page);
         const dialog = page.locator('.dialog.' + panel);
-        const browse = dialog.locator('label .row button').first();
+        const browse = dialog.locator(panel === 'drawer' ? 'label .row button' : '.destination .row button').first();
         await page.evaluate(() => {
           window.fetchly.pickFolder = async () => { throw Error('PRIVATE_DETAIL'); };
         });
@@ -415,7 +439,7 @@ export async function smartPaste(check) {
         assert.doesNotMatch(await alert.innerText(), /PRIVATE_DETAIL/);
         await page.evaluate(() => { window.fetchly.pickFolder = async () => 'C:\\New'; });
         await browse.click();
-        assert.equal(await dialog.locator('label .row input').first().inputValue(), 'C:\\New');
+        assert.equal(await dialog.locator(panel === 'drawer' ? 'label .row input' : '#add-dir').first().inputValue(), 'C:\\New');
         assert.equal(await alert.count(), 0);
       });
     }
@@ -587,16 +611,26 @@ export async function smartPaste(check) {
       assert.ok(await row(page, 1).isDisabled());
       assert.deepEqual(await page.evaluate(() => [window.fixture.probes.length, window.fixture.adds.length]), [1, 1]);
     });
-    await run('stop on uncertain Add ' + failure, async page => {
+    for (const mode of ['suggested', 'manual']) await run('uncertain Add keeps the ' + mode + ' folder after ' + failure, async page => {
       await paste(page);
       await prepare(page);
       await settle(page);
+      const dir = page.locator('#add-dir');
+      const original = mode === 'manual' ? 'C:\\Custom' : 'C:\\Example';
+      if (mode === 'manual') await dir.fill(original);
       await page.evaluate(f => { window.fixture.addFailure = f; }, failure);
-      await page.locator('.dialog.sheet .dialog-actions .primary').click();
+      await submit(page).click();
       await button(page, 'inspect').waitFor();
       assert.doesNotMatch(await page.locator('body').innerText(), /PRIVATE_DETAIL|PRIVATE_QUERY/);
       assert.deepEqual(await page.evaluate(() => [window.fixture.adds.length, window.fixture.probes.length]), [1, 1]);
-      await page.evaluate(snapshot => { window.fetchly.snapshot = async () => snapshot; }, accepted);
+      await page.evaluate(snapshot => {
+        window.fetchly.snapshot = async () => snapshot;
+        const preview = window.fetchly.previewFolder;
+        window.fetchly.previewFolder = async request => {
+          const result = await preview(request);
+          return { ...result, value: { ...result.value, dir: 'C:\\New' } };
+        };
+      }, accepted);
       await button(page, 'inspect').click();
       await page.locator('[data-queue-id=accepted]').waitFor();
       await page.locator('.paste-resume').click();
@@ -604,13 +638,24 @@ export async function smartPaste(check) {
       assert.ok(await row(page, 1).isChecked());
       await prepare(page);
       await settle(page);
-      await submit(page).waitFor();
+      const reset = page.getByRole('button', { name: 'Use suggestion', exact: true });
+      await reset.waitFor();
+      assert.equal(await dir.inputValue(), original);
+      if (mode === 'suggested') {
+        assert.ok(await submit(page).isDisabled());
+        await reset.click();
+        assert.equal(await dir.inputValue(), 'C:\\New');
+      }
+      assert.ok(await submit(page).isEnabled());
       assert.equal(await page.evaluate(() => window.fixture.adds.length), 1);
       await page.evaluate(() => { window.fixture.addFailure = null; });
       await submit(page).click();
       await page.waitForFunction(() => window.fixture.pending.length === 1);
       assert.deepEqual(await page.evaluate(() => window.fixture.probes), [first, first, second]);
-      assert.deepEqual(await page.evaluate(() => window.fixture.adds.map(a => a.url)), [first, first]);
+      assert.deepEqual(await page.evaluate(() => window.fixture.adds.map(a => [a.url, a.dir, a.folderChoice])), [
+        [first, original, { mode, confirmed: false }],
+        [first, mode === 'manual' ? original : 'C:\\New', { mode, confirmed: false }],
+      ]);
     });
   }
 }

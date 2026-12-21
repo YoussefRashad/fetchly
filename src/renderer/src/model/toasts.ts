@@ -151,9 +151,10 @@ export function toastHide(state: ToastState): { state: ToastState; waiting: Held
 }
 
 /** While running, the smallest running time left (at least 0, exact); otherwise null. */
-export function toastDelay(state: ToastState): number | null {
+export function toastDelay(state: ToastState, now = state.since): number | null {
   if (!running(state.shown, state.hover, state.focus, state.dialog)) return null;
-  return Math.max(0, Math.min(...state.shown.map((toast) => toast.left)));
+  const elapsed = now === null || state.since === null ? 0 : Math.max(0, now - state.since);
+  return Math.max(0, Math.min(...state.shown.map((toast) => toast.left)) - elapsed);
 }
 
 /** A new set with `groupId` added. */

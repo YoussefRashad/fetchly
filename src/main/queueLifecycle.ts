@@ -1,3 +1,4 @@
+import { rendererSnapshot } from './rendererSnapshot';
 import type { Job, Settings, Snapshot } from '../shared/types';
 import type { Engine } from './engines/engine';
 import type { Aria2Daemon } from './engines/file';
@@ -76,16 +77,17 @@ export function createQueueLifecycle(deps: QueueLifecycleDeps): QueueLifecycle {
     wireQueue: (queue) => {
       // A5 C21: first, so the auto-resume below already counts as the current queue's change.
       current = queue;
-      queue.onChanged((s) => deps.send('fetchly:changed', s));
+      queue.onChanged((s) => deps.send('fetchly:changed', rendererSnapshot(s)));
       // Only the current queue's changes drop held sign-ins: a closing queue's late list never drops a newer queue's job.
       queue.onChanged((s) => {
         if (current === queue) deps.retainOneShot(s.jobs);
       });
       queue.onSaveState(deps.onSaveState);
       deps.attachTray(queue);
-      // resumeAllPaused passes over cut-off jobs.
-      if (deps.settings().autoResumeOnStart) queue.resumeAllPaused();
-      deps.send('fetchly:changed', queue.snapshot());
+      // A conflicting legacy preference must never turn a manual pause into a scheduled start.
+      const settings = deps.settings();
+      if (settings.autoResumeOnStart && !settings.startWindow) queue.resumeAllPaused();
+      deps.send('fetchly:changed', rendererSnapshot(queue.snapshot()));
       // Only a queue whose wiring completed gets a restarted aria2.
       wiredFile = fileOf.get(queue) ?? null;
     },

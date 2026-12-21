@@ -19,6 +19,7 @@ export const ERROR_CODES = {
   unexpected: 'detail',
   toolsNotInstalled: 'fixed',
   toolsStarting: 'fixed',
+  installVerification: 'fixed',
   chooseFolder: 'fixed',
   subtitleLangs: 'fixed',
   selectOne: 'fixed',
@@ -40,6 +41,7 @@ export const ERROR_CODES = {
   pauseNotConfirmed: 'fixed',
   cancelNotConfirmed: 'fixed',
   cutOff: 'fixed',
+  destinationConflict: 'fixed',
   deleteFailed: 'detail',
   savedNotApplied: 'detail',
   toolsStartFailed: 'detail',
@@ -70,6 +72,7 @@ export const ERROR_TEXT = {
   unexpected: (detail: string) => `Something went wrong: ${detail}`,
   toolsNotInstalled: 'Install the download tools first',
   toolsStarting: 'The download tools are still starting',
+  installVerification: 'Could not verify the installation files. Try the installation again.',
   chooseFolder: 'Choose a download folder',
   subtitleLangs: 'Subtitle languages must be codes like en or ar',
   selectOne: 'Select at least one item',
@@ -92,6 +95,8 @@ export const ERROR_TEXT = {
   cancelNotConfirmed: 'Could not confirm that the download stopped, so nothing was deleted. It is still in the list; try again.',
   cutOff:
     'This download was cut off and Fetchly could not check that its old process is gone. End yt-dlp, ffmpeg and aria2c in Task Manager, then choose "They are gone" in the banner, or restart Fetchly.',
+  destinationConflict:
+    'Another download uses the same file or its parts. Cancel the duplicate or remove it from the list without deleting the file.',
   deleteFailed: (detail: string) => `Could not delete the file: ${detail}`,
   savedNotApplied: (detail: string) => `Settings were saved, but the running downloads did not take them: ${detail}. Save again, or restart Fetchly.`,
   toolsStartFailed: (detail: string) => `The download tools could not be started: ${detail}`,

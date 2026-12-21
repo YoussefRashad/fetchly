@@ -1,0 +1,22 @@
+{
+  "valid": [
+    {
+      "enabled": true,
+      "kind": "extension",
+      "value": "zip",
+      "dir": "Z:\\Archives"
+    },
+    {
+      "enabled": false,
+      "kind": "host",
+      "value": "files.example.com",
+      "dir": "D:\\Reports"
+    }
+  ],
+  "malformed": {
+    "enabled": true,
+    "kind": "host",
+    "value": "https://files.example.com",
+    "dir": "Downloads"
+  }
+}
