@@ -4,9 +4,11 @@
 
 Review a batch of links, choose video or audio quality and keep track of your downloads. Fetchly runs on Windows in English and Arabic. Resume supported transfers after restarting the app.
 
-**Public beta · 0.1.0-beta.2**
+**Source version · 0.1.0-beta.2**
 
-[Find builds on GitHub Releases](https://github.com/YoussefRashad/fetchly/releases) · [Setup, checksums and limitations](docs/releases/v0.1.0-beta.2.md) · [Report a problem](https://github.com/YoussefRashad/fetchly/issues/new?template=beta-feedback.md)
+Only published builds are available for download. If Beta 2 is not listed yet, use the files and checksums from the same published release.
+
+[Find builds on GitHub Releases](https://github.com/YoussefRashad/fetchly/releases) · [Beta 2 setup, checksums and limitations](docs/releases/v0.1.0-beta.2.md) · [Report a problem](https://github.com/YoussefRashad/fetchly/issues/new?template=beta-feedback.md)
 
 The Windows x64 Portable is unsigned. Windows may warn about the publisher. Check the release and file hash before running a preview. Existing installations share profile data with the Portable.
 

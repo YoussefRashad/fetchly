@@ -6,6 +6,7 @@
 
 All findings below were non-blocking. The pending hardware and release checks remain tracked separately.
 
+- [x] Distinguish the Beta 2 source revision from published downloads while release verification is pending.
 - [x] Observe late preview destinations, mount native XHTML controls in SVG, and reject clicks on stale regular players.
 - [x] Preserve installer verification errors, fail closed when settings cannot be read, and protect the main-process rule and choice validators against type drift.
 - [x] Hide unavailable destinations after a failed browser acknowledgment, count saved legacy rules once, and exercise both manual and suggested retry destinations.
