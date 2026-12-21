@@ -8,6 +8,44 @@ const fallback = 'C:\\Downloads';
 const file = (fileName: string): ProbeResult => ({ kind: 'file', fileName, size: null, resumable: false });
 const url = 'https://FILES.example.com:443/a?name=x.exe';
 
+describe('YouTube channel destinations', () => {
+  const channelId = 'UCAbcdefghijklmnopqr_01A';
+  const channel: FolderRule = { enabled: true, kind: 'channel', value: channelId, dir: 'D:\\Video' };
+  const youtube = { ...host, value: 'www.youtube.com' };
+  const watch = 'https://www.youtube.com/watch?v=abcdefghijk';
+  const media: ProbeResult = { kind: 'media', title: 'Clip', thumbnail: null, heights: [], channelId };
+  const playlist: ProbeResult = { kind: 'playlist', title: 'Series', entries: [], channelId };
+
+  it('stores only the canonical case-sensitive ID and rejects ambiguous values', () => {
+    const page = 'https://www.youtube.com/channel/' + channelId;
+    expect(parseFolderRules([{ ...channel, value: page, extra: true }])).toStrictEqual([channel]);
+    for (const value of ['@name', channelId.slice(1), channelId + 'A', page.replace('youtube.com', 'example.com')]) {
+      expect(parseFolderRules([host, { ...channel, value }])).toBeNull();
+    }
+  });
+
+  it('honors ordering, enabled state and exact ID without overriding a host match', () => {
+    expect(resolveFolder(watch, media, [channel, youtube], fallback)).toStrictEqual({
+      dir: channel.dir, ruleIndex: 0, matched: { kind: 'channel', value: channelId }, child: null,
+    });
+    expect(resolveFolder(watch, media, [youtube, channel], fallback).dir).toBe(youtube.dir);
+    expect(resolveFolder(watch, media, [{ ...channel, enabled: false }, youtube], fallback).dir).toBe(youtube.dir);
+    expect(resolveFolder(watch, { ...media, channelId: channelId.replace('A', 'a') }, [channel], fallback).dir).toBe(fallback);
+  });
+
+  it('uses only the owner of a supported video or playlist and retains the playlist child', () => {
+    expect(resolveFolder('https://youtu.be/abcdefghijk', media, [channel], fallback).dir).toBe(channel.dir);
+    expect(resolveFolder('https://m.youtube.com/playlist?list=PLexample', playlist, [channel], fallback))
+      .toMatchObject({ dir: channel.dir, child: 'Series' });
+    for (const source of [url, watch.replace('https:', 'http:'), watch.replace('.com', '.com.example.org')]) {
+      expect(resolveFolder(source, playlist, [channel], fallback).dir).toBe(fallback);
+    }
+    const direct = { ...file('movie.mp4'), channelId };
+    expect(resolveFolder(watch, direct, [channel], fallback).dir).toBe(fallback);
+    expect(resolveFolder(watch, { kind: 'playlist', title: channelId, entries: [] }, [channel], fallback).dir).toBe(fallback);
+  });
+});
+
 describe('ordered Smart Folders', () => {
   it('uses the first enabled match in display order with its original index', () => {
     expect(resolveFolder(url, file('report.ZIP'), [host, zip], fallback)).toEqual({
@@ -30,8 +68,8 @@ describe('ordered Smart Folders', () => {
     const other = 'https://other.example.com';
     expect(resolveFolder(other, file('a.tar.GZ'), [{ ...zip, value: 'tar' }, { ...zip, value: 'gz' }], fallback).ruleIndex).toBe(1);
     expect(resolveFolder(other, { kind: 'media', title: 'x.zip', heights: [], thumbnail: null }, [zip], fallback).dir).toBe(fallback);
-    expect(resolveFolder(other, { kind: 'playlist', title: '100% Hits.zip', entries: [] }, [zip], fallback))
-      .toEqual({ dir: fallback, ruleIndex: null, matched: null, child: '100 Hits.zip' });
+    expect(resolveFolder(other, { kind: 'playlist', title: '100% Hits $5 ${HOME}.zip', entries: [] }, [zip], fallback))
+      .toEqual({ dir: fallback, ruleIndex: null, matched: null, child: '100% Hits $5 _{HOME}.zip' });
   });
 
   it('normalizes one DNS dot, IDNA, and extension case, retaining only declared fields', () => {

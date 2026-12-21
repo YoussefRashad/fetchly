@@ -1,25 +1,24 @@
 import { useId, useLayoutEffect, useRef, useState } from 'react';
 import type { FolderRule } from '../../../shared/types';
 import { unsupportedFolder } from '../model/folderChoice';
-import { canonicalRuleValue, retainedRules } from '../model/settingsDraft';
+import { canonicalRuleValue } from '../model/settingsDraft';
 import { S } from '../strings';
 import { Icon } from './Icon';
 
 interface Props {
   rules: FolderRule[];
-  saved: FolderRule[];
   disabled: boolean;
   checked: boolean;
   onChange(rules: FolderRule[]): void;
   onPicking(picking: boolean): void;
 }
 
-export function SmartFolders({ rules, saved, disabled, checked, onChange, onPicking }: Props) {
+export function SmartFolders({ rules, disabled, checked, onChange, onPicking }: Props) {
   const text = S.organize;
-  const retained = retainedRules(rules, saved);
   const kinds = {
     host: { hint: text.hostHint, placeholder: 'files.example.com' },
     extension: { hint: text.extensionHint, placeholder: 'zip' },
+    channel: { hint: text.channelHint, placeholder: 'UC…' },
   } satisfies Record<FolderRule['kind'], { hint: string; placeholder: string }>;
   const options = Object.keys(kinds) as FolderRule['kind'][];
   const id = useId();
@@ -67,7 +66,7 @@ export function SmartFolders({ rules, saved, disabled, checked, onChange, onPick
   return (
     <div className="smart-folders" ref={root} role="group" aria-labelledby={id}>
       <div className="sf-heading">
-        <strong id={id}><Icon name="folder" size={18} />{text.title}</strong>
+        <strong id={id} data-jump="folders" tabIndex={-1}><Icon name="folder" size={18} />{text.title}</strong>
         <button type="button" className="sf-add" disabled={disabled || rules.length >= 32} onClick={() => {
           focus.current = rules.length;
           onChange([...rules, { kind: 'host', enabled: true, value: '', dir: '' }]);
@@ -79,10 +78,10 @@ export function SmartFolders({ rules, saved, disabled, checked, onChange, onPick
         const name = text.rule(index + 1);
         const invalid = canonicalRuleValue(rule) === null;
         const { hint, placeholder } = kinds[rule.kind];
-        const blocked = rule.enabled && unsupportedFolder(rule.dir);
-        const newBlocked = blocked && !retained[index];
+        const blocked = unsupportedFolder(rule.dir);
         const issue = invalid ? hint : blocked ? S.destination.unsupported : rule.dir ? null : text.destination;
         const showIssue = checked || (blocked && !invalid);
+        const showChannelHint = rule.kind === 'channel' && invalid && !checked;
         const issueId = id + '-' + index;
         return (
           <div className="sf-rule" key={index} role="group" aria-label={name}>
@@ -120,11 +119,12 @@ export function SmartFolders({ rules, saved, disabled, checked, onChange, onPick
                 aria-label={text[rule.kind]} placeholder={placeholder}
                 value={rule.value} onChange={event => change(index, { value: event.target.value })}
                 data-setting-invalid={invalid} aria-invalid={checked && invalid}
-                aria-describedby={checked && invalid ? issueId : undefined} />
+                aria-describedby={showChannelHint || (checked && invalid) ? issueId : undefined} />
             </div>
+            {showChannelHint && <small id={issueId}>{hint}</small>}
             <div className="sf-destination">
               <button type="button" className="sf-browse" disabled={disabled} onClick={event => void browse(index, event.currentTarget)}
-                data-setting-invalid={!rule.dir || newBlocked} aria-invalid={newBlocked || (checked && !rule.dir)}
+                data-setting-invalid={!rule.dir || blocked} aria-invalid={blocked || (checked && !rule.dir)}
                 aria-describedby={showIssue && !invalid && issue ? issueId : undefined}>
                 <Icon name="folder" />{S.browse}
               </button>

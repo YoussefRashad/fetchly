@@ -606,6 +606,32 @@ it.each(['forced close', 'InvalidStateError'] as const)('review-2 B: a cached st
   expect(w.apply).toHaveBeenCalledTimes(1);
 });
 
+it('review-3 #3: an add committed after a version change cannot suppress a repeat on the new connection', async () => {
+  const w = world();
+  await flush();
+  const generation = w.store.connectionGeneration;
+  w.idb.sw.holdAt = 'write';
+  await observe(w);
+  expect(w.idb.held).toHaveLength(1);
+  w.idb.triggerVersionChange();
+  expect(w.store.connectionGeneration).toBeGreaterThan(generation);
+
+  // Advance the listener's generation before the old add settles. This response is
+  // classified but stores nothing, so it cannot invalidate a stale hit afterwards.
+  await observe(w, { requestId: 'other', url: base + 'other.bin' });
+  expect(w.apply).toHaveBeenCalledTimes(1);
+  w.idb.sw.holdAt = 'none';
+  w.idb.releaseHeld();
+  await flush();
+  expect(w.record()?.entries).toMatchObject([{ url: event().url }]);
+
+  // Empty the backing data without notifying the collector, as during replacement.
+  w.disk().clear();
+  await observe(w, { requestId: 'repeat' });
+  expect(await w.store.read(7, click, w.clock.wall)).toMatchObject([{ url: event().url }]);
+  expect(w.apply).toHaveBeenCalledTimes(2);
+});
+
 it.each([
   ['64 KiB POST/304', { method: 'POST', statusCode: 304, url: base.padEnd(64 * 1024, 'x') }],
   ['POST', { method: 'POST' }],

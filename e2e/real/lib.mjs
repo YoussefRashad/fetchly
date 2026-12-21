@@ -415,20 +415,12 @@ export async function openSettings(page) {
   await page.waitForSelector('.dialog');
 }
 
-/** The tool versions as the Settings dialog shows them. */
-export async function settingsVersions(page) {
-  await openSettings(page);
-  await page.locator('.dialog .update-details summary').click();
-  await page.waitForSelector('.dialog ul.tools li');
-  await waitFor(async () => (await page.locator('.dialog ul.tools li').count()) === 3, { timeout: 15000, what: 'three tools in Settings' });
-  const items = await page.locator('.dialog ul.tools li').allTextContents();
-  await clickButton(page.locator('.dialog'), 'Close');
-  const out = {};
-  for (const t of items) {
-    const [name, ...rest] = t.trim().split(/\s+/u);
-    out[name] = rest.join(' ');
-  }
-  return out;
+/** Read only readiness flags in the scratch app. Raw tool versions stay out of the UI and logs. */
+export async function toolsReady(page) {
+  return page.evaluate(async () => {
+    const rows = await window.fetchly.binaries();
+    return ['yt-dlp', 'ffmpeg', 'aria2c'].every(name => rows.some(row => row.name === name && row.installed && row.version));
+  });
 }
 
 export function readJson(p, fallback = null) {

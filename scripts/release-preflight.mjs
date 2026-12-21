@@ -23,7 +23,7 @@ if (!/^(?:0|[1-9]\d{0,4})(?:\.(?:0|[1-9]\d{0,4})){2}$/u.test(core) ||
 }
 
 const notices = ['Fetchly ' + pkg.version, read('LICENSE')];
-for (const id of ['react', 'react-dom', 'scheduler', 'yauzl', 'pend', '@fontsource/ibm-plex-sans', '@fontsource/ibm-plex-sans-arabic']) {
+for (const id of ['react', 'react-dom', 'scheduler', 'parse5-sax-parser', 'parse5', 'entities', 'yauzl', 'pend', '@fontsource/ibm-plex-sans', '@fontsource/ibm-plex-sans-arabic']) {
   const dir = 'node_modules/' + id;
   const entry = manifest(join(dir, 'package.json'));
   const license = read(join(dir, 'LICENSE'));

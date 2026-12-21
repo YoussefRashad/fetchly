@@ -178,6 +178,12 @@ export class FileEngine implements Engine {
       out: entry.fileName,
       'max-download-limit': String(ctx.rateLimitBytes ?? 0),
     };
+    // A server that ignored the range probe may return the entire file for every split.
+    // Override only this job so concurrent range-capable transfers keep the daemon defaults.
+    if (!job.resumable) {
+      options.split = '1';
+      options['max-connection-per-server'] = '1';
+    }
     // Only the keys `referer` and `user-agent`, each when its value is sendable; never `header`, and never the cookies.
     const headers = sendableHeaders(ctx.extras);
     if (headers.referer !== null) options['referer'] = headers.referer;
@@ -551,6 +557,9 @@ export function aria2DaemonArgs(port: number, secret: string): string[] {
     `--rpc-listen-port=${port}`,
     `--rpc-secret=${secret}`,
     ...ARIA2_PLAIN_HTTP_ARGS,
+    // A direct link can pass inspection but reject the generic aria2 agent.
+    // Identify the app by default. Explicit per-job browser context still takes precedence.
+    '--user-agent=Fetchly/0.1',
     '--continue=true',
     // The .aria2 control file records which bytes are on disk. aria2 saves it on a clean stop
     // and otherwise only every this many seconds (default 60): an aria2 that is ended (Task

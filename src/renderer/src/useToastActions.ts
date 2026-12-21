@@ -17,6 +17,7 @@ export function useToastActions(
   setFilter: (filter: Filter) => void,
   onError: (notice: Notice) => void,
   blocked: boolean,
+  revealQueue: () => void,
 ) {
   const [destination, setDestination] = useState<Destination | null>(null);
 
@@ -54,7 +55,8 @@ export function useToastActions(
         onError(S.reasons['download was removed']);
         return;
       }
-      // A filtered playlist could show only a subset of the finished items.
+      // Library flattens playlists and can hide rows behind its own search.
+      revealQueue();
       setFilter('all');
       setDestination({ kind: 'group', id });
       return;
@@ -65,6 +67,7 @@ export function useToastActions(
       return;
     }
     if (action === 'show') {
+      revealQueue();
       if (!matchesFilter(job, filter)) setFilter('all');
       setDestination({ kind: 'job', id: job.id });
       return;

@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron';
-import type { AppStatus, BinName, DockState, FetchlyApi, Snapshot } from '../shared/types';
+import type { MediaReply } from '../shared/mediaTasks';
+import type { Result, AppStatus, BinName, DockState, FetchlyApi, Snapshot } from '../shared/types';
 
 function subscribe<A extends unknown[]>(channel: string, cb: (...args: A) => void): () => void {
   const listener = (_event: IpcRendererEvent, ...args: unknown[]): void => cb(...(args as A));
@@ -11,11 +12,17 @@ function subscribe<A extends unknown[]>(channel: string, cb: (...args: A) => voi
 
 const call =
   (name: string) =>
-  (...args: unknown[]): Promise<never> =>
-    ipcRenderer.invoke(`fetchly:${name}`, ...args) as Promise<never>;
+  <T = never>(...args: unknown[]): Promise<T> =>
+    ipcRenderer.invoke(`fetchly:${name}`, ...args) as Promise<T>;
 
 // The window gets these functions and nothing else: no Node, no ipcRenderer.
 const api: FetchlyApi = {
+  async mediaTask(request) {
+    const reply = await call('mediaTask')<Result<MediaReply>>(request);
+    return reply.ok ? reply.value : { ok: false, code: 'invalid' };
+  },
+  onMediaProgress: cb => subscribe<[string, number]>('fetchly:mediaProgress', cb),
+  dockPlayback: call('dockPlayback'),
   getDock: call('getDock'),
   setDock: call('setDock'),
   onDock: (cb) => subscribe<[DockState]>('fetchly:dock', cb),

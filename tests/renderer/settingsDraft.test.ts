@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { makeSettings } from '../helpers';
 import {
-  canonicalRuleValue, clockText, matchesSettings, minuteOfDay, pendingEdits, rebaseSettings, retainedRules, windowIssue, windowSegments,
+  canonicalRuleValue, clockText, matchesSettings, minuteOfDay, pendingEdits, rebaseSettings, windowIssue, windowSegments,
 } from '../../src/renderer/src/model/settingsDraft';
 
 const settings = makeSettings({
@@ -14,16 +14,33 @@ const settings = makeSettings({
 });
 
 describe('Settings recovery', () => {
-  it('matches each enabled legacy destination once even after canonicalization and reordering', () => {
-    const host = { ...settings.folderRules[0]!, dir: 'D:\\Old$' };
-    const zip = { ...settings.folderRules[1]!, enabled: true, dir: 'D:\\Old%' };
-    const alias = { ...host, value: 'BÜCHER.example.' };
-    const disabled = { ...host, enabled: false };
-    const saved = [host, zip, disabled];
-    expect(retainedRules([zip, disabled, alias, host], saved)).toEqual([true, false, true, false]);
-    expect(retainedRules([alias, host, alias], [host, host])).toEqual([true, true, false]);
-    expect(retainedRules([{ ...host, dir: zip.dir }, host], saved)).toEqual([false, true]);
-    expect(saved).toEqual([host, zip, disabled]);
+  it('matches YouTube channel links to the saved ID without folding case or changing priority', () => {
+    const id = 'UCaBCdEFgh1ijklmNOP-5_67';
+    const rule = { ...settings.folderRules[0]!, kind: 'channel' as const, value: id };
+    const input = { ...rule, value: 'https://www.youtube.com/channel/' + id };
+    expect(canonicalRuleValue(input)).toBe(id);
+    expect(canonicalRuleValue(rule)).toBe(id);
+    const saved = { ...settings, folderRules: [rule, ...settings.folderRules] };
+    expect(matchesSettings({ ...settings, folderRules: [input, ...settings.folderRules] }, saved)).toBe(true);
+    expect(matchesSettings({ ...settings, folderRules: [...settings.folderRules, input] }, saved)).toBe(false);
+    expect(matchesSettings({ ...saved, folderRules: [{ ...rule, value: id.toUpperCase() }, ...settings.folderRules] }, saved)).toBe(false);
+  });
+
+  it.each(['', '@creator', 'UCshort', 'https://example.com/channel/UCaBCdEFgh1ijklmNOP-5_67',
+    'https://www.youtube.com/watch?v=abc', 'UCaBCdEFgh1ijklmNOP-5_67/'])('flags invalid YouTube channel %s', value => {
+    expect(canonicalRuleValue({ kind: 'channel', value })).toBeNull();
+  });
+
+  it('keeps literal default and rule folders through an uncertain save and canonicalized readback', () => {
+    const host = { ...settings.folderRules[0]!, dir: 'D:\\$Photos' };
+    const zip = { ...settings.folderRules[1]!, dir: 'D:\\100%' };
+    const request = { ...settings, downloadDir: 'D:\\%TEMP%', folderRules: [{ ...host, value: 'BÜCHER.example.' }, zip] };
+    const edits = pendingEdits(settings, request);
+    expect(rebaseSettings(settings, edits)).toEqual(request);
+    const saved = { ...request, folderRules: [host, zip] };
+    expect(matchesSettings(request, saved)).toBe(true);
+    expect(matchesSettings(request, { ...saved, downloadDir: 'D:\\TEMP' })).toBe(false);
+    expect(matchesSettings(request, { ...saved, folderRules: [host, { ...zip, dir: 'D:\\100' }] })).toBe(false);
   });
 
   it('compares IPC clones with canonical values but retains order, switches, paths and windows', () => {

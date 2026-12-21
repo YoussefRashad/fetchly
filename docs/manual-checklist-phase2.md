@@ -5,6 +5,11 @@ Windows ports, sleep, and real browsers. Run them on the built app (`npm run
 build`, then `npm start`). Tick each one; note anything that differs from
 "Expected".
 
+## Video button movement
+
+Use the [video button checklist](manual-checklist-video-button.md) for trusted pointer input,
+keyboard movement, scroll, resize, YouTube previews and the difference between dragging and clicking.
+
 ## Pulse and Atlas
 
 Use a scratch profile with synthetic downloads for these checks. The offline renderer fixture

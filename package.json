@@ -22,6 +22,7 @@
     "e2e:real": "node e2e/real/run.mjs"
   },
   "dependencies": {
+    "parse5-sax-parser": "8.0.1",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "yauzl": "^3.4.0"

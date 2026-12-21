@@ -5,9 +5,11 @@ import { errorText } from '../errors';
 import { isFocusLinkKey } from '../frame';
 import type { PasteToken } from '../handoffModel';
 import { editDraft, settleDraft, type UrlDraft } from '../model/urlDraft';
+import { pasteKey } from '../model/smartPaste';
 import { S } from '../strings';
 import type { Inspection } from '../usePasteBatch';
 import { ProbePreview } from './ProbePreview';
+import { SavedPlaylists, SyncNotice, savedPlaylists } from './PlaylistSync';
 import { Icon } from './Icon';
 
 interface Props {
@@ -72,7 +74,12 @@ export function UrlBar({ defaultQuality, draft, setDraft, onProbed, onProbeStart
   const preference = useRef<Quality | undefined>(undefined);
   const [started, setStarted] = useState<Check | null>(null);
   const busy = started?.revision === reviewRevision;
-  const blocked = held.has(url.trim()) || url.trim() === uncertainUrl;
+  function isBlocked(value: string) {
+    const key = pasteKey(value);
+    return held.has(key) || (uncertainUrl !== undefined && pasteKey(uncertainUrl) === key);
+  }
+  const blocked = isBlocked(url.trim());
+  const [syncFailed, setSyncFailed] = useState(false);
   const input = useRef<HTMLInputElement>(null);
 
   // Ctrl+L focuses and selects the link field from anywhere in the window.
@@ -87,17 +94,17 @@ export function UrlBar({ defaultQuality, draft, setDraft, onProbed, onProbeStart
     return () => window.removeEventListener('keydown', onKey);
   }, [shortcutEnabled]);
 
-  async function submit(e: { preventDefault(): void }) {
-    e.preventDefault();
-    const value = url.trim();
-    if (!shortcutEnabled || busy || blocked || running.current?.revision === reviewRevision || value === '') return;
+  async function submit(saved?: string) {
+    const value = saved ?? url.trim();
+    if (!shortcutEnabled || busy || isBlocked(value) || running.current?.revision === reviewRevision || value === '') return;
+    setSyncFailed(false);
     // A cancelled probe can still settle after a newer submit.
     const token = onProbeStart();
     const owner = { token, revision: reviewRevision, video: videoId(value) !== null };
     preference.current = undefined;
     running.current = owner;
     setStarted(owner);
-    if (failure !== null) setDraft((current) => ({ ...current, failure: null }));
+    if (!saved && failure !== null) setDraft((current) => ({ ...current, failure: null }));
     let res: Result<ProbeResult> | null;
     let relevant: boolean;
     try {
@@ -113,12 +120,17 @@ export function UrlBar({ defaultQuality, draft, setDraft, onProbed, onProbeStart
       relevant = current && onProbeEnd(token);
     }
     if (!relevant) return;
+    if (saved && (!res?.ok || res.value.kind !== 'playlist')) {
+      setSyncFailed(true);
+      return;
+    }
     if (res === null || !res.ok) {
       setDraft((current) => settleDraft(current, revision, res ?? 'rejected'));
       return;
     }
+    if (saved) savedPlaylists.check(saved, res.value);
     // A newer edit protects the text, but only App can decide whether to open the dialog.
-    if (onProbed(value, res.value, token, res.value.kind === 'media' ? preference.current : undefined)) setDraft((current) => settleDraft(current, revision, 'accepted'));
+    if (onProbed(value, res.value, token, res.value.kind === 'media' ? preference.current : undefined)) setDraft((current) => saved ? current : settleDraft(current, revision, 'accepted'));
   }
 
   function cancel() {
@@ -132,7 +144,7 @@ export function UrlBar({ defaultQuality, draft, setDraft, onProbed, onProbeStart
 
   return (
     <header className="urlbar">
-      <form onSubmit={(e) => void submit(e)}>
+      <form onSubmit={(e) => { e.preventDefault(); void submit(); }}>
         <Icon name="link" size={19} />
         <input
           ref={input}
@@ -152,6 +164,7 @@ export function UrlBar({ defaultQuality, draft, setDraft, onProbed, onProbeStart
           }}
           onChange={(e) => {
             const text = e.target.value;
+            setSyncFailed(false);
             setDraft((current) => editDraft(current, text));
           }}
           aria-keyshortcuts="Control+L"
@@ -160,6 +173,7 @@ export function UrlBar({ defaultQuality, draft, setDraft, onProbed, onProbeStart
         />
         {/* A key name, the same in both languages, so not a dictionary entry. */}
         <kbd aria-hidden="true">Ctrl+L</kbd>
+        <SavedPlaylists disabled={busy || !shortcutEnabled} blocked={isBlocked} check={value => void submit(value)} />
         {resumeReview && <button type="button" className="paste-resume" onClick={resumeReview}>
           <Icon name="stack" />{S.paste.resume}
         </button>}
@@ -167,6 +181,8 @@ export function UrlBar({ defaultQuality, draft, setDraft, onProbed, onProbeStart
           {!busy && <Icon name="plus" size={18} />}{busy ? S.checking : S.add}
         </button>
       </form>
+      <SyncNotice />
+      {syncFailed && <p className="error" role="alert">{S.playlistSync.unavailable}</p>}
       {started && busy && (
         <ProbePreview key={started.token} token={started.token} cancel={cancel} active={shortcutEnabled}
           defaultQuality={started.video ? defaultQuality : null}

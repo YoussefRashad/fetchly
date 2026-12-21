@@ -51,10 +51,22 @@ describe('previewFolder', () => {
     await api.handoffShown('live');
     for (let i = 0; i < 2; i++) {
       expect(await api.previewFolder(request)).toEqual({
-        ok: true, value: { dir: 'D:\\Media', ruleIndex: 1, matched: { kind: 'host', value: 'files.example.com' }, child: '100 Hits', askEveryTime: false },
+        ok: true, value: { dir: 'D:\\Media', ruleIndex: 1, matched: { kind: 'host', value: 'files.example.com' }, child: '100% Hits', askEveryTime: false },
       });
     }
     expect(await api.previewFolder({ ...request, handoffId: 'expired' })).toMatchObject({ ok: false, code: 'linkProblem' });
+    expect(api.effects).not.toHaveBeenCalled();
+  });
+
+  it('ignores channel metadata supplied over an acknowledged browser offer', async () => {
+    const api = setup();
+    const channelId = 'UCAbcdefghijklmnopqr_01A';
+    api.settings.folderRules.unshift({ enabled: true, kind: 'channel', value: channelId, dir: 'Z:\\Channel' });
+    const probe = { kind: 'media', channelId, title: 'Clip', thumbnail: null, heights: [] };
+    const link = { url: 'https://www.youtube.com/watch?v=abcdefghijk', probe };
+    expect(await api.previewFolder(link)).toMatchObject({ ok: true, value: { dir: 'Z:\\Channel' } });
+    await api.handoffShown('live');
+    expect(await api.previewFolder({ ...link, handoffId: 'live' })).toMatchObject({ ok: true, value: { dir: 'D:\\Media' } });
     expect(api.effects).not.toHaveBeenCalled();
   });
 

@@ -51,6 +51,10 @@ export async function qaSettings(check) {
       await page.keyboard.press('Shift+Tab');
       await panel.locator('.primary:focus').waitFor();
       await page.keyboard.press('Tab');
+      await panel.locator('[data-target=appearance]:focus').waitFor();
+      await page.keyboard.press('Enter');
+      await panel.locator('[data-section=appearance]:focus').waitFor();
+      await page.keyboard.press('Tab');
       assert.ok(await panel.locator('select').first().evaluate(el => el.matches(':focus')));
       await text(page, 0).fill('C:\\Discard');
       const limits = drawer(page).locator('.limit-presets button');
@@ -127,11 +131,11 @@ export async function qaSettings(check) {
         };
       });
       await open(page);
-      const theme = drawer(page).locator('select').nth(1);
-      await theme.selectOption('dark');
+      const theme = drawer(page).locator('.theme-options');
+      await theme.locator('[data-theme=dark]').click();
       await alert(page).filter({ hasText: ar ? 'تعذّرت معاينة المظهر' : 'Couldn’t preview this theme' }).waitFor();
       assert.equal(await drawer(page).locator('.appearance-preview').count(), 0);
-      await theme.selectOption('system');
+      await theme.locator('[data-theme=system]').click();
       await drawer(page).locator('.appearance-preview').waitFor();
       assert.equal(await alert(page).count(), 0);
       await button(page, 'Cancel changes', 'إلغاء التغييرات').click();
@@ -204,7 +208,7 @@ export async function qaSettings(check) {
     });
 
     await run('Downloads default quality saves every video ceiling, both audio formats and Best', async page => {
-      const quality = drawer(page).locator('select').nth(2);
+      const quality = drawer(page).locator('select').nth(1);
       const choices = [
         ...[2160, 1440, 1080, 720, 480, 360].map(height => ['max:' + height, { kind: 'max', height }]),
         ...['m4a', 'mp3'].map(format => ['audio:' + format, { kind: 'audio', format }]),
@@ -246,6 +250,7 @@ export async function qaSettings(check) {
       await text(page, 1).fill('ar, !');
       await reject(ar ? 'لغات الترجمة' : 'Subtitle languages');
       await text(page, 1).fill('en');
+      await drawer(page).locator('.connection-toggle').click();
       const port = drawer(page).getByRole('spinbutton').last();
       for (const [value, valid] of [['1023', false], ['1024', true], ['65535', true], ['65536', false], ['1234.5', false]]) {
         await port.fill(value);
@@ -308,7 +313,9 @@ export async function qaSettings(check) {
     await run('Browser changing port blocks pairing until the listening port is restored', async page => {
       await open(page);
       const panel = drawer(page);
-      await panel.locator('.note').filter({ hasText: '38917' }).waitFor();
+      await panel.locator('.note').filter({ hasText: ar ? 'جاهز للاتصال' : 'Ready to connect' }).waitFor();
+      assert.doesNotMatch(await panel.innerText(), /38917/);
+      await panel.locator('.connection-toggle').click();
       assert.ok(await pair(page).isEnabled());
       const port = drawer(page).getByRole('spinbutton').last();
       const hint = panel.getByText(ar ? 'احفظ المنفذ الجديد' : 'Save the new port first');
@@ -389,214 +396,101 @@ export async function qaSettings(check) {
       assert.ok(await pair(page).isEnabled());
     });
 
-    await run('Manual updates, badge, cancellation, verified save and component maintenance', async page => {
-      await page.evaluate(() => {
-        window.fixture.downloads = 0;
-        window.fixture.updates = 0;
-        window.fetchly.checkUpdates = async () => ({
-          ok: true, value: { installed: '0.1.0', portable: { state: 'available', version: '0.2.0' }, video: 'available' },
-        });
-        window.fetchly.downloadPortable = async () => ({ ok: true, value: ++window.fixture.downloads === 1 ? 'cancelled' : 'saved' });
-        window.fetchly.updateComponents = async () => ({ ok: true, value: ++window.fixture.updates === 1 ? 'busy' : 'updated' });
-      });
+    const update = page => drawer(page).locator('[data-update-action]');
+    const message = (page, en, arabic) => drawer(page).locator('.update-results').getByText(ar ? arabic : en).waitFor();
+    await run('Jump to each section and keep the one update button in reach', async page => {
       await open(page);
       const panel = drawer(page);
-      const action = name => panel.locator('[data-update-action="' + name + '"]');
-      const bounds = await panel.boundingBox();
-      assert.ok(ar ? bounds.x < 1 : bounds.x + bounds.width >= page.viewportSize().width - 1);
-      assert.equal(await action('portable').count(), 0);
-      await action('check').click();
-      await action('portable').waitFor();
-      assert.match(await panel.innerText(), /0\.2\.0/);
-      assert.equal(await page.evaluate(() => window.fixture.downloads), 0);
+      const button = update(page);
+      assert.equal(await button.count(), 1);
+      assert.equal(await button.innerText(), ar ? 'تحديث' : 'Update');
+      for (const name of ['folders', 'speed', 'browser', 'downloads', 'media', 'schedule', 'appearance']) {
+        await panel.locator('[data-target=' + name + ']').click();
+        await panel.locator('[data-jump=' + name + ']:focus,[data-section=' + name + ']:focus').waitFor();
+        assert.ok(await button.evaluate(el => el.getBoundingClientRect().bottom <= window.innerHeight));
+      }
+      assert.equal(await panel.locator('details,summary').count(), 0);
+      assert.ok(await panel.locator('.dialog-body').evaluate(el => el.scrollWidth <= el.clientWidth));
+    }, { width: 720, height: 480 });
+
+    await run('Update checks only on click and never displays private diagnostic data', async page => {
+      await page.evaluate(() => {
+        window.fixture.reads = 0;
+        window.fetchly.binaries = async () => { throw Error('unexpected version read'); };
+        window.fetchly.checkUpdates = async () => {
+          window.fixture.reads++;
+          return { ok: true, value: { portable: { state: 'empty' }, support: false, incomplete: false } };
+        };
+      });
+      await open(page);
+      assert.equal(await page.evaluate(() => window.fixture.reads), 0);
+      await update(page).click();
+      await message(page, 'No updates available', 'لا توجد تحديثات متاحة');
+      assert.equal(await page.evaluate(() => window.fixture.reads), 1);
+      assert.doesNotMatch(await drawer(page).innerText(), /GitHub|ffmpeg|yt-dlp|aria2|Technical details|تفاصيل تقنية/iu);
+    });
+
+    await run('One click applies support, handles a cancelled folder and keeps the badge until saved', async page => {
+      await page.evaluate(() => {
+        const calls = window.fixture.actions = [];
+        window.fetchly.checkUpdates = async () => {
+          calls.push('check');
+          return { ok: true, value: { portable: { state: 'available', version: 'QA-private' }, support: calls.length === 1, incomplete: false } };
+        };
+        window.fetchly.updateComponents = async () => { calls.push('support'); return { ok: true, value: 'updated' }; };
+        window.fetchly.downloadPortable = async () => { calls.push('save'); return { ok: true, value: calls.length === 3 ? 'cancelled' : 'saved' }; };
+      });
+      await open(page);
+      await update(page).click();
+      await message(page, 'New copy not saved', 'لم تُحفظ النسخة الجديدة');
       await close(page).click();
       await page.locator('.rail-settings[data-update]').click();
-      await panel.locator('h3[data-section=tools]:focus').waitFor();
-      await action('portable').click();
-      await panel.getByText(ar ? 'لم يُحفظ أي ملف.' : 'No file saved.').waitFor();
-      await action('portable').click();
-      await action('portable').waitFor({ state: 'detached' });
-      await panel.getByText(ar ? 'تم التحقق من النسخة وحفظها' : 'Verified and saved').waitFor();
-      await action('components').click();
-      await panel.getByText(ar ? 'انتظر انتهاء التنزيلات' : 'Wait for active downloads').waitFor();
-      await action('components').click();
-      await panel.getByText(ar ? 'اكتمل فحص المكوّنات.' : 'Component checks finished.').waitFor();
+      await drawer(page).locator('h3[data-section=tools]:focus').waitFor();
+      await update(page).click();
+      await message(page, 'New copy saved', 'تم حفظ النسخة الجديدة');
       assert.equal(await page.locator('.rail-settings[data-update]').count(), 0);
-      assert.equal(await page.evaluate(() => window.fixture.updates), 2);
-    }, { width: 720, height: 480 });
-    await run('Unpublished and offline checks never offer a download', async page => {
-      await page.evaluate(() => {
-        window.fixture.checks = 0;
-        window.fetchly.checkUpdates = async () => {
-          if (++window.fixture.checks > 1) throw Error('SYNTHETIC_IPC_EXCEPTION');
-          return { ok: true, value: { installed: '0.1.0', portable: { state: 'empty' }, video: 'unknown' } };
-        };
-      });
-      await open(page);
-      const panel = drawer(page);
-      const checkUpdates = panel.locator('[data-update-action=check]');
-      await checkUpdates.click();
-      await panel.getByText(ar ? 'لا يوجد إصدار مستقر منشور بعد.' : 'No stable release yet.').waitFor();
-      await checkUpdates.click();
-      await panel.getByText(ar ? 'تعذّر التحقق من أحدث إصدار' : 'Couldn’t verify the latest Fetchly release.').waitFor();
-      assert.equal(await panel.locator('[data-update-action=portable]').count(), 0);
-      assert.equal(await page.locator('.rail-settings[data-update]').count(), 0);
+      assert.deepEqual(await page.evaluate(() => window.fixture.actions), ['check', 'support', 'save', 'check', 'save']);
+      assert.doesNotMatch(await drawer(page).innerText(), /QA-private/);
     });
-    await run('Video support update survives closing and reopening Settings', async page => {
+
+    await run('Busy update survives closing and reopening, then shows partial results', async page => {
       await page.evaluate(() => {
         window.fixture.updates = 0;
-        window.fetchly.checkUpdates = async () => ({
-          ok: true, value: { installed: '0.1.0', portable: { state: 'current' }, video: 'available' },
-        });
-        let version = 'QA-old';
-        window.fetchly.binaries = async () => [{ name: 'yt-dlp', installed: true, version }];
-        window.fetchly.updateYtDlp = async () => {
+        window.fetchly.checkUpdates = async () => ({ ok: true, value: { portable: { state: 'unknown' }, support: true, incomplete: true } });
+        window.fetchly.updateComponents = async () => {
           window.fixture.updates++;
-          await new Promise(resolve => { window.fixture.finishUpdate = resolve; });
-          return { ok: true, value: (version = 'QA-new') };
+          return new Promise(resolve => { window.fixture.releaseUpdate = () => resolve({ ok: true, value: 'updated' }); });
         };
       });
       await open(page);
-      const panel = drawer(page);
-      await panel.locator('[data-update-action=check]').click();
-      await page.locator('.rail-settings[data-update]').waitFor({ state: 'attached' });
-      await button(page, 'Update video support', 'تحديث دعم الفيديو').click();
+      await update(page).click();
       await close(page).click();
-      await closed(page);
       await open(page);
-      assert.ok(await button(page, 'Updating…', 'جارٍ التحديث…').isDisabled());
-      assert.ok(await panel.locator('[data-update-action=components]').isDisabled());
-      await page.evaluate(() => window.fixture.finishUpdate());
-      await panel.getByText(ar ? 'دعم الفيديو جاهز.' : 'Video support is ready.').waitFor();
-      assert.equal(await page.locator('.rail-settings[data-update]').count(), 0);
-      await panel.locator('.update-details summary').click();
-      await panel.locator('.tools').getByText('QA-new').waitFor();
+      assert.ok(await update(page).isDisabled());
+      await page.evaluate(() => window.fixture.installProgress('ffmpeg', 42));
+      await drawer(page).getByText('42%').waitFor();
+      assert.doesNotMatch(await drawer(page).innerText(), /ffmpeg/);
+      await page.evaluate(() => window.fixture.releaseUpdate());
+      await message(page, 'Some checks couldn’t finish', 'تعذّر إكمال بعض الفحوصات');
       assert.equal(await page.evaluate(() => window.fixture.updates), 1);
+      assert.ok(await update(page).isEnabled());
     });
 
-    await run('Partial maintenance and denied update calls show actionable results', async page => {
+    await run('Check failure and active downloads leave Update usable', async page => {
       await page.evaluate(() => {
-        const denied = { ok: false, code: 'badRequest', error: 'SYNTHETIC_IPC_EXCEPTION' };
-        window.fixture.checks = 0;
-        window.fixture.maintenance = 0;
-        window.fetchly.checkUpdates = async () => ++window.fixture.checks === 1 ? denied : ({
-          ok: true, value: { installed: '0.1.0', portable: { state: 'available', version: '0.2.0' }, video: 'available' },
-        });
-        window.fetchly.downloadPortable = async () => denied;
-        window.fetchly.updateComponents = async () => ++window.fixture.maintenance === 1 ? denied : { ok: true, value: 'failed' };
-      });
-      await open(page);
-      const panel = drawer(page);
-      const action = name => panel.locator('[data-update-action="' + name + '"]');
-      await action('check').click();
-      await panel.getByText(ar ? 'تعذّر التحقق من أحدث إصدار' : 'Couldn’t verify the latest Fetchly release.').waitFor();
-      await action('check').click();
-      await action('portable').click();
-      await panel.getByText(ar ? 'نسختك لم تتغيّر.' : 'Your copy is unchanged.').waitFor();
-      for (let i = 0; i < 2; i++) {
-        await action('components').click();
-        await panel.getByText(ar ? 'تعذّر تحديث بعض المكوّنات' : 'Some components couldn’t be updated').waitFor();
-        await panel.getByText(ar ? 'تعذّر التحقق من دعم الفيديو.' : 'Couldn’t check video support.').waitFor();
-        assert.ok(await action('portable').isEnabled());
-        if (i === 0) await action('check').click();
-      }
-    });
-
-    await run('Hide technical versions and offer a manual video support update', async page => {
-      await page.evaluate(() => {
-        window.fixture.updates = 0;
-        window.fetchly.binaries = async () => ['yt-dlp', 'ffmpeg', 'aria2c'].map(name =>
-          ({ name, installed: true, version: 'QA-PRIVATE-VERSION' }));
-        window.fetchly.updateYtDlp = async () => {
-          window.fixture.updates++;
-          return { ok: true, value: 'QA-PRIVATE-VERSION' };
+        let first = true;
+        window.fetchly.checkUpdates = async () => {
+          if (first) { first = false; throw Error('SYNTHETIC_IPC_EXCEPTION'); }
+          return { ok: true, value: { portable: { state: 'current' }, support: true, incomplete: false } };
         };
+        window.fetchly.updateComponents = async () => ({ ok: true, value: 'busy' });
       });
       await open(page);
-      const panel = drawer(page);
-      await panel.locator('.tools li').first().waitFor({ state: 'attached' });
-      assert.doesNotMatch(await panel.innerText(), /yt-dlp|ffmpeg|aria2c|QA-PRIVATE-VERSION/);
-      assert.equal(await page.evaluate(() => window.fixture.updates), 0);
-      await button(page, 'Update video support', 'تحديث دعم الفيديو').click();
-      await panel.getByText(ar ? 'دعم الفيديو جاهز.' : 'Video support is ready.').waitFor();
-      assert.equal(await page.evaluate(() => window.fixture.updates), 1);
-      assert.doesNotMatch(await panel.innerText(), /yt-dlp|ffmpeg|aria2c|QA-PRIVATE-VERSION/);
-      await panel.locator('details summary').last().press('Enter');
-      assert.equal(await panel.locator('.tools li:visible').count(), 3);
-    });
-    await run('One unreadable tool keeps healthy versions and recovers on a read-only refresh', async page => {
-      await page.evaluate(() => {
-        window.fixture.repaired = false;
-        window.fixture.updates = 0;
-        window.fetchly.binaries = async () => [
-          { name: 'yt-dlp', installed: true, version: '2026.11.18' },
-          { name: 'ffmpeg', installed: true, version: 'ffmpeg version 8.0' },
-          { name: 'aria2c', installed: true, version: window.fixture.repaired ? 'aria2 version 1.37.0' : null },
-        ];
-        window.fetchly.updateYtDlp = async () => {
-          window.fixture.updates++;
-          return { ok: true, value: 'unknown' };
-        };
-      });
-      await open(page);
-      await drawer(page).locator('.update-details summary').click();
-      const tools = drawer(page).locator('.tools li');
-      const refresh = button(page, 'Refresh versions', 'تحديث قائمة الإصدارات');
-      await refresh.waitFor();
-      assert.deepEqual(await tools.locator('span').allTextContents(), [
-        '2026.11.18', 'ffmpeg version 8.0', ar ? 'تعذّرت قراءة الإصدار. تحقّق من الأداة ثم حدّث القائمة.' :
-          'Couldn’t read the version. Check the tool and refresh the list.',
-      ]);
-      assert.equal(await alert(page).count(), 0);
-      await page.evaluate(() => { window.fixture.repaired = true; });
-      await refresh.click();
-      await tools.filter({ hasText: 'aria2 version 1.37.0' }).waitFor();
-      assert.equal(await refresh.count(), 0);
-      assert.equal(await page.evaluate(() => window.fixture.updates), 0);
-      await button(page, 'Update video support', 'تحديث دعم الفيديو').click();
-      await alert(page).filter({ hasText: ar ? 'تعذّر التأكد من التحديث' : 'Couldn’t confirm the update' }).waitFor();
-      assert.equal(await drawer(page).getByText(/unknown/u).count(), 0);
-    });
-
-    await run('Tools installed and absent versions, Update busy, failure and retry', async page => {
-      await page.evaluate(() => {
-        let version = 'QA-1';
-        window.fixture.updates = 0;
-        window.fetchly.binaries = async () => [
-          { name: 'yt-dlp', installed: true, version },
-          { name: 'ffmpeg', installed: false, version: null },
-          { name: 'aria2c', installed: true, version: 'QA-aria' },
-        ];
-        window.fetchly.updateYtDlp = async () => {
-          if (++window.fixture.updates === 1) {
-            await new Promise(resolve => { window.fixture.release = resolve; });
-            return { ok: false, code: 'toolsStarting', error: 'SYNTHETIC_IPC_EXCEPTION' };
-          }
-          version = 'QA-2';
-          return { ok: true, value: version };
-        };
-      });
-      await open(page);
-      const panel = drawer(page);
-      await panel.getByText(ar ? 'بعض مكوّنات التنزيل غير مثبّتة' : 'Some download components are missing').waitFor();
-      await panel.locator('.update-details summary').click();
-      const tools = panel.locator('.tools li');
-      await tools.filter({ hasText: 'QA-1' }).waitFor();
-      assert.deepEqual(await tools.locator('strong').allTextContents(), ['yt-dlp', 'ffmpeg', 'aria2c']);
-      assert.deepEqual(await tools.locator('span').allTextContents(), ['QA-1', ar ? 'غير مثبّتة' : 'not installed', 'QA-aria']);
-      const update = button(page, 'Update video support', 'تحديث دعم الفيديو');
-      await update.click();
-      assert.ok(await button(page, 'Updating…', 'جارٍ التحديث…').isDisabled());
-      await page.evaluate(() => window.fixture.release());
-      const error = panel.getByText(ar ? 'ما زال تشغيل أدوات التنزيل' : 'The download tools are still starting');
-      await error.waitFor();
-      assert.equal(await tools.filter({ hasText: 'QA-1' }).count(), 1);
-      await update.click();
-      await tools.filter({ hasText: 'QA-2' }).waitFor();
-      await panel.getByText(ar ? 'دعم الفيديو جاهز.' : 'Video support is ready.').waitFor();
-      assert.equal(await error.count(), 0);
-      assert.ok(await update.isEnabled());
-      assert.equal(await page.evaluate(() => window.fixture.updates), 2);
+      await update(page).click();
+      await message(page, 'Couldn’t check everything', 'تعذّر إكمال الفحص');
+      await update(page).click();
+      await message(page, 'Wait for downloads', 'انتظر انتهاء التنزيلات');
+      assert.ok(await update(page).isEnabled());
     });
   }
 }

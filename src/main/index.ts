@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { closeSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, rmSync, statSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
-import { app, BrowserWindow, dialog, ipcMain, powerMonitor, screen, shell, type MessageBoxOptions, type Tray } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, powerMonitor, protocol, screen, shell, type MessageBoxOptions, type Tray } from 'electron';
 import { resolveLang, type Lang } from '../shared/i18n';
 import type { AppStatus, Settings } from '../shared/types';
 import { applyTheme, followThemeBackground, windowBackground } from './appearance';
@@ -24,6 +24,8 @@ import { createOneShot } from './logins/oneShot';
 import { a5Extras, killThenSweep, resolverProbe } from './logins/wiring';
 import { desktopProbePrefix } from './linkChecks';
 import { probeUrl, validateUrl } from './probe';
+import { createMediaTasks } from './mediaTasks';
+import { findPageMedia, validateMediaTargets } from './pageMedia';
 import { createQueueLifecycle } from './queueLifecycle';
 import { createScheduleMonitor } from './schedule';
 import { a3Routes } from './server/handoffRoutes';
@@ -39,11 +41,20 @@ import { ToolGate } from './toolGate';
 import { goneIfCurrent, showRecovered } from './windowRecovery';
 import { createWorkFolder, isWorkFolder } from './workFolder';
 
+import { createVideoPlayback } from './videoPlayback';
+
+// Only the media loader needs this scheme. Keep fetch, service workers and CSP bypass disabled.
+protocol.registerSchemesAsPrivileged([{
+  scheme: 'fetchly-video', privileges: { standard: true, secure: true, stream: true },
+}]);
+
+let stopVideo: (() => void) | undefined;
 let win: BrowserWindow | null = null;
 let tray: Tray | null = null;
 /** Starts the tools and owns the queue; null until main() ran. */
 let host: EngineHost<Queue> | null = null;
 let quitting = false;
+let stopMedia: (() => Promise<void>) | undefined;
 let stopSchedule: (() => void) | undefined;
 let stopInstalls: (() => Promise<void>) | undefined;
 let restoreSavedTheme: (() => void) | null = null;
@@ -58,6 +69,7 @@ const dock = createDockWindow(
   () => win,
   bounds => screen.getDisplayMatching(bounds).workArea,
   state => {
+    if (state.mode !== 'expanded') stopVideo?.();
     if (win && !win.isDestroyed() && !win.webContents.isCrashed()) send('fetchly:dock', state);
   },
 );
@@ -88,6 +100,7 @@ function createWindow(): BrowserWindow {
   w.webContents.on('will-navigate', (e) => e.preventDefault());
   w.webContents.on('did-start-navigation', (event) => {
     if (win === w && event.isMainFrame && !event.isSameDocument) {
+      void stopMedia?.();
       restoreSavedTheme?.();
       dock.recover();
     }
@@ -97,6 +110,7 @@ function createWindow(): BrowserWindow {
   const gone = (): void => {
     restoreSavedTheme?.();
     dock.recover();
+    void stopMedia?.();
     handoff?.windowGone();
   };
   w.webContents.on('render-process-gone', goneIfCurrent(() => win, w, gone));
@@ -108,6 +122,7 @@ function createWindow(): BrowserWindow {
   w.on('close', (e) => {
     if (quitting) return;
     e.preventDefault();
+    stopVideo?.();
     w.hide();
   });
 
@@ -307,23 +322,52 @@ async function main(): Promise<void> {
     const picked = await dialog.showOpenDialog(win, { properties: ['openDirectory', 'createDirectory'] });
     return picked.canceled ? null : (picked.filePaths[0] ?? null);
   };
+  const playback = createVideoPlayback({
+    jobs: () => engines.queue()?.snapshot().jobs ?? [],
+    userData, tmpDir,
+  });
+  stopVideo = playback.clear;
+  protocol.handle('fetchly-video', request => {
+    if (quitting || !win || win.isDestroyed() || dock.state().mode !== 'expanded') {
+      return new Response(null, { status: 404 });
+    }
+    return playback.handle(request);
+  });
+  const media = createMediaTasks({
+    ready: () => !quitting && engines.status().state === 'ready',
+    jobs: () => engines.queue()?.snapshot().jobs ?? [],
+    settings: () => settings,
+    canStart: () => schedule.status().startsAllowed,
+    reserveRemote: () => quitting ? null : engines.queue()?.reserveRemote() ?? null,
+    find: findPageMedia,
+    validate: validateMediaTargets,
+    runtime: {
+      ffmpeg: binaries.path('ffmpeg'),
+      reservesPath: path => engines.queue()?.reservesPath(path) ?? true,
+    },
+    progress: (id, pct) => send('fetchly:mediaProgress', id, pct),
+    shared: fn => tools.shared(fn),
+    pickFolder, userData, tmpDir, getWorkFolder,
+    reveal: path => shell.showItemInFolder(path),
+  });
+  stopMedia = media.reset;
   const idle = () => {
     const queue = engines.queue();
-    return !quitting && !!queue && engines.status().state === 'ready' &&
+    return !quitting && !media.busy() && !!queue && engines.status().state === 'ready' &&
       !queue.snapshot().jobs.some(j => ['queued', 'probing', 'downloading', 'merging'].includes(j.state));
   };
   const handlers: Handlers = createHandlers({
+    playback,
+    mediaTask: media.run,
     dock,
     updates: updateActions({
-      installed: app.getVersion(),
       portable: portableUpdates(app.getVersion()),
-      video: () => tools.shared(() => binaries.checkVideoUpdate()),
+      support: () => tools.shared(() => binaries.checkSupport()),
       folder: pickFolder,
       // Keep startup cleanup out, but do not put link probes behind large asset downloads.
-      maintain: () => tools.shared(async () => {
+      maintain: selected => tools.shared(async () => {
         try {
-          await binaries.updateComponents(idle);
-          return 'updated';
+          return await binaries.updateComponents(idle, selected, (name, pct) => send('fetchly:installProgress', name, pct));
         } catch (error) {
           return error instanceof MaintenanceBusy ? 'busy' : 'failed';
         }
@@ -436,6 +480,7 @@ if (!app.requestSingleInstanceLock()) {
   app.on('before-quit', (event) => {
     if (quitting) return;
     quitting = true;
+    stopVideo?.();
     stopSchedule?.();
     event.preventDefault();
     // R2-7: the browser server stops first (its listener closes before stop() returns its promise), so no
@@ -444,6 +489,7 @@ if (!app.requestSingleInstanceLock()) {
     flushPairings?.();
     // No hand-off can arrive now. A running probe is aborted (its tree kill outlives the app) and not awaited.
     handoff?.quit();
+    const mediaStopped = stopMedia?.();
     const installsStopped = stopInstalls?.();
     const cap = new Promise<void>((r) => setTimeout(r, 5000));
     const tidy = (async () => {
@@ -454,6 +500,6 @@ if (!app.requestSingleInstanceLock()) {
         await host?.daemon()?.stop();
       }
     })().catch(() => undefined);
-    void Promise.race([Promise.all([tidy, installsStopped]), cap]).then(() => app.exit(0));
+    void Promise.race([Promise.all([tidy, installsStopped, mediaStopped]), cap]).then(() => app.exit(0));
   });
 }

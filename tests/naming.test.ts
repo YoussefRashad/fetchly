@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { dirKey, folderName, freeName, itemBaseName, nameConflicts, sanitizeFileName, sanitizeName } from '../src/main/naming';
-import { isSpelledAsIs } from '../src/main/reservedDir';
+import { isFixedDir } from '../src/main/reservedDir';
 
 describe('sanitizeName', () => {
   it.each(['COM¹', 'com².mp4', 'COM³ .log', 'lpt¹', 'LPT².pdf', 'lpt³.x.y'])('escapes the Windows device %s', name => {
@@ -70,14 +70,15 @@ describe('sanitizeName', () => {
 
 describe('folderName', () => {
   it.each([
-    ['100% Hits', '100 Hits'], ['$5 deals', '5 deals'], ['a$b%c', 'a b c'],
-    ['~home', '_home'], [' %~me', '_me'], ['a\u0085', 'a'], ['a\u0085b', 'a b'],
-    ['tmp', 'tmp'], ['CON.txt', '_CON.txt'], ['mix... ', 'mix'], ['', 'untitled'], ['%$/?', 'untitled'],
-    ['one/two\\three', 'one two three'], ['a'.repeat(149) + '%more', 'a'.repeat(149)],
+    ['100% Hits', '100% Hits'], ['$5 deals', '$5 deals'], ['a$b%c', 'a$b%c'],
+    ['${HOME}', '_{HOME}'], ['${', '_{'], ['%PATH%', '%PATH%'],
+    ['~home', '_home'], [' %~me', '%~me'], ['a\u0085', 'a'], ['a\u0085b', 'a b'],
+    ['tmp', 'tmp'], ['CON.txt', '_CON.txt'], ['mix... ', 'mix'], ['', 'untitled'], ['%$/?', '%$'],
+    ['one/two\\three', 'one two three'], ['a'.repeat(149) + '%more', 'a'.repeat(149) + '%'],
   ])('turns %j into a single folder the engine preserves', (title, expected) => {
     const name = folderName(title);
     expect(name).toBe(expected);
-    expect(isSpelledAsIs(name)).toBe(true);
+    expect(isFixedDir('D:\\media\\' + name)).toBe(true);
   });
 });
 

@@ -1,12 +1,14 @@
 import type { Job, Snapshot } from '../../../shared/types';
 import type { CommandEvent } from '../queueCommand';
 import type { FinishedEvent } from './finished';
+import type { Studio } from './studio';
 
-export type Cue = 'finish' | 'pause' | 'resume';
+export const cues = ['pause', 'resume', 'finish'] as const;
+export type Cue = (typeof cues)[number];
 
 export interface SoundSink {
   resume(): Promise<void>;
-  play(cue: Cue): void | Promise<void>;
+  play(cue: Cue, previewPack?: Studio['pack']): void | Promise<void>;
   stop(): void;
   dispose(): void;
 }
@@ -84,6 +86,8 @@ function observe(intent: Intent, prev: Map<string, Job>, next: Map<string, Job>)
 export class SoundSession {
   private mode: 'muted' | 'unlocking' | 'enabled' | 'disposed' = 'muted';
   private generation = 0;
+  private previewId = 0;
+  private previewing = false;
   private burst: Cancel | null = null;
   private readonly intents = new Map<Command, Intent>();
 
@@ -97,6 +101,8 @@ export class SoundSession {
 
   private clear(): void {
     this.generation++;
+    this.previewId++;
+    this.previewing = false;
     this.burst?.();
     this.burst = null;
     for (const intent of this.intents.values()) intent.cancelExpiry();
@@ -146,6 +152,27 @@ export class SoundSession {
     return false;
   }
 
+  endPreview(): void {
+    this.previewId++;
+    if (this.previewing) this.sink.stop();
+    this.previewing = false;
+  }
+
+  /** Only the explicit session toggle may unlock audio. A preview never changes transfer intents. */
+  async preview(cue: Cue, pack: Studio['pack']): Promise<void> {
+    if (!this.ready()) return;
+    this.endPreview();
+    const id = this.previewId;
+    try {
+      await this.sink.resume();
+      if (id !== this.previewId || !this.ready()) return;
+      this.previewing = true;
+      await this.sink.play(cue, pack);
+    } catch {
+      if (id === this.previewId) this.mute(true);
+    }
+  }
+
   private async play(cue: Cue, command?: Command): Promise<void> {
     const generation = this.generation;
     try {
@@ -162,6 +189,7 @@ export class SoundSession {
         }
         this.drop(command);
       }
+      this.endPreview();
       await this.sink.play(cue);
     } catch {
       if (generation === this.generation) this.mute(true);

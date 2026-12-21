@@ -4,7 +4,18 @@ import { choiceReady, editFolder, initialFolder, receiveFolder, resetFolder } fr
 const preview = { dir: 'D:\\Suggested', ruleIndex: null, matched: null, child: 'Series' };
 
 describe('a folder choice belongs to a single Add sheet', () => {
-  it.each(['D:\\100%', 'C:\\cost$3\\ملفات', 'D:\\%TEMP%'])('blocks confirmation until the destination %s is corrected', dir => {
+  it.each(['D:\\100%', 'C:\\cost$3\\ملفات', 'D:\\%TEMP%', 'D:\\$HOME\\$$%'])('keeps %s literal for suggestions, typed paths and Browse', dir => {
+    const suggested = receiveFolder(initialFolder(), { ...preview, dir });
+    expect(choiceReady(suggested, false)).toBe(true);
+    expect(choiceReady(suggested, true)).toBe(false);
+    expect(choiceReady(editFolder(suggested, dir), false)).toBe(true);
+    const picked = editFolder(suggested, dir, true);
+    expect(picked.dir).toBe(dir);
+    expect(choiceReady(picked, true)).toBe(true);
+    expect(resetFolder(picked).dir).toBe(dir);
+  });
+
+  it.each(['D:\\${', 'D:\\${TEMP}\\ملفات', 'D:\\100%\\$$${var}'])('blocks confirmation until the destination %s is corrected', dir => {
     const suggested = receiveFolder(initialFolder(), { ...preview, dir });
     expect(choiceReady(suggested, false)).toBe(false);
     expect(choiceReady(editFolder(suggested, dir, true), true)).toBe(false);

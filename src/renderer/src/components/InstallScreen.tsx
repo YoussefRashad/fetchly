@@ -1,6 +1,5 @@
 import { useEffect, useState, type CSSProperties } from 'react';
 import type { BinName } from '../../../shared/types';
-import { errorText } from '../errors';
 import { installFill, installPercent } from '../model/install';
 import { S } from '../strings';
 import { LogoMark } from './LogoMark';
@@ -33,7 +32,11 @@ export function InstallScreen({ onInstalled }: Props) {
       setBusy(false);
     }
     if (res.ok) onInstalled();
-    else setError(errorText(res));
+    else {
+      const { code } = res;
+      setError(code === 'installVerification' || code === 'installSpace' || code === 'installAccess' || code === 'installEngine'
+        ? S.errors[code] : S.errors.installFailed);
+    }
   }
 
   return (

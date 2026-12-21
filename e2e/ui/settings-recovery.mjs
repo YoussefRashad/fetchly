@@ -277,46 +277,41 @@ export async function settingsRecovery(check) {
       assert.equal(await drawer(page).locator('input[type=number]').first().inputValue(), '5');
     });
 
-    await run('Tool update lost reply restores control and refreshes versions', async page => {
+    await run('Update lost reply requires an explicit retry', async page => {
       await page.evaluate(() => {
         window.fixture.updates = 0;
-        window.fetchly.binaries = async () => [{ name: 'yt-dlp', installed: true, version: 'QA-' + window.fixture.updates }];
-        window.fetchly.updateYtDlp = async () => {
+        window.fetchly.checkUpdates = async () => ({ ok: true, value: { portable: { state: 'empty' }, support: true, incomplete: false } });
+        window.fetchly.updateComponents = async () => {
           if (++window.fixture.updates === 1) throw Error('SYNTHETIC_IPC_EXCEPTION');
-          return { ok: true, value: 'QA-2' };
+          return { ok: true, value: 'updated' };
         };
       });
       await open(page);
-      const update = button(page, ar ? 'تحديث دعم الفيديو' : 'Update video support');
+      const update = drawer(page).locator('[data-update-action]');
+      const status = drawer(page).locator('.update-results');
       await update.click();
-      await expectNotice(page, ar);
-      await drawer(page).locator('.update-details summary').click();
-      await drawer(page).locator('.tools').getByText('QA-1').waitFor();
+      await status.getByText(ar ? 'تعذّر إكمال التحديث' : 'Couldn’t finish updating').waitFor();
       assert.ok(await update.isEnabled());
+      assert.equal(await page.evaluate(() => window.fixture.updates), 1);
       await update.click();
-      await drawer(page).locator('.tools').getByText('QA-2').waitFor();
-      assert.equal(await alert(page).count(), 0);
+      await status.getByText(ar ? 'اكتمل التحديث' : 'Update complete').waitFor();
+      assert.equal(await page.evaluate(() => window.fixture.updates), 2);
     });
 
-    for (const method of ['status', 'pairings', 'binaries']) {
+    for (const method of ['status', 'pairings']) {
       await run('Recover Settings read ' + method, async page => {
         await page.evaluate(method => {
           const api = window.fetchly;
           const read = api[method];
           api[method] = async () => {
             if (!window.fixture.online) throw Error('SYNTHETIC_IPC_EXCEPTION');
-            return method === 'binaries' ? [{ name: 'yt-dlp', installed: true, version: 'QA-online' }] : read();
+            return read();
           };
         }, method);
         await open(page);
         await expectNotice(page, ar);
-        if (method !== 'binaries') assert.ok(await pair(page).isDisabled());
+        assert.ok(await pair(page).isDisabled());
         await page.evaluate(() => { window.fixture.online = true; });
-        if (method === 'binaries') {
-          await button(page, ar ? 'تحديث قائمة الإصدارات' : 'Refresh versions').click();
-          await drawer(page).locator('.update-details summary').click();
-          await drawer(page).getByText('QA-online').waitFor();
-        }
         await alert(page).waitFor({ state: 'detached' });
         assert.ok(await pair(page).isEnabled());
       });

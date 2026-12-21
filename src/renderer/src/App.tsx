@@ -3,8 +3,12 @@ import { dirOf, resolveLang } from '../../shared/i18n';
 import type { AddRequest, AppStatus, HandoffOffer, Job, ProbeResult, Quality, Settings, Snapshot } from '../../shared/types';
 import { queueAnchor, restoreQueueAnchor, watchToastPlacement, type QueueAnchor } from './queueViewport';
 import { banners, type BannerAction } from './banners';
+import { FollowContext, type FollowAction } from './components/followContext';
+import { canFollow } from './model/followTransfer';
 import { useDockWindow } from './useDockWindow';
 import { usePasteBatch } from './usePasteBatch';
+import { MiniPlayer } from './components/MiniPlayer';
+import { canPlay } from '../../shared/playable';
 import { FetchlyDock } from './components/FetchlyDock';
 import { AddDialog } from './components/AddDialog';
 import { Banners } from './components/Banners';
@@ -13,6 +17,9 @@ import { deleteTarget, stillDeletable, type DeleteTarget } from './model/deleteF
 import { runQueueCommand } from './queueCommand';
 import { GroupCancelContext } from './components/groupCancelContext';
 import { InstallScreen } from './components/InstallScreen';
+import { MediaContext, MediaDialog } from './components/MediaDialog';
+import type { ToolTarget } from './model/mediaTools';
+import { Library } from './components/Library';
 import { JobList } from './components/JobList';
 import { GalleryContext } from './components/galleryContext';
 import { MotionContext } from './components/motionContext';
@@ -64,15 +71,23 @@ import {
   unmarkCancel,
   type ToastState,
 } from './model/toasts';
+import { PlaylistGroups, savedPlaylists } from './components/PlaylistSync';
+import { CommandPalette } from './components/CommandPalette';
+import { queueCommands } from './components/queueCommands';
+import { isCommandKey } from './model/commandPalette';
+import { canEdit } from './model/mediaTools';
+import { DownloadInsights, useDownloadInsights } from './components/DownloadInsights';
 import { S, setLanguage } from './strings';
 
 type Adding = { quality?: Quality; url: string; probe: ProbeResult; handoffId: string | null; batchId?: string; retry?: AddRequest };
 
 export function App() {
   const [view, setView] = useState<View>(defaults.view);
+  const [library, setLibrary] = useState(false);
+  const [editor, setEditor] = useState<ToolTarget | null>(null);
   const [motion, setMotion] = useState(defaults.motion);
   const [osReduced, setOsReduced] = useState(() => window.matchMedia('(prefers-reduced-motion: reduce)').matches);
-  const { enabled, failed, toggle, receiveSound } = useSound();
+  const { enabled, failed, toggle, receiveSound, studio } = useSound();
   const presentation: Presentation = { view, motion, sound: enabled };
   const motionState = useMemo(() => ({ motion, reduced: effectiveReduced(motion, osReduced) }), [motion, osReduced]);
   const [galleryThumbs, setGalleryThumbs] = useState(() => new Map<string, string>());
@@ -87,6 +102,7 @@ export function App() {
   }, []);
 
   function switchView(next: View) {
+    setLibrary(false);
     if (next === view) return;
     anchor.current = queueAnchor();
     setView(next);
@@ -103,6 +119,8 @@ export function App() {
   }, [view]);
 
   const [snapshot, setSnapshot] = useState<Snapshot>({ jobs: [], groups: [] });
+  const insights = useDownloadInsights(snapshot);
+  const [panel, setPanel] = useState<'commands' | 'insights' | null>(null);
   const [deletion, setDeletion] = useState<DeleteTarget | null>(null);
   const deleting = useRef(false);
   const [hasSnapshot, setHasSnapshot] = useState(false);
@@ -273,6 +291,7 @@ export function App() {
 
   const openAdding = useCallback((next: Adding) => {
     // A late link check or browser offer takes priority. Never restore a stale confirmation.
+    setPanel(null);
     setDeletion(null);
     model.current = { ...model.current, adding: { handoffId: next.handoffId } };
     setAdding(next);
@@ -310,6 +329,7 @@ export function App() {
     onProbeEnd(latestPaste(pasteTrack.current));
   }, [onProbeEnd]);
   const inspectQueue = useCallback(async () => {
+    setLibrary(false);
     setFilter('all');
     // Move focus with the user's action. A late IPC reply must never interrupt typing.
     const trigger = document.activeElement;
@@ -320,7 +340,8 @@ export function App() {
     });
     return await refresh() && !model.current.adding && !model.current.settingsOpen;
   }, [refresh]);
-  const batch = usePasteBatch({ snapshot: prevSnapshot, onProbeStart, onProbeEnd, openAdding, invalidateProbe, onInspect: inspectQueue });
+  const batch = usePasteBatch({ snapshot: prevSnapshot, onProbeStart, onProbeEnd, openAdding, invalidateProbe,
+    toolsStarting: status?.engine.state === 'starting', onInspect: inspectQueue });
   const { preempt, acceptDrop } = batch;
 
   useEffect(() => {
@@ -345,12 +366,18 @@ export function App() {
     [openAdding, preempt],
   );
 
+  // Main restores the full window before sending an offer. Keep it full until every read settles.
+  const [takingOffers, setTakingOffers] = useState(0);
   // The model needs the status, so taking waits for it. An event missed before that is recovered by the take.
   const loaded = status !== null && settings !== null && hasSnapshot;
   useEffect(() => {
     if (!loaded) return;
     // A failed take is ignored: the next event, or main's deadline, settles the hand-off.
-    const take = (): void => void window.fetchly.handoffTake().then(applyOffer, () => undefined);
+    const take = (): void => {
+      setTakingOffers(count => count + 1);
+      void window.fetchly.handoffTake().then(applyOffer, () => undefined)
+        .finally(() => setTakingOffers(count => count - 1));
+    };
     const stopHandoff = window.fetchly.onHandoff(take);
     take();
     return stopHandoff;
@@ -438,8 +465,45 @@ export function App() {
 
   // While a dialog is open the rail and the frame are inert: Tab and clicks cannot reach the list, the strip, the banners
   // or the rail behind it.
-  const dialogOpen = settingsAt !== null || adding !== null || batch.visible || deletion !== null;
-  const toastAction = useToastActions(snapshot, filter, setFilter, setMessage, dialogOpen || docked);
+  const dialogOpen = settingsAt !== null || adding !== null || batch.visible || deletion !== null || editor !== null || panel !== null;
+  const dockDisabled = takingOffers > 0 || dialogOpen || pastedProbe || dock.moving || saveLocked || !!drop || docked;
+  const canOpen = loaded && status?.engine.state !== 'notInstalled' && !dockDisabled;
+  useEffect(() => {
+    if (!canOpen) return;
+    const shortcut = (e: KeyboardEvent) => {
+      if (!isCommandKey(e, library) || model.current.adding) return;
+      e.preventDefault();
+      setPanel('commands');
+    };
+    window.addEventListener('keydown', shortcut);
+    return () => window.removeEventListener('keydown', shortcut);
+  }, [canOpen, library]);
+  const afterClose = useRef<'link' | 'saved' | null>(null);
+  useEffect(() => {
+    const action = afterClose.current;
+    afterClose.current = null;
+    if (!action || !canOpen || model.current.adding) return;
+    if (action === 'saved') {
+      const button = document.querySelector<HTMLButtonElement>('.urlbar button[data-sync="saved"]:enabled');
+      button?.focus();
+      if (button?.getAttribute('aria-expanded') === 'false') button.click();
+    } else {
+      const input = document.querySelector<HTMLInputElement>('.urlbar input');
+      input?.focus();
+      input?.select();
+    }
+  }, [panel, canOpen]);
+  const entry = useRef<FollowAction | null>(null);
+  useLayoutEffect(() => {
+    entry.current = dockDisabled ? null : (id, opener, action) => {
+      const job = prevSnapshot.current.jobs.find(row => row.id === id);
+      if (!job || !(action === 'play' ? canPlay(job) : canFollow(job)) || model.current.adding) return;
+      batch.interruptInspection();
+      void dock.move(action === 'play' ? 'expanded' : 'compact', { id, opener, action });
+    };
+  });
+  const follow = useCallback<FollowAction>((id, opener, action) => entry.current?.(id, opener, action), []);
+  const toastAction = useToastActions(snapshot, filter, setFilter, setMessage, dialogOpen || docked, () => setLibrary(false));
   const requestSettings = (section: SettingsSection | null) => {
     if (!settingsDisabled) setSettingsAt({ section });
   };
@@ -496,6 +560,11 @@ export function App() {
     );
   }
 
+  const openLibrary = () => { setView('pulse'); setFilter('all'); setLibrary(true); };
+  const openDock = () => {
+    batch.interruptInspection();
+    void dock.move('compact');
+  };
   const counts = filterCounts(snapshot.jobs);
   const totals = summary(snapshot.jobs);
   const minute = status.schedule?.startMinute === undefined ? settings.startWindow?.startMinute : status.schedule.startMinute;
@@ -503,19 +572,20 @@ export function App() {
     ? clockText(minute) : null;
 
   return (
-    <div className="app" data-docked={docked || undefined} data-view={view} data-filter={filter} data-reduced={motionState.reduced || undefined}>
+    <div className="app" data-library={library || undefined} data-docked={docked || undefined} data-view={library ? 'library' : view} data-filter={filter} data-reduced={motionState.reduced || undefined}>
       {!dialogOpen && !docked && <ActionHint />}
       <Rail updateAvailable={updates.available} onOpenSettings={() => requestSettings(updates.available ? 'tools' : null)} settingsDisabled={settingsDisabled} inert={dialogOpen}>
-        <ViewControls presentation={presentation} setView={switchView} toggleMotion={() => setMotion(value => !value)}
-          openDock={() => {
-            batch.interruptInspection();
-            void dock.move('compact');
-          }} dockDisabled={dialogOpen || pastedProbe || dock.moving || saveLocked || !!drop}
+        <ViewControls presentation={presentation} library={library} libraryDisabled={pastedProbe || !!drop || dock.moving}
+          openCommands={() => setPanel('commands')} openInsights={() => setPanel('insights')}
+          openLibrary={openLibrary} setView={switchView} toggleMotion={() => setMotion(value => !value)}
+          openDock={openDock} dockDisabled={dockDisabled}
           toggleSound={toggle} soundFailed={failed} osReduced={osReduced} />
       </Rail>
 
       <div className="frame" inert={dialogOpen}>
+        {!library && <>
         <SummaryStrip summary={totals} view={view} reduced={motionState.reduced} modal={dialogOpen} />
+        <PlaylistGroups value={snapshot.groups}>
         <UrlBar
           defaultQuality={settings.defaultQuality}
           draft={draft}
@@ -526,6 +596,9 @@ export function App() {
           shortcutEnabled={!dialogOpen && !docked && !dock.moving}
           {...batch.urlProps}
         />
+        </PlaylistGroups>
+        <QueueFilters filter={filter} counts={counts} onFilter={setFilter} />
+        </>}
         {!docked && dock.notice && (
           <div className="dock-feedback" role="status">
             <span>{dock.notice}</span>
@@ -534,7 +607,6 @@ export function App() {
               : <button type="button" onClick={dock.dismiss}>{S.close}</button>}
           </div>
         )}
-        <QueueFilters filter={filter} counts={counts} onFilter={setFilter} />
         <Banners
           banners={banners(status, snapshot)}
           settingsDisabled={settingsDisabled}
@@ -552,7 +624,16 @@ export function App() {
                   <WaitingUntilContext value={waiting}>
                   <LanguageContext value={lang}>
                     <RequestDeleteContext value={requestDelete}>
-                      <JobList snapshot={snapshot} filter={filter} onError={setMessage} />
+                      <FollowContext value={dockDisabled ? null : follow}>
+                      <MediaContext value={setEditor}>
+                        {library ? (
+                          <Library snapshot={snapshot} filter={filter} onFilter={setFilter} onError={setMessage}
+                            speed={totals.speed} reduced={motionState.reduced} modal={dialogOpen || docked}
+                            draft={draft.text} add={() => batch.canStart ? batch.openLinks() : batch.urlProps.resumeReview?.()}
+                            resume={!batch.canStart} />
+                        ) : <JobList snapshot={snapshot} filter={filter} onError={setMessage} />}
+                      </MediaContext>
+                      </FollowContext>
                     </RequestDeleteContext>
                   </LanguageContext>
                   </WaitingUntilContext>
@@ -571,8 +652,13 @@ export function App() {
         onDismiss={(id) => updateToasts(toastDismiss(toastsRef.current, id, performance.now()))}
       />
 
-      {dock.mode !== 'full' && (
-        <FetchlyDock mode={dock.mode} snapshot={snapshot} settings={settings} reduced={motionState.reduced}
+      {dock.mode === 'expanded' && dock.playerId ? (
+        <MiniPlayer key={dock.playerId}
+          job={snapshot.jobs.find(job => job.id === dock.playerId && canPlay(job)) ?? null}
+          onClose={() => void dock.move('full')} />
+      ) : dock.mode !== 'full' && (
+        <FetchlyDock followedId={dock.followedId} onStopFollowing={dock.stopFollowing} latest={prevSnapshot}
+          mode={dock.mode} snapshot={snapshot} settings={settings} reduced={motionState.reduced}
           schedule={status.schedule}
           speedLocked={dock.save === 'unconfirmed'} moving={dock.moving} saving={dock.save === 'pending'}
           completed={completed} notice={dock.notice} onDismissNotice={dock.dismiss}
@@ -588,13 +674,35 @@ export function App() {
             });
           }} />
       )}
+      {editor && <MediaDialog target={editor} jobs={snapshot.jobs} inert={!!adding} close={() => setEditor(null)}
+        resumeReview={batch.urlProps.resumeReview}
+        review={links => {
+          if (!batch.canStart || model.current.adding || !acceptDrop(links.join('\n'))) return false;
+          setEditor(null);
+          return true;
+        }} />}
       {batch.review}
       {deletion && (
         <DeleteFileDialog target={deletion} cancel={() => setDeletion(null)} confirm={() => confirmDeletion(deletion)} />
       )}
 
+      {panel === 'insights' && <DownloadInsights data={insights} onClose={() => setPanel(null)} />}
+      {panel === 'commands' && <CommandPalette onClose={() => setPanel(null)} commands={queueCommands({
+        settings: requestSettings, view: switchView, library: openLibrary, dock: openDock,
+        filter: setFilter, insights: () => setPanel('insights'),
+        link: () => { setLibrary(false); afterClose.current = 'link'; },
+        saved: savedPlaylists.read().lists.length
+          ? () => { setLibrary(false); afterClose.current = 'saved'; } : undefined,
+        review: batch.canStart ? batch.openLinks : batch.urlProps.resumeReview,
+        resume: !batch.canStart,
+        tool: mode => setEditor(mode === 'convert'
+          ? { mode, jobId: snapshot.jobs.find(canEdit)?.id ?? '' }
+          : { mode, url: draft.text }),
+      })} />}
+
       {settingsAt && (
         <SettingsDialog
+          studio={studio}
           updates={updates}
           schedule={status.schedule}
           settings={settings}
@@ -615,9 +723,14 @@ export function App() {
           // A new hand-off is a new dialog, with its own acknowledgement.
           key={adding.handoffId ?? adding.batchId ?? 'own'}
           {...batch.addProps(adding.batchId, adding.probe)}
+          jobs={snapshot.jobs}
           waiting={waiting}
           toolsStarting={status.engine.state === 'starting'}
           requestedQuality={adding.quality}
+          onClip={!adding.handoffId && !adding.batchId && !adding.retry && !settingsAt && !editor ? () => {
+            closeAdding(null);
+            setEditor({ mode: 'remote', url: adding.url });
+          } : undefined}
           retry={adding.retry}
           onUncertain={batch.parkSingle}
           url={adding.url}

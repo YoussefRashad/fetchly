@@ -1,13 +1,14 @@
 import type { Cue, SoundSink } from './model/sound';
+import type { Studio } from './model/studio';
 
 // Frequency sweep (Hz) and duration (s). One quiet sine per cue.
-const tones: Record<Cue, [number, number, number]> = {
-  pause: [440, 330, 0.1],
-  resume: [330, 494, 0.12],
-  finish: [659, 988, 0.22],
+const tones: Record<Studio['pack'], Record<Cue, [number, number, number]>> = {
+  classic: { pause: [440, 330, 0.1], resume: [330, 494, 0.12], finish: [659, 988, 0.22] },
+  glass: { pause: [880, 784, 0.14], resume: [784, 988, 0.16], finish: [1047, 1319, 0.28] },
+  wood: { pause: [294, 196, 0.07], resume: [196, 294, 0.08], finish: [392, 587, 0.14] },
 };
 
-export function soundPlayer(): SoundSink {
+export function soundPlayer(savedPack: () => Studio['pack'] = () => 'classic'): SoundSink {
   let context: AudioContext | undefined;
   let master: GainNode | undefined;
   const voices = new Map<OscillatorNode, GainNode>();
@@ -38,9 +39,10 @@ export function soundPlayer(): SoundSink {
         master = gain;
       }
     },
-    play(cue) {
+    play(cue, pack = savedPack()) {
       if (!context || !master || context.state !== 'running') return;
-      const [start, end, duration] = tones[cue];
+      stop();
+      const [start, end, duration] = tones[pack][cue];
       const now = context.currentTime;
       const voice = context.createOscillator();
       const envelope = context.createGain();

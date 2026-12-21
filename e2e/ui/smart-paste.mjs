@@ -6,6 +6,15 @@ const first = 'https://example.invalid/first?q=PRIVATE_QUERY#frag';
 const second = 'https://example.invalid/second';
 const mixed = [first, second, first, group.url, 'invalid text'].join('\r\n');
 const media = { kind: 'media', title: 'Media A', thumbnail: null, heights: [1080] };
+const directFile = (fileName, size = 1048576) => ({ kind: 'file', size, fileName, resumable: true });
+async function reviewFiles(page, results) {
+  await button(page, 'files').click();
+  for (const probe of results) {
+    await page.waitForFunction(() => window.fixture.pending.length === 1);
+    await settle(page, 'ok', probe);
+  }
+  await button(page, 'queue-files').waitFor();
+}
 const list = { kind: 'playlist', title: 'Playlist A', entries: [1, 2].map(index => ({
   index, title: 'Track ' + index, url: second + index, unavailable: false, reason: null,
 })) };
@@ -33,6 +42,26 @@ async function paste(page, text = mixed) {
 export async function smartPaste(check) {
   const sample = snapshot([job('member', 'paused', { groupId: group.id, index: 1 })]);
   for (const language of ['en', 'ar']) {
+    await check({ name: 'One confirmation for direct files preserves manual choices', language, snapshot: snapshot(),
+      width: 720, height: 480 }, async page => {
+      await paste(page, mixed);
+      assert.ok(await page.locator('.paste-review footer').evaluate(el => el.getBoundingClientRect().bottom <= 480));
+      await reviewFiles(page, [directFile('صوت.zip'), directFile('studio.zip', null), list]);
+      assert.equal(await page.locator('.file-choice input:checked').count(), 2);
+      assert.equal(await page.locator('.file-choice input:disabled').count(), 1);
+      assert.doesNotMatch(await page.locator('.file-list').innerText(), /PRIVATE_QUERY|frag/);
+      assert.ok(await page.locator('.file-list').evaluate(el => el.scrollWidth <= el.clientWidth));
+      assert.equal(await page.evaluate(() => window.fixture.adds.length), 0);
+      const firstFile = page.locator('.file-choice input').first();
+      await firstFile.uncheck();
+      await firstFile.check();
+      await button(page, 'queue-files').evaluate(button => { button.click(); button.click(); });
+      await row(page, 1).waitFor();
+      assert.deepEqual(await page.evaluate(() => window.fixture.adds.map(a => a.url)), [first, second]);
+      assert.ok(await row(page, 1).isDisabled());
+      assert.ok(await row(page, 2).isDisabled());
+      assert.ok(await row(page, 4).isChecked());
+    });
     await check({ name: 'Close completed batch with duplicates and invalid text', language, snapshot: snapshot() }, async page => {
       const third = 'https://example.invalid/third';
       await paste(page, [first, second, third, second, 'bad line'].join('\n'));
@@ -250,6 +279,36 @@ export async function smartPaste(check) {
       assert.ok(await page.locator('.urlbar button[type=submit]').isEnabled());
     });
   }
+  await run('direct batch cancel drops late checks and stops after a pending Add', async page => {
+    await paste(page, [first, second].join('\n'));
+    await button(page, 'files').click();
+    await page.waitForFunction(() => window.fixture.pending.length === 1);
+    await button(page, 'stop-files').click();
+    await settle(page, 'ok', directFile('late.zip'));
+    await frame(page);
+    assert.deepEqual(await page.evaluate(() => window.fixture.probes), [first]);
+    await reviewFiles(page, [directFile('one.zip'), directFile('two.zip')]);
+    await page.evaluate(() => { window.fixture.holdAdd = true; });
+    await button(page, 'queue-files').click();
+    await page.waitForFunction(() => !!window.fixture.releaseAdd);
+    await page.keyboard.press('Escape');
+    await page.locator('.paste-resume').click();
+    await page.evaluate(() => window.fixture.releaseAdd());
+    await row(page, 1).waitFor();
+    assert.ok(await row(page, 1).isDisabled());
+    assert.ok(await row(page, 2).isChecked());
+    assert.deepEqual(await page.evaluate(() => window.fixture.adds.map(a => a.url)), [first]);
+  });
+  await run('direct batch lost reply parks the uncertain row before any further submission', async page => {
+    await paste(page, [first, second].join('\n'));
+    await reviewFiles(page, [directFile('one.zip'), directFile('two.zip')]);
+    await page.evaluate(() => { window.fixture.addFailure = 'reject'; });
+    await button(page, 'queue-files').click();
+    await page.locator('.paste-resume').click();
+    await button(page, 'inspect').waitFor();
+    assert.equal(await button(page, 'files').count(), 0);
+    assert.deepEqual(await page.evaluate(() => window.fixture.adds.map(a => a.url)), [first]);
+  });
   await run('browser handoff supersedes batch and parks late probe', async page => {
     await paste(page);
     await prepare(page);

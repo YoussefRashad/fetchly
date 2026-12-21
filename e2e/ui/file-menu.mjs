@@ -24,6 +24,52 @@ async function fits(page) {
 
 export async function fileMenu(check) {
   for (const language of ['en', 'ar']) {
+    for (const view of ['pulse', 'atlas', 'library']) {
+      const playlist = job('fourth', 'paused', { groupId: 'playlist', index: 1 });
+      const jobs = [active, job('two', 'downloading'), job('three', 'downloading'), playlist, done,
+        job('error', 'failed'), job('hidden', 'skipped')];
+      await check({ name: view + ' follows a playlist entry without a command', language, snapshot: snapshot(jobs) }, async page => {
+        if (view !== 'pulse') await page.locator('[data-control=' + view + ']').click();
+        const trigger = id => page.locator('[data-queue-id="' + id + '"] [data-action=more]');
+        for (const id of ['complete', 'error', 'hidden']) {
+          if (!await trigger(id).count()) continue;
+          await trigger(id).click();
+          assert.equal(await item(page, 'follow').count(), 0);
+          await page.keyboard.press('Escape');
+        }
+        const button = trigger('fourth');
+        if (!await button.count()) await page.locator('.group-head .twisty').first().click();
+        await button.press('Shift+F10');
+        await fits(page);
+        assert.equal(await item(page, 'follow').count(), 1);
+        await item(page, 'follow').press('Enter');
+        await page.locator('.fd-shell[data-following=true]').waitFor();
+        await page.locator('.fd-open').press('Enter');
+        await button.waitFor();
+        assert.ok(await focused(button));
+        assert.deepEqual(await commands(page), []);
+      });
+    }
+    const others = Array.from({ length: 36 }, (_, i) => job('busy' + i, 'downloading'));
+    await check({ name: 'Library reveals the followed row after it moves to completed', language,
+      width: 720, height: 480, snapshot: snapshot([active, ...others]) }, async page => {
+      await page.locator('[data-control=library]').click();
+      const trigger = page.locator('[data-queue-id=active] [data-action=more]');
+      await trigger.press('Shift+F10');
+      await item(page, 'follow').press('Enter');
+      await page.locator('.fd-shell[data-following=true]').waitFor();
+      await page.setViewportSize({ width: 320, height: 94 });
+      await page.evaluate(next => window.fixture.publish(next), snapshot([{ ...active, state: 'done' }, ...others]));
+      await page.locator('.fd-open').press('Enter');
+      await page.setViewportSize({ width: 720, height: 480 });
+      await page.evaluate(() => new Promise(r => window.requestAnimationFrame(() => window.requestAnimationFrame(r))));
+      assert.ok(await focused(trigger));
+      assert.ok(await trigger.evaluate(el => {
+        const bounds = el.closest('.library-scroll').getBoundingClientRect();
+        const button = el.getBoundingClientRect();
+        return button.top >= bounds.top && button.bottom <= bounds.bottom + 1;
+      }), 'Restored keyboard focus must be visible');
+    });
     const options = { language, width: 720, height: 480, snapshot: fixture };
     for (const view of ['pulse', 'atlas']) {
       await check({ ...options, name: view + ' row context menu, viewport clamp and outside dismissal' }, async page => {
@@ -70,6 +116,10 @@ export async function fileMenu(check) {
       await menu(page).waitFor({ state: 'detached' });
       await opener.click();
       await fits(page);
+      assert.ok(await opener.evaluate(button => {
+        const box = button.getBoundingClientRect();
+        return button.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2));
+      }), 'The full video action menu leaves the trigger clickable');
       await opener.click();
       await menu(page).waitFor({ state: 'detached' });
       await opener.press('Space');

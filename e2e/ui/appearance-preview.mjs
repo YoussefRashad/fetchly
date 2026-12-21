@@ -8,7 +8,7 @@ const open = async page => {
   await dialog(page).waitFor();
 };
 const languageMenu = page => dialog(page).locator('select').first();
-const themeMenu = page => dialog(page).locator('select').nth(1);
+const themeChoice = (page, name) => dialog(page).locator('[data-theme=' + name + ']');
 
 async function expectLanguage(page, lang) {
   await page.locator('html[lang=' + lang + '][dir=' + (lang === 'ar' ? 'rtl' : 'ltr') + ']').waitFor();
@@ -69,12 +69,11 @@ export async function appearancePreview(check) {
     await run('Native theme previews system and forced choices without saving', async page => {
       await mockNativeTheme(page, 'dark');
       await open(page);
-      const menu = themeMenu(page);
-      await menu.selectOption('dark');
+      await themeChoice(page, 'dark').click();
       await expectTheme(page, 'dark');
-      await menu.selectOption('light');
+      await themeChoice(page, 'light').click();
       await expectTheme(page, 'light');
-      await menu.selectOption('system');
+      await themeChoice(page, 'system').click();
       await expectTheme(page, 'dark');
       assert.equal((await page.evaluate(() => window.fetchly.getSettings())).theme, 'light');
       await dialog(page).getByRole('button', { name: language === 'ar' ? 'إلغاء التغييرات' : 'Cancel changes' }).click();
@@ -85,13 +84,13 @@ export async function appearancePreview(check) {
       await mockNativeTheme(page, 'light');
       await open(page);
       await languageMenu(page).selectOption(next);
-      await themeMenu(page).selectOption('dark');
+      await themeChoice(page, 'dark').click();
       await expectTheme(page, 'dark');
       assert.equal(await dialog(page).locator('.appearance-preview').evaluate(el => getComputedStyle(el).animationName), 'none');
       await dialog(page).locator('.primary').click();
       await dialog(page).waitFor({ state: 'detached' });
       await open(page);
-      await themeMenu(page).selectOption('light');
+      await themeChoice(page, 'light').click();
       await expectTheme(page, 'light');
       await languageMenu(page).selectOption(language);
       await expectLanguage(page, language);

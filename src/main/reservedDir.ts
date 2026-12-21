@@ -216,7 +216,7 @@ export function isFixedDir(dir: string): boolean {
   return dir.length <= MAX_DIR_LENGTH && !dir.includes('\0') && !dir.includes('${') && isFullyQualified(dir) && hasStableParts(dir);
 }
 
-/** Checks new download and cookie folder spellings for expansion and sanitizer changes. */
+/** Cookie folders still appear in yt-dlp arguments, where variables can expand. */
 export function isSpelledAsIs(dir: string): boolean {
   return !/[%$]/u.test(dir) && !dir.startsWith('~') && !/^[\\/]{2}[?.][\\/]/u.test(dir) && hasStableParts(dir);
 }
@@ -225,7 +225,8 @@ export function isSpelledAsIs(dir: string): boolean {
 function plan(dir: string, reserved: string, fs: DirFs): (Located & { kind: 'found' }) | null {
   // Raw lengths first: the spelling check and dirKey walk the whole string (A5 re-review NON-BLOCKING 1).
   if (dir.length > MAX_DIR_LENGTH || reserved.length > MAX_DIR_LENGTH) return null;
-  if (!isSpelledAsIs(dir)) return null;
+  // yt-dlp escapes the full output path with literalTemplate. The aria2 dir option still expands ${...}.
+  if (!isFixedDir(dir)) return null;
   if (dirKey(dir) === dirKey(reserved)) return null;
   const a = locate(dir, fs);
   if (a.kind === 'unknown') return null;
@@ -261,6 +262,7 @@ export function makeDownloadDir(dir: string, reserved: string, fs: MakeFs = node
   if (first === null || (existingOnly === true && first.names.length > 0)) return 'refused';
   if (existingOnly === 'childOnly' && first.names.length > 1) return 'refused';
   let at = first.real;
+  let leaf: Pick<DirStat, 'dev' | 'ino'> = first;
   for (const name of first.names) {
     at = win32.join(at, name);
     try {
@@ -270,14 +272,17 @@ export function makeDownloadDir(dir: string, reserved: string, fs: MakeFs = node
     }
     try {
       // lstat reports a link or junction as not a directory (Node: a reparse point lstats as a symbolic link).
-      if (!fs.lstat(at).isDirectory()) return 'refused';
+      const entry = fs.lstat(at);
+      if (!entry.isDirectory()) return 'refused';
+      leaf = entry;
     } catch {
       return 'refused';
     }
   }
   const now = plan(dir, reserved, fs);
   if (now === null || now.names.length > 0 || dirKey(now.real) !== dirKey(at)) return 'refused';
-  if (existingOnly && !first.names.length && (first.dev !== now.dev || first.ino !== now.ino)) return 'refused';
+  // A case-sensitive tree can have distinct leaves with the same folded path.
+  if (leaf.dev !== now.dev || leaf.ino !== now.ino) return 'refused';
   return 'made';
 }
 

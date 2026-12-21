@@ -1,6 +1,6 @@
 # Tool downloads (GitHub releases)
 
-Setup and manual component updates use `src/main/binaries.ts`. The Settings drawer also offers a separate Portable check.
+Setup and component updates use `src/main/binaries.ts`. Settings offers one Update action that also checks for a newer Portable.
 Specs: `tests/binaries.test.ts`, using `tests/zip.ts` for test archives.
 
 ## Sources
@@ -31,7 +31,9 @@ No credentials are used.
 - After comparing the received stream with the expected digest, the installer hashes the staged download again before use. This detects changed bytes during a checksum request. The profile is still a local trust boundary.
 - Normal quit aborts ongoing network requests and pipelines and waits for the attempt to clean up within the existing five-second shutdown budget. A forced exit can leave an incomplete private directory. A later install does not reuse it.
 - Installs run one at a time through a promise chain that never rejects.
-- Settings summarizes component availability. The app checks versions independently with a 10 s deadline per tool.
+- Opening Settings no longer starts version reads. Update checks versions internally with a 10 s deadline per tool.
+
+Setup accepts a zero-argument command from the current main frame only. It distinguishes verification, insufficient space, write access, engine startup and other failures. Only fixed error codes cross IPC. The interface offers recovery without showing raw installer messages, paths or version output.
 
 ## Timeouts and retries
 
@@ -41,13 +43,23 @@ A user must start a retry.
 
 ## Settings and manual updates
 
-Check for updates reads release metadata for Fetchly and video support independently.
-Closing Settings retains results for this app session. Opening Settings alone never downloads updates.
-Update video support checks the staged yt-dlp version before replacing an older working copy.
-Both update actions check for idle transfers before installation and immediately before replacements.
-Link probes can run during network transfers. Update all components
-stages and probes verified tools, and skips older or equal versions. aria2 remains pinned.
-Each successful replacement stands if a later tool fails. Check Technical details before retrying.
+The Update button starts one check and applies available updates. Opening Settings alone
+never downloads anything. The main process checks the stable Fetchly release, yt-dlp
+release tag, pinned aria2 version and rolling FFmpeg archive independently. It offers
+missing tools for installation. For dated FFmpeg builds a HEAD request compares the
+archive's Last-Modified UTC day with the installed build date. Same-day rebuilds can
+be missed and a republished archive can trigger an unnecessary transfer. Unknown or
+unreadable metadata produces an incomplete check and no replacement for that item.
+
+Only the main process selects tools. Each check replaces the pending selection, and one
+maintenance request consumes it. Downloads must be idle before maintenance and before
+each replacement. Candidates still require checksum verification and a strictly newer
+version for an existing file. A successful replacement survives a subsequent failure.
+The native folder picker follows for a newer Portable. Cancelling it leaves already
+applied updates in place. Closing and reopening Settings retains progress and results
+for the current session. Retrying is an explicit new check.
+
+A candidate found by the metadata check can turn out to be the installed build. Count only files actually promoted. With no replacements, a complete check reports current and an incomplete check reports unknown. Neither announces a successful update.
 
 ## Windows Portable release contract
 

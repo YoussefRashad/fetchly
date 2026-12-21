@@ -2,6 +2,7 @@ import { useId, useRef } from 'react';
 import { effectiveCap, type DailyWindow, type SpeedWindow } from '../../../shared/speedWindow';
 import type { AppStatus, Settings } from '../../../shared/types';
 import { clockText, minuteOfDay, windowIssue, windowSegments } from '../model/settingsDraft';
+import { Icon } from './Icon';
 import { S } from '../strings';
 
 interface Props {
@@ -97,7 +98,7 @@ export function DownloadSchedule({ settings, draft, schedule, disabled, checked,
   const conflict = !!start && draft.autoResumeOnStart;
   return (
     <div className="download-schedule" role="group" aria-labelledby={id}>
-      <strong id={id}>{text.title}</strong>
+      <strong id={id} data-jump="schedule" tabIndex={-1}><Icon name="clock" />{text.title}</strong>
       <small>{text.hint}</small>
       {schedule && (showLimit || waiting) && (
         <div className="schedule-live" role="status">

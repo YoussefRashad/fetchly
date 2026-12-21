@@ -2,6 +2,13 @@
 
 Names only, never values. Fetchly has no `.env` file and reads no secrets from the environment.
 
+## Renderer-only choices
+
+The workspace preview validates the optional `fetchly.studio.v1` presets and
+`fetchly.playlists.v1` video history independently of main-process settings.
+See [storage limits and recovery](../../docs/persistence.md#renderer-preferences-and-playlist-history).
+Neither command searches nor speed history persist. Sound activation resets on launch.
+
 ## User settings (`%APPDATA%\fetchly\settings.json`)
 
 Defaults: `src/main/jobs/store.ts`. Validation and clamping: `src/main/jobs/validate.ts`. Type: `Settings` in
@@ -13,7 +20,7 @@ Defaults: `src/main/jobs/store.ts`. Validation and clamping: `src/main/jobs/vali
 | `theme` | `'system' \| 'light' \| 'dark'` | `system` | `isThemeSetting` |
 | `downloadDir` | string | `<Downloads>\Fetchly` | absolute Windows path |
 | `askEveryTime` | boolean | `false` | Confirm the base folder separately for each Add. |
-| `folderRules` | ordered rules | [] | Up to 32 exact public-host or direct-file extension rules. |
+| `folderRules` | ordered rules | [] | Up to 32 ordered public-host, direct-file extension or case-sensitive YouTube channel ID rules. |
 | `speedWindow` | daily window with cap or null | null | Positive integer KB/s. Can only lower the base. |
 | `startWindow` | daily window or null | null | Local minutes. Conflicts with automatic resume. |
 | `maxConcurrent` | number | 3 | finite; clamped to 1 to 8 |

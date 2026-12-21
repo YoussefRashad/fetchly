@@ -807,6 +807,101 @@ const placeAgain = (page: Page): void => {
   page.frame();
 };
 
+describe('Move the video mark without sending a handoff', () => {
+  const point = (clientX: number, clientY: number, pointerId = 1) =>
+    ({ clientX, clientY, pointerId, isPrimary: true, button: 0, detail: 1 });
+  const position = (host: FakeElement) => ['left', 'top'].map(key => host.style.getPropertyValue(key));
+
+  it('tracks the initial grab point, constrains the mark and suppresses the release click', async () => {
+    const { page, host } = await placedButton();
+    const el = buttons(page)[0]!.button!;
+    expect(position(host)).toEqual(['632px', '108px']);
+    el.fire('pointerdown', true, point(652, 123));
+    el.fire('pointermove', true, point(440, 320));
+    page.frame();
+    expect(position(host)).toEqual(['420px', '305px']);
+    el.fire('pointerup', true, point(-22, 900));
+    el.fire('click', true, point(-22, 900));
+    page.frame();
+    expect(position(host)).toEqual(['108px', '422px']);
+    expect(page.chrome.messages()).toEqual([]);
+    page.video!.rect = { left: -50, top: 70, width: 550, height: 250 };
+    placeAgain(page);
+    expect(position(host)).toEqual(['8px', '282px']);
+    el.fire('pointerdown', true, point(24, 294));
+    el.fire('pointerup', true, point(26, 295));
+    el.fire('click', true, point(26, 295));
+    expect(page.chrome.messages()).toEqual([{ type: 'fetchly:handoff' }]);
+  });
+
+  it('ignores synthetic moves, non-primary input and other pointers. Cancellation restores the position', async () => {
+    const { page, host } = await placedButton();
+    const el = buttons(page)[0]!.button!;
+    for (const first of [{ button: 2 }, { isPrimary: false }]) {
+      el.fire('pointerdown', true, { ...point(650, 130), ...first });
+      el.fire('pointermove', true, point(400, 200));
+      page.frame();
+      expect(position(host)).toEqual(['632px', '108px']);
+    }
+    el.fire('pointerdown', true, point(650, 130));
+    el.fire('pointermove', false, point(300, 200));
+    el.fire('pointermove', true, point(400, 200, 2));
+    page.frame();
+    expect(position(host)).toEqual(['632px', '108px']);
+    el.fire('pointermove', true, point(300, 200));
+    page.frame();
+    expect(position(host)).toEqual(['282px', '178px']);
+    el.fire('pointercancel', true, point(300, 200));
+    page.frame();
+    expect(position(host)).toEqual(['632px', '108px']);
+    el.fire('click', true, { detail: 0 });
+    expect(page.chrome.messages()).toHaveLength(1);
+  });
+
+  it('retains the other axis while a clipped viewport only has room for the mark', async () => {
+    const { page, host } = await placedButton();
+    const el = buttons(page)[0]!.button!;
+    page.win.innerHeight = 142;
+    placeAgain(page);
+    el.fire('keydown', true, { key: 'ArrowLeft' });
+    page.frame();
+    page.win.innerHeight = 720;
+    placeAgain(page);
+    expect(position(host)).toEqual(['620px', '108px']);
+    page.win.innerWidth = 214;
+    placeAgain(page);
+    el.fire('pointerdown', true, point(130, 120));
+    el.fire('pointerup', true, point(130, 150));
+    page.frame();
+    page.win.innerWidth = 1280;
+    placeAgain(page);
+    expect(position(host)).toEqual(['620px', '138px']);
+  });
+
+  it('keeps the mark under a pointer that grabbed the expanded label', async () => {
+    const { page, host } = await placedButton();
+    const el = buttons(page)[0]!.button!;
+    el.fire('pointerdown', true, point(575, 123));
+    el.fire('pointermove', true, point(400, 200));
+    el.fire('pointerup', true, point(400, 200));
+    page.frame();
+    expect(position(host)).toEqual(['350px', '185px']);
+  });
+
+  it('supports arrow keys, keeps the position on a rescan and resets with Home', async () => {
+    const { page, host } = await placedButton();
+    const el = buttons(page)[0]!.button!;
+    el.fire('keydown', false, { key: 'ArrowDown' });
+    el.fire('keydown', true, { key: 'ArrowDown' });
+    placeAgain(page);
+    expect(position(host)).toEqual(['632px', '120px']);
+    el.fire('keydown', true, { key: 'Home' });
+    page.frame();
+    expect(position(host)).toEqual(['632px', '108px']);
+    expect(page.chrome.messages()).toEqual([]);
+  });
+});
+
 /** The page makes the extension context unusable: the next send throws, as in a page that stayed open across a reload (X22). */
 function killContext(page: Page): void {
   page.chrome.state.mode = 'throw';

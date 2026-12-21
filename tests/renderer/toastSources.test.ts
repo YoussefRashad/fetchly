@@ -178,7 +178,7 @@ describe('App (6.6.6)', () => {
 it('restricts the HTML image policy to self and HTTPS (6.6.7)', () => {
   const html = squash(read('../index.html').replace(/<!--[\s\S]*?-->/g, ''));
   const csp = html.match(/<meta\b[^>]*>/gi)?.find((tag) => /http-equiv\s*=\s*["']Content-Security-Policy["']/i.test(tag));
-  expect(csp?.match(/\bcontent\s*=\s*(["'])(.*?)\1/i)?.[2]).toBe("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' https:");
+  expect(csp?.match(/\bcontent\s*=\s*(["'])(.*?)\1/i)?.[2]).toBe("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' https:; media-src fetchly-video:");
   expect(html).not.toContain('data:');
 });
 

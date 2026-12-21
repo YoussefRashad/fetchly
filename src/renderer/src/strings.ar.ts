@@ -1,4 +1,9 @@
+import { studioAr } from './studioStrings';
+import { playlistSyncAr } from './playlistSyncStrings';
+import { insightsAR } from './insightsStrings';
+import { mediaAR } from './mediaStrings';
 import { NOT_REGULAR_FILE } from '../../shared/errors';
+import { playerAR } from './miniPlayerStrings';
 import { dockAR } from './dockStrings';
 import { pasteAR } from './pasteStrings';
 import { fsi } from '../../shared/i18n';
@@ -10,7 +15,12 @@ import type { Strings } from './strings';
  */
 export const AR: Strings = {
   appName: 'Fetchly',
-  dock: dockAR, paste: pasteAR,
+  ...playlistSyncAr,
+  studio: studioAr,
+  insights: insightsAR,
+  commands: { title: 'الأوامر', search: 'ابحث عن إجراء', empty: 'لم نجد إجراءً مطابقًا', move: 'تنقّل', link: 'أدخل رابطًا' },
+  mediaTools: mediaAR,
+  player: playerAR, dock: dockAR, paste: pasteAR,
   dockSaveBusy: 'جارٍ حفظ الإعدادات. حاول مجددًا بعد قليل.',
   dockSaveFailed: 'تعذّر حفظ حد السرعة.',
   dockApplyFailed: 'تم حفظ الحد. قد تستمر بعض التنزيلات بالسرعة السابقة.',
@@ -185,6 +195,10 @@ export const AR: Strings = {
     pauseNotConfirmed: 'تعذّر التأكد من توقف التنزيل. ما زال مدرجًا كتنزيل جارٍ؛ حاول مرة أخرى.',
     cancelNotConfirmed: 'تعذّر التأكد من توقف التنزيل، فلم يُحذف شيء. ما زال في القائمة؛ حاول مرة أخرى.',
     installVerification: 'تعذّر التحقّق من ملفات التثبيت. أعد محاولة التثبيت.',
+    installSpace: 'وفّر بعض المساحة على القرص وأعد محاولة الإعداد.',
+    installAccess: 'تعذّر على Fetchly حفظ ملفات الإعداد. تحقّق من أذونات المجلد وحاول مرة أخرى.',
+    installEngine: 'اكتمل الإعداد لكن تعذّر بدء التنزيلات. أعد تشغيل Fetchly وحاول مرة أخرى.',
+    installFailed: 'تعذّر إكمال الإعداد. حاول مرة أخرى.',
     destinationConflict: 'تنزيل آخر يستخدم الملف نفسه أو أجزاء منه. ألغِ التنزيل المكرر أو أزله من القائمة دون حذف الملف.',
     cutOff:
       'انقطع هذا التنزيل، ولم يتمكن Fetchly من التحقق من انتهاء عمليته القديمة. أنهِ yt-dlp و ffmpeg و aria2c من إدارة المهام، ثم اختر «أُنهيت العمليات» في الشريط، أو أعد تشغيل Fetchly.',
@@ -210,11 +224,13 @@ export const AR: Strings = {
 
   addTitle: 'إضافة تنزيل',
   destination: {
-    unsupported: 'اختر مجلدًا لا يحتوي مساره على علامة $ أو %.',
+    unsupported: 'اختر مجلدًا لا يحتوي مساره على الرمزين \u2066${\u2069 معًا بهذا الترتيب.',
     changed: 'تغيّر الاقتراح. اختر مجلدًا من جديد.',
     checking: 'جارٍ التحقق من المجلد…', failed: 'تعذّر التحقق من المجلد.', refresh: 'تحقق مرة أخرى',
     default: 'المجلد الافتراضي', custom: 'اختيارك', reset: 'استخدم الاقتراح', confirm: 'استخدم هذا المجلد',
     confirmed: 'تم تأكيد المجلد', host: 'الموقع', extension: 'نوع الملف', child: 'مجلد القائمة',
+    channel: 'قناة YouTube', channelId: 'معرّف قناة YouTube', channelCopy: 'نسخ معرّف القناة',
+    channelCopied: 'تم نسخ معرّف القناة', channelCopyFailed: 'حدّد معرّف القناة وانسخه يدويًا.',
     waiting: 'في انتظار الساعة', starts: 'ستنتظر التنزيلات الجديدة حتى الساعة',
   },
   quality: 'الجودة',
@@ -238,10 +254,6 @@ export const AR: Strings = {
   saveUnchecked: 'تعذّر التأكد من الحفظ. تحقق من الإعدادات المحفوظة قبل الحفظ مجددًا.',
   saveMatches: 'لم يصل رد الحفظ. إعداداتك الحالية تطابق هذه القيم.',
   saveDiffers: 'تختلف الإعدادات المحفوظة عن هذه المسودة. راجع التغييرات قبل الحفظ مجددًا.',
-  updateUnchecked: 'تعذّر التأكد من التحديث. تحقق من الإصدار المثبّت قبل المحاولة مجددًا.',
-  refreshVersions: 'تحديث قائمة الإصدارات',
-  versionsUnavailable: 'تعذّر تحديث قائمة إصدارات الأدوات.',
-  versionUnreadable: 'تعذّرت قراءة الإصدار. تحقّق من الأداة ثم حدّث القائمة.',
   browserSource: 'المصدر',
   browserCloseFailed: 'تعذّر تأكيد طلب المتصفح. أغلق هذه النافذة وأرسل الرابط مرة أخرى.',
   browserUnavailable: 'تعذّر تحديث اتصالات المتصفحات. جارٍ التحقق مجددًا…',
@@ -271,6 +283,8 @@ export const AR: Strings = {
     kind: 'المطابقة حسب',
     host: 'اسم المضيف بالكامل',
     extension: 'امتداد الملف',
+    channel: 'قناة YouTube',
+    channelHint: `الصق معرّف القناة الذي يبدأ بـ ${fsi('UC')} من نافذة «إضافة تنزيل»، أو رابطًا بصيغة ${fsi('youtube.com/channel/')}.`,
     hostHint: 'أدخل اسم مضيف عام مثل files.example.com دون رابط أو رموز بديلة.',
     extensionHint: 'استخدم من 1 إلى 16 حرفًا إنجليزيًا أو رقمًا، مثل zip. تنطبق على الملفات المباشرة فقط.',
     destination: 'اختر مجلدًا لهذه القاعدة.',
@@ -313,7 +327,7 @@ export const AR: Strings = {
   serverPort: 'منفذ الاتصال بالمتصفح',
   serverPortHint: 'تغيير المنفذ يلغي ربط كل المتصفحات؛ اربطها من جديد بعده.',
   browserTitle: 'المتصفح',
-  serverListening: (port) => `بانتظار إضافة المتصفح على المنفذ ${fsi(String(port))}.`,
+  serverListening: 'جاهز للاتصال بالمتصفح.',
   serverPortBusy: (port) => `المنفذ ${fsi(String(port))} يستخدمه برنامج آخر. اختر منفذًا آخر واحفظ.`,
   serverChecking: 'جارٍ التحقق من الاتصال بالمتصفح…',
   pairBrowser: 'ربط متصفح',
@@ -327,31 +341,21 @@ export const AR: Strings = {
   unpair: 'إلغاء الربط',
   pairingsUnsaved: 'تغييرات الربط لم تُحفظ على القرص بعد',
   tools: 'التحديثات',
+  settingsNav: { speed: 'السرعة والحدود', schedule: 'الجدولة', media: 'الفيديو والصوت', connection: 'تغيير الاتصال' },
   updates: {
-    check: 'التحقق من التحديثات', checking: 'جارٍ التحقق…', badge: 'تحديثات متاحة',
-    scope: 'تحقّق من إصدارات Fetchly ودعم الفيديو على GitHub. لن يُثبّت أي شيء تلقائيًا.',
-    current: 'تستخدم أحدث إصدار من Fetchly.', empty: 'لا يوجد إصدار مستقر منشور بعد.', unknown: 'تعذّر التحقق من أحدث إصدار من Fetchly.',
-    available: v => 'يتوفر إصدار جديد من Fetchly ' + fsi(v) + '.',
-    save: 'حفظ النسخة المحمولة الجديدة…', saving: 'جارٍ التنزيل والتحقق…',
-    saved: 'تم التحقق من النسخة وحفظها. اخرج من Fetchly قبل فتح النسخة الجديدة.',
-    cancelled: 'لم يُحفظ أي ملف.', exists: 'الملف موجود بالفعل. اختر مجلدًا آخر.',
-    unavailable: 'تحقّق من التحديثات مجددًا قبل التنزيل.', failed: 'تعذّر التحقق من التحديث أو حفظه. نسختك لم تتغيّر.',
-    video: { current: 'دعم الفيديو محدّث.', available: 'يتوفر تحديث لدعم الفيديو.', unknown: 'تعذّر التحقق من دعم الفيديو.' },
-    components: 'تحديث كل المكوّنات', working: 'جارٍ تحديث المكوّنات…',
-    hint: 'لمشكلات التشغيل أو التنزيل. قد يتطلب تنزيل ملفات كبيرة. انتظر اكتمال التنزيلات أولًا.',
-    maintenance: { updated: 'اكتمل فحص المكوّنات.', busy: 'انتظر انتهاء التنزيلات أو التحديثات الجارية.',
-      failed: 'تعذّر تحديث بعض المكوّنات. راجع التفاصيل التقنية قبل المحاولة مجددًا.' },
+    action: 'تحديث', checking: 'جارٍ الفحص…', updating: 'جارٍ التحديث…', saving: 'جارٍ الحفظ…', badge: 'تحديثات متاحة',
+    current: 'لا توجد تحديثات متاحة.', updated: 'اكتمل التحديث.',
+    unknown: 'تعذّر إكمال الفحص. حاول مرة أخرى لاحقًا.',
+    partial: 'تم تطبيق التحديثات المتاحة. تعذّر إكمال بعض الفحوصات.',
+    busy: 'انتظر انتهاء التنزيلات ثم حاول مرة أخرى.',
+    saved: 'تم حفظ النسخة الجديدة. اخرج من Fetchly ثم افتح النسخة الجديدة.',
+    cancelled: 'لم تُحفظ النسخة الجديدة.', exists: 'الملف موجود بالفعل. اختر مجلدًا آخر.',
+    unavailable: 'لم يعد التحديث متاحًا. أعد الفحص.',
+    failed: 'تعذّر إكمال التحديث. حاول مرة أخرى لاحقًا.',
   },
-  videoUpdateHint: 'لو تعذّر فتح روابط الفيديو، ثبّت أحدث ملفات دعم الفيديو.',
-  missingComponents: 'بعض مكوّنات التنزيل غير مثبّتة. راجع التفاصيل التقنية.',
-  technicalDetails: 'تفاصيل تقنية',
-  notInstalled: 'غير مثبّتة',
-  updateVideo: 'تحديث دعم الفيديو',
-  updating: 'جارٍ التحديث…',
-  videoUpdated: 'دعم الفيديو جاهز.',
 
   installTitle: 'إعداد Fetchly',
-  installBody: 'نزّل المكوّنات اللازمة مرة واحدة لتتمكّن من تنزيل الفيديوهات والملفات.',
+  installBody: 'خطوة واحدة قبل أول تنزيل.',
   installTools: [
     ['yt-dlp', 'تنزيل الفيديوهات'],
     ['ffmpeg', 'دمج الصوت والفيديو'],

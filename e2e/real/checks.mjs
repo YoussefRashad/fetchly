@@ -171,15 +171,16 @@ const base = {
       const ctx = await launch();
       const { page } = ctx;
       if ((await waitForShell(page)) !== 'install') return fail('the setup screen did not show on a clean profile');
-      const listed = (await page.locator('main.install li strong').allTextContents()).map((t) => t.trim());
+      const setup = page.locator('main.install');
+      const compact = await setup.locator('button').count() === 1 && !/yt-dlp|ffmpeg|aria2c|GitHub/iu.test(await setup.innerText());
       const seen = new Set();
       const t0 = Date.now();
       await clickButton(page, 'Download and install');
       await waitFor(
         async () => {
-          for (const li of await page.locator('main.install li').allTextContents().catch(() => [])) {
-            const m = /^(\S+).*?(\d+)%\s*$/u.exec(li.trim());
-            if (m) seen.add(`${m[1]} ${m[2]}%`);
+          for (const bar of await setup.getByRole('progressbar').all()) {
+            const pct = await bar.getAttribute('aria-valuenow', { timeout: 100 }).catch(() => null);
+            if (pct !== null && Number(pct) >= 0 && Number(pct) <= 100) seen.add(pct);
           }
           const err = await page.locator('main.install p.error').textContent({ timeout: 100 }).catch(() => null);
           if (err) throw new Error(`install failed: ${err}`);
@@ -189,14 +190,9 @@ const base = {
       );
       const installSec = Math.round((Date.now() - t0) / 1000);
       const empty = (await page.locator('.empty h2').textContent({ timeout: 10000 }))?.trim();
-      const versions = await (await import('./lib.mjs')).settingsVersions(page);
-      const names = new Set([...seen].map((s) => s.split(' ')[0]));
-      const ok =
-        listed.join(',') === 'yt-dlp,ffmpeg,aria2c' &&
-        ['yt-dlp', 'ffmpeg', 'aria2c'].every((n) => versions[n] && versions[n] !== 'not installed') &&
-        empty === 'Nothing here yet' &&
-        names.size === 3;
-      const ev = `setup screen listed ${listed.join(', ')}; progress seen for ${[...names].join(', ')} (${seen.size} distinct values); install took ${installSec}s; then "${empty}"; Settings: yt-dlp ${versions['yt-dlp']}, ffmpeg ${versions.ffmpeg}, aria2c ${versions.aria2c}`;
+      const ready = await (await import('./lib.mjs')).toolsReady(page);
+      const ok = compact && ready && empty === 'Nothing here yet' && seen.size > 0;
+      const ev = `compact setup ${compact}, engines ready ${ready}, ${seen.size} distinct progress values, ${installSec}s, empty queue ${!!empty}`;
       return ok ? pass(ev) : fail(ev);
     },
   },
@@ -563,23 +559,29 @@ Object.assign(base, {
   },
 
   23: {
-    title: 'Settings -> Update video support',
+    title: 'Settings -> Update',
+    timeoutMs: 20 * 60000,
     async run() {
-      const { page } = await open('c23');
+      const { page, app } = await open('c23');
+      // Decline a real Portable offer without saving a release or opening an OS dialog.
+      await app.evaluate(({ dialog }) => {
+        dialog.showOpenDialog = async () => ({ canceled: true, filePaths: [] });
+      });
       await openSettings(page);
       const dialog = page.locator('.dialog');
-      await dialog.locator('.update-details summary').click();
-      const before = (await dialog.locator('ul.tools li').first().textContent())?.trim();
-      await clickButton(dialog, 'Update video support');
-      const note = await waitFor(async () => (await dialog.locator('p.note').count()) > 0 && (await dialog.locator('p.note').textContent()), { timeout: 180000, what: 'the update result' });
-      await sleep(1000);
-      const after = (await dialog.locator('ul.tools li').first().textContent())?.trim();
+      const action = dialog.locator('[data-update-action]');
+      if (await action.count() !== 1 || /yt-dlp|ffmpeg|aria2c|GitHub/iu.test(await dialog.innerText())) return fail('unexpected update controls');
+      await action.click();
+      const note = await waitFor(async () => (await action.isEnabled()) && (await dialog.locator('.update-results').innerText()),
+        { timeout: 18 * 60000, what: 'the update result' });
+      const ready = await (await import('./lib.mjs')).toolsReady(page);
       await clickButton(dialog, 'Close');
       await sleep(3000);
       const r = await submitUrl(page, URLS.shortVideo);
       if (r.dialog) await clickButton(page.locator('.dialog'), 'Close');
-      const ev = `before "${before}"; note "${note}"; after "${after}"; then a video link probe ${r.dialog ? 'opened the add dialog' : `failed: ${r.error}`}`;
-      return r.dialog && note === 'Video support is ready.' ? pass(ev) : fail(ev);
+      const successful = ['No updates available.', 'Update complete.', 'New copy not saved.'].includes(note);
+      const ev = `update finished ${successful}, engines ready ${ready}, video choices opened ${!!r.dialog}`;
+      return r.dialog && successful && ready ? pass(ev) : fail(ev);
     },
   },
 });
@@ -779,7 +781,7 @@ Object.assign(base, {
         if (shell === 'install') await clickButton(ctx2.page, 'Download and install');
         await waitFor(
           async () => {
-            for (const t of await ctx2.page.locator('main.install li .pct').allTextContents().catch(() => [])) pcts.add(t.trim());
+            for (const t of await ctx2.page.locator('main.install .install-progress .pct').allTextContents().catch(() => [])) pcts.add(t.trim());
             return (await ctx2.page.locator('header.urlbar').count()) > 0;
           },
           { timeout: 120000, interval: 200, what: 'the list' },

@@ -85,7 +85,7 @@ export interface Group {
 
 export interface FolderRule {
   enabled: boolean;
-  kind: 'host' | 'extension';
+  kind: 'host' | 'extension' | 'channel';
   value: string;
   dir: string;
 }
@@ -138,8 +138,8 @@ export interface ProbePreview {
 }
 
 export type ProbeResult =
-  | { kind: 'media'; title: string; thumbnail: string | null; heights: number[] }
-  | { kind: 'playlist'; title: string; entries: PlaylistEntry[] }
+  | { kind: 'media'; channelId?: string; title: string; thumbnail: string | null; heights: number[] }
+  | { kind: 'playlist'; channelId?: string; title: string; entries: PlaylistEntry[] }
   | { kind: 'file'; fileName: string; size: number | null; resumable: boolean };
 
 export interface AddRequest {
@@ -264,13 +264,16 @@ export interface DockState {
 export type PortableOffer = { state: 'available'; version: string } | { state: 'empty' | 'current' | 'unknown' };
 export type PortableResult = 'saved' | 'cancelled' | 'exists' | 'failed' | 'unavailable';
 export interface UpdateReport {
-  installed: string;
   portable: PortableOffer;
-  video: 'available' | 'current' | 'unknown';
+  support: boolean;
+  incomplete: boolean;
 }
-export type MaintenanceResult = 'updated' | 'busy' | 'failed';
+export type MaintenanceResult = 'updated' | 'current' | 'busy' | 'failed';
 
 export interface FetchlyApi {
+  mediaTask(request: import('./mediaTasks').MediaRequest): Promise<import('./mediaTasks').MediaReply>;
+  onMediaProgress(cb: (id: string, percent: number) => void): () => void;
+  dockPlayback(jobId: string | null): Promise<Result<string | null>>;
   getDock(): Promise<Result<DockState>>;
   setDock(mode: DockMode, revision: number): Promise<Result<DockState>>;
   onDock(cb: (state: DockState) => void): () => void;

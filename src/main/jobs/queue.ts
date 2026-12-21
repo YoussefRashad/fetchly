@@ -191,6 +191,7 @@ export class Queue {
   private groups: Group[];
   private settings: Settings;
   private policy: ReturnType<typeof scheduleStatus>;
+  private remote: { kbps: number } | null = null;
   private readonly store: Store;
   private readonly folderIdentity: (dir: string) => string | null;
   private readonly media: Engine;
@@ -307,6 +308,30 @@ export class Queue {
     this.commit({ settingsSaved: true });
   }
 
+  private occupiedSlots(): number {
+    return this.jobs.filter(job => ACTIVE.has(job.state)).length + (this.remote ? 1 : 0);
+  }
+
+  /** Remote inspection and clipping use one transient slot, never a persisted job. */
+  reserveRemote(): { release(): void; rateKbps(): number } | null {
+    this.refreshSchedule();
+    if (this.closed || this.remote || !this.policy.startsAllowed || this.occupiedSlots() >= this.settings.maxConcurrent) return null;
+    // Admission cannot raise the share denominator above maxConcurrent.
+    const slot = { kbps: (this.share() ?? 0) / 1024 };
+    this.remote = slot;
+    return {
+      rateKbps: () => {
+        if (this.closed || this.remote !== slot) throw new Error('Remote transfer is no longer active');
+        return slot.kbps;
+      },
+      release: () => {
+        if (this.remote !== slot) return;
+        this.remote = null;
+        if (!this.closed && this.jobs.some(job => this.eligible(job))) this.commit();
+      },
+    };
+  }
+
   private currentPolicy(): ReturnType<typeof scheduleStatus> {
     return scheduleStatus(this.settings, localMinute(new Date(this.now())));
   }
@@ -314,6 +339,8 @@ export class Queue {
   private applyPolicy(next: ReturnType<typeof scheduleStatus>, settingsSaved = false): void {
     const previous = this.policy;
     this.policy = next;
+    // Cache the exact per-slot byte share for the relay, avoiding a queue scan per chunk.
+    if (this.remote) this.remote.kbps = (this.share() ?? 0) / 1024;
     if (settingsSaved || previous.effectiveKbps !== next.effectiveKbps) this.retune();
   }
 
@@ -322,7 +349,7 @@ export class Queue {
     if (this.closed) return;
     const next = this.currentPolicy();
     if (!this.policy.startsAllowed && next.startsAllowed && this.jobs.some(job => this.eligible(job))
-      && this.jobs.filter(job => ACTIVE.has(job.state)).length < this.settings.maxConcurrent) {
+      && this.occupiedSlots() < this.settings.maxConcurrent) {
       this.commit();
       return;
     }
@@ -878,7 +905,7 @@ export class Queue {
     if (!this.policy.startsAllowed && continuing === undefined) return [];
     // Recheck at admission, even if a schedule was disabled several commits before a slot freed up.
     const keys = directoryKeys();
-    let active = this.jobs.filter((j) => ACTIVE.has(j.state)).length;
+    let active = this.occupiedSlots();
     const started: string[] = [];
     for (const job of [...this.jobs]) {
       if (active >= this.settings.maxConcurrent) break;
@@ -1027,7 +1054,7 @@ export class Queue {
     const { maxConcurrent } = this.settings;
     const { effectiveKbps: speedLimitKbps } = this.policy;
     if (speedLimitKbps === 0) return null;
-    const active = this.jobs.filter((j) => ACTIVE.has(j.state)).length;
+    const active = this.occupiedSlots();
     // Legacy settings can contain a finite number that overflows when converted to bytes.
     const budget = Math.min(speedLimitKbps, Number.MAX_SAFE_INTEGER) * 1024;
     return Math.max(1, Math.floor(budget / Math.max(maxConcurrent, active)));

@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { parsePaste } from '../../src/renderer/src/model/smartPaste';
+import { parsePaste, restoreSkipped, selectRows, skipRow } from '../../src/renderer/src/model/smartPaste';
 import { begin, finishAdd, classifyAdd, park, settleProbe, reconcile, startAdd, type Batch } from '../../src/renderer/src/model/pasteBatch';
 
 const url = 'https://example.test/list';
@@ -13,6 +13,36 @@ function review(): Batch {
 function entry(index: number, url: string, unavailable = false) {
   return { index, url, unavailable, title: '', reason: null };
 }
+
+const list = 'https://www.youtube.com/playlist?list=PL0123456789abcdefghij0123456789ab';
+
+it('reserves a lost sync Add across playlist aliases while unrelated links can still proceed', () => {
+  const held = new Set([list]);
+  for (const alias of [list + '&si=again', list.replace('www.', 'm.'), list.replace('?list', '?index=5&list')]) {
+    const parsed = parsePaste([alias, next].join('\n'), empty);
+    if (!parsed.ok) throw Error();
+    const batch: Batch = { ...parsed, phase: 'review', active: null, added: new Set() };
+    expect(begin(batch, empty, '1', held).active?.line).toBe(2);
+    expect(selectRows(parsed.rows, true, held).map(row => row.selected)).toEqual([false, true]);
+    expect(restoreSkipped(parsed.rows.map(skipRow), held).map(row => row.selected)).toEqual([false, true]);
+    expect(begin(batch, empty, '2', new Set()).active?.line).toBe(1);
+  }
+});
+
+it('compares playlists by ID on entry, edit and pre-probe queue checks, retaining the latest pasted URL', () => {
+  const variant = list + '&si=ignored';
+  const other = list.slice(0, -1) + 'c';
+  const snapshot = { jobs: [], groups: [{ url: variant }] };
+  const parsed = parsePaste([list, variant, other].join('\n'), snapshot);
+  if (!parsed.ok) throw Error();
+  expect(parsed.rows.map(row => row.status)).toEqual(['known', 'repeat', 'ready']);
+  const edited = parsePaste(variant, empty, [{ ...parsed.rows[0]!, status: 'uncertain' }]);
+  expect(edited).toMatchObject({ rows: [{ url: variant, status: 'uncertain', selected: false }] });
+  const fresh = parsePaste(list, empty);
+  if (!fresh.ok) throw Error();
+  expect(begin({ ...fresh, phase: 'review', active: null, added: new Set() }, snapshot, '1').rows[0])
+    .toMatchObject({ status: 'known', selected: false });
+});
 
 it('invalidates a stale response after stop, a browser offer, a newer probe or replacement', () => {
   const first = begin(review(), empty, '1');

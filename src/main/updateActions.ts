@@ -1,11 +1,10 @@
-import type { MaintenanceResult, PortableOffer, PortableResult, UpdateReport } from '../shared/types';
+import type { BinName, MaintenanceResult, PortableOffer, PortableResult, UpdateReport } from '../shared/types';
 
 interface Updates {
-  installed: string;
   portable: { check(): Promise<PortableOffer>; save(dir: string): Promise<PortableResult> };
-  video(): Promise<UpdateReport['video']>;
+  support(): Promise<{ names: BinName[]; incomplete: boolean }>;
   folder(): Promise<string | null>;
-  maintain(): Promise<MaintenanceResult>;
+  maintain(selected: readonly BinName[]): Promise<number | 'busy' | 'failed'>;
 }
 
 /** No renderer-provided paths, tags, URLs or tool names. A check grants one
@@ -13,18 +12,21 @@ interface Updates {
 export function updateActions(deps: Updates) {
   let busy = false;
   let available = false;
+  let pending: BinName[] = [];
   return {
     async checkUpdates(): Promise<UpdateReport | null> {
       if (busy) return null;
       busy = true;
       available = false;
+      pending = [];
       try {
-        const [portable, video] = await Promise.all([
+        const [portable, support] = await Promise.all([
           deps.portable.check().catch(() => ({ state: 'unknown' as const })),
-          deps.video().catch(() => 'unknown' as const),
+          deps.support().catch(() => ({ names: [], incomplete: true })),
         ]);
         available = portable.state === 'available';
-        return { portable, video, installed: deps.installed };
+        pending = support.names;
+        return { portable, support: pending.length > 0, incomplete: support.incomplete };
       } finally {
         busy = false;
       }
@@ -46,9 +48,14 @@ export function updateActions(deps: Updates) {
     },
     async updateComponents(): Promise<MaintenanceResult> {
       if (busy) return 'busy';
+      if (!pending.length) return 'failed';
       busy = true;
+      const selected = pending;
+      pending = [];
       try {
-        return await deps.maintain();
+        const promoted = await deps.maintain(selected);
+        if (typeof promoted !== 'number') return promoted;
+        return promoted > 0 ? 'updated' : 'current';
       } catch {
         return 'failed';
       } finally {

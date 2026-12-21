@@ -1,8 +1,24 @@
 # Persistence
 
-Fetchly has no database. Its state is a few JSON files in the app data folder, `%APPDATA%\fetchly`
+Fetchly stores core state in JSON files in the app data folder, `%APPDATA%\fetchly`
 (`app.getPath('userData')`, set in `src/main/index.ts`). This file plays the role a database guide plays in a
 backend project.
+
+## Renderer preferences and playlist history
+
+The workspace preview uses two independent, versioned local storage keys in the Electron profile.
+These keys live outside the JSON files. They can be read by software with access to this profile.
+
+| Key | Scope | Recovery |
+| --- | --- | --- |
+| `fetchly.studio.v1` | Four validated preset names for accent, background, visualizer and sound pack. | Unsupported values use defaults. A blocked write reports that other settings were saved. Reset and save to return to the original presets. |
+| `fetchly.playlists.v1` | At most 16 opt-in playlist IDs and 2000 known video IDs per list. IDs can identify viewing interests. | Corrupt history requires confirmation to clear. Failed writes after Add keep the new IDs in memory and offer a retry of storage alone. Forgetting the last list removes the key. |
+
+Saving the Studio presets follows a successful main-process save. The writes are separate.
+A new installation may use the same profile. Running an older build leaves these keys alone.
+Review followed lists before sharing a profile or backup. The command query, 60-second speed
+history, audio activation and extension button positions live only in memory. No IPC schema,
+extension storage permissions or JSON versions changed for these features.
 
 ## Files
 
@@ -89,17 +105,23 @@ Each endpoint is a different integer from 0 through 1439 in local time. A valid 
 `autoResumeOnStart` if a saved profile has both enabled. The UI and IPC reject enabling both. The base
 speed remains separate. Derived limits, timers, destination previews and confirmations stay in memory.
 
-A rule matches an exact normalized public hostname or a direct file's final extension. Folder availability
+A rule matches an exact normalized public hostname, a direct file's final extension or a YouTube channel.
+The new `channel` rule stores a case-sensitive ID starting with `UC` and 22 more letters, digits,
+underscores or hyphens. A canonical HTTPS channel page is normalized to that ID on save.
+The ID can identify interests. Removing the rule removes it from settings. The probe's channel metadata
+is transient and adds no fields to jobs or groups. Folder availability
 is checked when saving a new or changed enabled rule and again before insertion. A missing drive does
 not invalidate the saved rule at startup. Settings writes from Dock preserve both windows and rule order.
-The renderer flags `$` and `%` in new download destinations before submission. It leaves an existing
-default and unchanged rules intact when saving other preferences. New Add requests still require a
-different folder. A job already on disk keeps its own path and follows the restored-job path checks.
+New paths and existing jobs accept literal `$` and `%`. The sequence `${` remains blocked for aria2.
+Existing groups retain their recorded folder even when a newly added playlist now uses a literal title.
 See `tests/fixtures/settings-folder-rules.json` and `tests/fixtures/settings-scheduler.json`.
 
 ### Rollback
 
-Keep a private local backup of settings before switching builds. Disable automatic resume and manually
+Keep a private local backup of settings before switching builds. Before downgrading, remove all channel
+rules, including disabled ones, and save in this version. An older reader rejects the entire list on
+an unknown rule kind and may overwrite it on the next save. Restore the backup in this version to recover.
+Older builds may refuse new downloads to a path containing dollar or percent signs. Disable automatic resume and manually
 pause waiting jobs **before** disabling a start window or downgrading. Removing the restriction can start
 queued downloads immediately. Older builds ignore the extra fields and may discard them on save.
 Missing settings also remove restrictions. Disable folder rules to revert future suggestions and disable

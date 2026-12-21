@@ -2,7 +2,7 @@
  * Task 2: extension/src/lib/strings.ts (plan section 5, "Strings"; R2-2). A3c (T12) flips the count from 27 to 45: the 18 keys of
  * docs/plans/2026-11-24-phase2-a3-handoff.md section 10 are appended, with their exact English and Arabic texts.
  *
- * Enumeration: the 52 keys: the 27 of the section 5 table and amendment 2, then the 18 of A3 section 10, and 7 for Compact. `AR` has exactly `EN`'s keys, every value
+ * Enumeration: the 53 keys: the 27 of the section 5 table and amendment 2, then the 18 of A3 section 10, and 8 for Compact. `AR` has exactly `EN`'s keys, every value
  * is non-empty, and each value equals its table row. `badInput` carries its example code inside fsi() (R2-2).
  * `pick(locale)` goes through `resolveLang('system', locale)`.
  *
@@ -54,6 +54,7 @@ const TABLE: Record<string, [string, string]> = {
   checkAgain: ['Check again', 'تحقق مرة أخرى'],
   unpair: ['Unpair', 'إلغاء الربط'],
   // A3c (plan 2026-11-24-phase2-a3-handoff.md section 10): 18 new keys, all Arabic PROVISIONAL.
+  moveMark: ['Drag or use the arrow keys to move. Home resets the position.', 'اسحب الزر أو استخدم الأسهم لتحريكه. اضغط Home لإعادته لمكانه.'],
   sendWithFetchly: ['Download with Fetchly', 'تنزيل بـ Fetchly'],
   sending: ['Sending to Fetchly…', 'جارٍ الإرسال إلى Fetchly…'],
   working: ['Fetchly is reading the link…', 'Fetchly يقرأ الرابط…'],
@@ -76,11 +77,11 @@ const TABLE: Record<string, [string, string]> = {
 const KEYS = Object.keys(TABLE);
 
 describe('strings: EN and AR (section 5)', () => {
-  it('the table in this spec has the 52 keys: 27 of A2 and amendment 2, 18 of A3 and 7 for Compact', () => {
-    expect(KEYS).toHaveLength(52);
+  it('the table in this spec has the 53 keys: 27 of A2 and amendment 2, 18 of A3 and 8 for Compact', () => {
+    expect(KEYS).toHaveLength(53);
   });
 
-  it('A3c: the 18 new keys are in both tables, by name, alongside 7 Compact keys', () => {
+  it('A3c: the 18 new keys are in both tables, by name, alongside 8 Compact keys', () => {
     const NEW_KEYS = [
       'sendWithFetchly', 'sending', 'working', 'opened', 'appBusy', 'appUnresponsive', 'protectedLink', 'loginRequired', 'loginExpired',
       'noVideo', 'probeFailed', 'stillWorking', 'notReady', 'badLink', 'pairFirst', 'requestLost', 'tryAgain', 'closeToast',
@@ -90,7 +91,7 @@ describe('strings: EN and AR (section 5)', () => {
       expect(Object.keys(EN), k).toContain(k);
       expect(Object.keys(AR), k).toContain(k);
     }
-    expect(Object.keys(EN).filter((k) => !NEW_KEYS.includes(k))).toHaveLength(34);
+    expect(Object.keys(EN).filter((k) => !NEW_KEYS.includes(k))).toHaveLength(KEYS.length - NEW_KEYS.length);
   });
 
   it('the seven keys A3 reuses keep their A2 text: busy, rateLimited, appNotRunning, wrongProgram, appError, mismatch, storageBlocked', () => {
@@ -100,11 +101,11 @@ describe('strings: EN and AR (section 5)', () => {
     }
   });
 
-  it('amendment 2: `operationRunning` is a key of both tables; Compact has 52 keys in both languages', () => {
+  it('amendment 2: `operationRunning` is a key of both tables; Compact has 53 keys in both languages', () => {
     expect(Object.keys(EN)).toContain('operationRunning');
     expect(Object.keys(AR)).toContain('operationRunning');
-    expect(Object.keys(EN)).toHaveLength(52);
-    expect(Object.keys(AR)).toHaveLength(52);
+    expect(Object.keys(EN)).toHaveLength(53);
+    expect(Object.keys(AR)).toHaveLength(53);
   });
 
   it('EN has exactly the keys of the section 5 table', () => {

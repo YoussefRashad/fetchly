@@ -3,12 +3,16 @@ import type { DockMode, DockState, Settings } from '../../shared/types';
 import { queueAnchor, restoreQueueAnchor, type QueueAnchor } from './queueViewport';
 import { S } from './strings';
 
+type Selection = { id: string; action: 'follow' | 'play' };
+type Entry = Selection & { opener: HTMLButtonElement };
 type Problem = 'window' | 'save' | 'apply' | 'busy' | 'unknown' | 'sync' | 'folder';
 type SaveState = 'idle' | 'pending' | 'unconfirmed';
 
 /** Lives above both views so a forced restore cannot abandon a settings write. */
 export function useDockWindow(setSettings: (settings: Settings) => void) {
   const current = useRef<DockState | null>(null);
+  const [selection, setSelection] = useState<Selection | null>(null);
+  const returnId = useRef<string | null>(null);
   const [mode, setMode] = useState<DockMode>('full');
   const [moving, setMoving] = useState(false);
   const [problem, setProblem] = useState<Problem | null>(null);
@@ -19,6 +23,8 @@ export function useDockWindow(setSettings: (settings: Settings) => void) {
   const control = useRef<HTMLElement | null>(null);
   const apply = useCallback((next: DockState) => {
     if (current.current && next.revision <= current.current.revision) return;
+    if (next.mode === 'full') setSelection(null);
+    else if (next.mode === 'compact') setSelection(old => old?.action === 'play' ? null : old);
     current.current = next;
     setMode(next.mode);
   }, []);
@@ -36,23 +42,33 @@ export function useDockWindow(setSettings: (settings: Settings) => void) {
     if (mode !== 'full' || moving || !control.current) return;
     const saved = anchor.current;
     const button = control.current;
+    const id = returnId.current;
+    returnId.current = null;
     control.current = null;
     anchor.current = null;
     const restore = () => {
       if (saved) restoreQueueAnchor(saved);
       if (document.querySelector('[role="dialog"], [role="alertdialog"]')) return;
-      const target = button.isConnected ? button : document.querySelector<HTMLElement>('[data-control="dock"]');
-      const heading = document.querySelector<HTMLElement>('.queue-heading h1');
+      const replacement = id ? document.querySelector<HTMLElement>(
+        '[data-queue-id="' + CSS.escape(id) + '"] [data-action=more]') : null;
+      const target = [button, replacement, document.querySelector<HTMLElement>('[data-control="dock"]')]
+        .find(node => node?.isConnected && !node.matches(':disabled') && node.getClientRects().length);
+      const heading = document.querySelector<HTMLElement>('.library-heading h1, .queue-heading h1');
       const active = document.activeElement;
       if (active !== document.body && active !== target) return;
-      (target && !target.matches(':disabled') ? target : heading)?.focus({ preventScroll: true });
+      // Library can remount the row in another section while its transfer completes.
+      // Keep the saved viewport when the originating control is still in view.
+      if (target && id && (target === button || target === replacement)) {
+        target.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
+      }
+      (target ?? heading)?.focus({ preventScroll: true });
     };
     restore();
     const frame = requestAnimationFrame(restore);
     return () => cancelAnimationFrame(frame);
   }, [mode, moving]);
 
-  const transition = useCallback(async (to: DockMode): Promise<boolean> => {
+  const transition = useCallback(async (to: DockMode, entry?: Entry): Promise<boolean> => {
     setProblem(old => old === 'window' ? null : old);
     try {
       if (!current.current) {
@@ -65,7 +81,10 @@ export function useDockWindow(setSettings: (settings: Settings) => void) {
       if (before.mode === to) return true;
       if (before.mode === 'full') {
         anchor.current = queueAnchor();
-        control.current = document.querySelector('[data-control="dock"]');
+        control.current = entry?.opener ?? document.querySelector('[data-control="dock"]');
+        returnId.current = entry?.id ?? null;
+        // Record the target before onDock can arrive. A newer full revision clears it.
+        setSelection(entry ? { id: entry.id, action: entry.action } : null);
       }
       const result = await window.fetchly.setDock(to, before.revision);
       if (result.ok) {
@@ -80,17 +99,19 @@ export function useDockWindow(setSettings: (settings: Settings) => void) {
       if (refreshed.ok) apply(refreshed.value);
     } catch { /* Leave the retryable action visible. */ }
     if (current.current?.mode === to) return true;
+    if (entry && current.current?.mode === 'full') setSelection(null);
     setProblem('window');
     return false;
   }, [apply]);
 
-  const move = useCallback((to: DockMode): Promise<boolean> => {
+  const move = useCallback((to: DockMode, entry?: Entry): Promise<boolean> => {
     const active = inFlight.current;
+    if (entry && (active || (current.current && current.current.mode !== 'full'))) return Promise.resolve(false);
     if (active?.to === to) return active.done;
     // A drop or Open during an animation needs the new revision. Never replay a resize.
     if (active && to !== 'full') return Promise.resolve(false);
     setMoving(true);
-    const result = active ? active.done.then(() => transition(to)) : transition(to);
+    const result = active ? active.done.then(() => transition(to)) : transition(to, entry);
     const done = result.finally(() => {
       if (inFlight.current?.done !== done) return;
       inFlight.current = null;
@@ -139,6 +160,9 @@ export function useDockWindow(setSettings: (settings: Settings) => void) {
     busy: S.dockSaveBusy, unknown: S.dockReadBack, sync: S.dockReadFailed,
   };
   return {
+    followedId: selection?.action === 'follow' ? selection.id : null,
+    playerId: selection?.action === 'play' ? selection.id : null,
+    stopFollowing: () => setSelection(null),
     mode, move, moving, speed, save, notice: save === 'unconfirmed' ? S.dockReadFailed : problem && notices[problem],
     dismiss: () => setProblem(null),
   };

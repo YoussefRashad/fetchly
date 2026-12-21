@@ -657,7 +657,7 @@ export async function probeUrl(
     }
   }
   try {
-    return parseProbe(ran.stdout);
+    return parseProbe(ran.stdout, url);
   } catch {
     throw new ProbeError(UNREADABLE);
   }

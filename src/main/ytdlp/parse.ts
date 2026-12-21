@@ -1,3 +1,4 @@
+import { channelSource, isChannelId } from '../../shared/channel';
 import type { EntryReason, PlaylistEntry, ProbeResult } from '../../shared/types';
 import {
   CANNOT_WRITE,
@@ -31,10 +32,12 @@ function str(v: unknown): string | null {
  * Parses `yt-dlp -J --flat-playlist` output. Throws when it is not a JSON object.
  * A media probe lists at most MAX_HEIGHTS distinct heights, highest first.
  */
-export function parseProbe(json: string): MediaProbe {
+export function parseProbe(json: string, source?: string): MediaProbe {
   const raw: unknown = JSON.parse(json);
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) throw new Error('probe output is not an object');
   const info = raw as Record<string, unknown>;
+  const channel = source && channelSource(source) && isChannelId(info['channel_id'])
+    ? { channelId: info['channel_id'] } : {};
   const title = str(info['title']) ?? 'untitled';
 
   if (info['_type'] === 'playlist') {
@@ -48,7 +51,7 @@ export function parseProbe(json: string): MediaProbe {
       const reason = UNAVAILABLE_TITLES.get(entryTitle) ?? (url === '' ? 'unavailable' : null);
       return { index, url, title: entryTitle, unavailable: reason !== null, reason };
     });
-    return { kind: 'playlist', title, entries };
+    return { kind: 'playlist', ...channel, title, entries };
   }
 
   const formats = Array.isArray(info['formats']) ? (info['formats'] as unknown[]) : [];
@@ -59,7 +62,7 @@ export function parseProbe(json: string): MediaProbe {
   }
   // Highest first, then cut: heights[0] stays the maximum and only the lowest are dropped.
   const sorted = [...heights].sort((a, b) => b - a).slice(0, MAX_HEIGHTS);
-  return { kind: 'media', title, thumbnail: str(info['thumbnail']), heights: sorted };
+  return { kind: 'media', ...channel, title, thumbnail: str(info['thumbnail']), heights: sorted };
 }
 
 export type Line =

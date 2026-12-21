@@ -11,7 +11,7 @@ function playlistHeader(row: Element) {
 }
 
 export function queueAnchor(): QueueAnchor | null {
-  const main = document.querySelector('main');
+  const main = document.querySelector('.library-scroll') ?? document.querySelector('main');
   if (!main || main.scrollTop <= 0) return null;
   const top = main.getBoundingClientRect().top;
   for (const row of main.querySelectorAll<HTMLElement>('.job')) {
@@ -27,7 +27,7 @@ export function queueAnchor(): QueueAnchor | null {
 }
 
 export function restoreQueueAnchor({ row, offset, pinned }: QueueAnchor) {
-  const main = row.closest('main');
+  const main = row.closest('.library-scroll, main');
   if (!row.isConnected || !main) return;
   const box = row.getBoundingClientRect();
   const headerHeight = pinned ? playlistHeader(row)?.getBoundingClientRect().height ?? 0 : 0;
