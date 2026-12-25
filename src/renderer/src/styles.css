@@ -2488,6 +2488,7 @@ html[data-hidden] *::after {
 .update-meter progress { inline-size: clamp(60px, 12vw, 146px); accent-color: var(--accent); }
 .update-panel button:disabled .icon { animation: updating-spin 1.2s linear infinite; }
 @keyframes updating-spin { to { transform: rotate(360deg); } }
+.update-results a { color: var(--accent); }
 .update-results {
   display: grid;
   gap: 2px;

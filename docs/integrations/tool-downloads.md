@@ -64,9 +64,9 @@ A candidate found by the metadata check can turn out to be the installed build. 
 ## Windows Portable release contract
 
 `src/main/portableUpdates.ts` reads the latest stable release of `YoussefRashad/fetchly` on GitHub.
-Stable builds use numeric `X.Y.Z` and a matching `vX.Y.Z` or `X.Y.Z` tag. A locally installed `X.Y.Z-beta.N` can upgrade to the matching stable core or a higher version. Remote pre-releases are never offered. A newer release must contain one uploaded
+Stable builds use numeric `X.Y.Z` and a matching `vX.Y.Z` or `X.Y.Z` tag. A locally installed `X.Y.Z-beta.N` can upgrade to the matching stable core or a higher version. A remote pre-release is never downloaded or saved. An installed beta is told the version of a newer public beta, with a link to the releases page. A stable installation is not. A newer release must contain one uploaded
 `Fetchly-X.Y.Z-portable-x64.exe` with a matching release URL, SHA-256 digest and size up to 512 MiB.
-After a 404 from the latest endpoint, an empty public list or a single public pre-release in the one-item response means no stable release is available. Unexpected or inconsistent metadata stays unverified.
+After a 404 from the latest endpoint, a list of up to ten public releases that holds only pre-releases, or nothing, means no stable release is available. Unexpected or inconsistent metadata stays unverified.
 
 After native folder selection, the download has three minutes to complete. Fetchly checks size and digest,
 marks the file as downloaded from the Internet and creates the final name via a hard link without overwriting.

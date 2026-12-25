@@ -4,13 +4,13 @@
 
 Review a batch of links, choose video or audio quality and keep track of your downloads. Fetchly runs on Windows in English and Arabic. Resume supported transfers after restarting the app.
 
-**Source version · 0.1.0-beta.2**
+**Source version · 0.1.0-beta.3**
 
-The [workspace preview](docs/releases/workspace-preview.md) adds Playlist Sync, Download insights, Themes Studio, sound packs and keyboard commands. The Library, batch review, video tools and redesigned Settings described here are local preview features. An earlier Beta 2 package can have a different feature set. See the [Library test guide](docs/manual-checklist-library.md) for supported inputs and limits and [P0 verification](docs/releases/library-p0.md) for test results.
+The [workspace preview](docs/releases/workspace-preview.md) adds Playlist Sync, Download insights, Themes Studio, sound packs and keyboard commands. The Library, batch review, video tools and redesigned Settings described here are local preview features. An earlier Beta package can have a different feature set. See the [Library test guide](docs/manual-checklist-library.md) for supported inputs and limits and [P0 verification](docs/releases/library-p0.md) for test results.
 
-Only published builds are available for download. If Beta 2 is not listed yet, use the files and checksums from the same published release.
+Only published builds are available for download. If Beta 3 is not listed yet, use the files and checksums from the same published release.
 
-[Find builds on GitHub Releases](https://github.com/YoussefRashad/fetchly/releases) · [Beta 2 setup, checksums and limitations](docs/releases/v0.1.0-beta.2.md) · [Report a problem](https://github.com/YoussefRashad/fetchly/issues/new?template=beta-feedback.md)
+[Find builds on GitHub Releases](https://github.com/YoussefRashad/fetchly/releases) · [Beta 3 setup, checksums and limitations](docs/releases/v0.1.0-beta.3.md) · [Report a problem](https://github.com/YoussefRashad/fetchly/issues/new?template=beta-feedback.md)
 
 The Windows x64 Portable is unsigned. Windows may warn about the publisher. Check the release and file hash before running a preview. Existing installations share profile data with the Portable.
 

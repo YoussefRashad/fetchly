@@ -147,6 +147,7 @@ reaches the app through the worker's `fetchly:handoff`, `fetchly:preview` and `f
 - `checkUpdates()`, `downloadPortable()`, `updateComponents()` and `updateYtDlp()`
   require the current window's main frame and zero arguments. Main owns the
   release offer, asset URL, version, checksum and native folder selection.
+  The offer state `preview` carries only the version of a newer beta. It grants no download.
   A new check replaces any previous offer. A successful save consumes it.
   Each command returns a typed Result. A concurrent call fails with `updateBusy`.
   Unhandled update errors map to `updateFailed` without forwarding tool diagnostics.

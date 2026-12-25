@@ -42,6 +42,9 @@ interface Props {
 /** Where focus goes back when the drawer closes and its opener cannot take it (a language change remounts the rail). */
 const SETTINGS_RETURN_FOCUS: readonly string[] = ['nav.rail .rail-settings'];
 
+/** Opens in the default browser: the main process denies the new window and hands the link to Windows. */
+const RELEASES_PAGE = 'https://github.com/YoussefRashad/fetchly/releases';
+
 const EMPTY_VIEW: PairingsView = { pairings: [], codeOpen: false, unsaved: false };
 
 /**
@@ -628,6 +631,10 @@ export function SettingsDialog({ studio, updates, settings, schedule, pendingSav
             <div className="update-results" role="status" aria-atomic="true">
               {updates.busy ? <span className="sr-only">{texts[updates.busy]}</span>
                 : updates.result?.messages.map(key => <span key={key}>{texts[key]}</span>)}
+              {!updates.busy && updates.result?.preview && (
+                <span>{texts.preview(updates.result.preview)}{' '}
+                  <a href={RELEASES_PAGE} target="_blank" rel="noreferrer">{texts.releases}</a></span>
+              )}
             </div>
           </div>
           <button type="button" disabled={saving} onClick={onClose}>

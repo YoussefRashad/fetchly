@@ -40,10 +40,40 @@ function newer(next: string, installed: string) {
   return (next.split('.').map((v, i) => Number(v) - current[i]!).find(Boolean) ?? 0) > 0;
 }
 
+const beta = /^((?:0|[1-9]\d{0,8})(?:\.(?:0|[1-9]\d{0,8})){2})-beta\.([1-9]\d{0,8})$/u;
+
+/** True when the version `next` is a beta that is newer than the installed beta. */
+function newerBeta(next: string, installed: string): boolean {
+  const a = beta.exec(next);
+  const b = beta.exec(installed);
+  if (!a || !b) return false;
+  return a[1] === b[1] ? Number(a[2]) > Number(b[2]) : newer(a[1]!, b[1]!);
+}
+
+/** The newest beta above the installed one in a list of public releases, or null. */
+function newestBeta(list: readonly Record<string, unknown>[], installed: string): string | null {
+  let best: string | null = null;
+  for (const item of list) {
+    if (item.prerelease !== true || typeof item.tag_name !== 'string') continue;
+    const version = item.tag_name.replace(/^v/u, '');
+    if (newerBeta(version, best ?? installed)) best = version;
+  }
+  return best;
+}
+
 /** Only the main process knows the release asset. A check never executes or writes anything. */
 export function portableUpdates(installed: string, request: Request = fetch, mark = markFromInternet) {
   let offer: Asset | undefined;
   let revision = 0;
+  /** The newest public releases, or a throw when the answer is not a list of them. */
+  async function publicReleases(options: RequestInit): Promise<Record<string, unknown>[]> {
+    const list = await metadata(await request(releases + '?per_page=10', options));
+    if (!Array.isArray(list) || !list.every((item: unknown): item is Record<string, unknown> =>
+      record(item) && item.draft === false && typeof item.prerelease === 'boolean' &&
+      typeof item.tag_name === 'string' && item.tag_name.length > 0)) throw Error();
+    return list;
+  }
+
   async function check(): Promise<PortableOffer> {
     const id = ++revision;
     offer = undefined;
@@ -53,21 +83,24 @@ export function portableUpdates(installed: string, request: Request = fetch, mar
       const latest = await request(releases + '/latest', options);
       if (latest.status === 404) {
         await latest.body?.cancel();
-        const list = await metadata(await request(releases + '?per_page=1', options));
         // GitHub's latest endpoint excludes pre-releases, but the public list includes them.
-        if (Array.isArray(list) && (list.length === 0 ||
-          (list.length === 1 && record(list[0]) && list[0].draft === false && list[0].prerelease === true &&
-           typeof list[0].tag_name === 'string' && list[0].tag_name.length > 0))) return { state: 'empty' };
-        throw Error();
+        const list = await publicReleases(options);
+        if (list.some(item => item.prerelease !== true)) throw Error();
+        const preview = newestBeta(list, installed);
+        return preview ? { state: 'preview', version: preview } : { state: 'empty' };
       }
       const data = await metadata(latest);
       if (!record(data) || data.draft !== false || data.prerelease !== false ||
           typeof data.tag_name !== 'string' || !Array.isArray(data.assets)) throw Error();
       const version = data.tag_name.replace(/^v/u, '');
-      // A local beta may upgrade to the same core's final build. Remote offers stay stable-only.
+      // A local beta may upgrade to the same core's final build. Only a stable build is ever saved.
       const core = installed.replace(/-beta\.[1-9]\d{0,8}$/u, '');
       if (!stable.test(version) || !stable.test(core)) throw Error();
-      if (!(core !== installed && version === core) && !newer(version, core)) return { state: 'current' };
+      if (!(core !== installed && version === core) && !newer(version, core)) {
+        // An installed beta can be ahead of the latest stable build and still have a newer beta to hear about.
+        const preview = core === installed ? null : newestBeta(await publicReleases(options), installed);
+        return preview ? { state: 'preview', version: preview } : { state: 'current' };
+      }
       const name = 'Fetchly-' + version + '-portable-x64.exe';
       const url = 'https://github.com/' + repo + '/releases/download/' + data.tag_name + '/' + name;
       const matches = data.assets.filter((a: unknown) => record(a) && a.name === name);

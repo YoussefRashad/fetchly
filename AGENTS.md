@@ -6,7 +6,7 @@ restarts. It is a window, a queue and a process supervisor around yt-dlp, ffmpeg
 Manifest V3 extension that hands links to the app over a loopback server. Not a backend service: there is no
 database and no hosted API. The repository is public.
 
-Stack (from manifests, not guessed): Electron 45.4.1, React 19.3.1, TypeScript 6.0.3 (`strict`,
+Stack (from manifests, not guessed): Electron 45.8.2, React 19.3.1, TypeScript 6.0.3 (`strict`,
 `noUncheckedIndexedAccess`), electron-vite 6.0.0, Vite 8.3.8, Vitest 5.1.1, ESLint 10.15.0 with typescript-eslint,
 yauzl 3, playwright-core 1.49.1 (opt-in real-app checks only). Extension: `extension/` (Chrome/Edge MV3,
 `manifest.json`, `src/service-worker.ts`, `src/popup.ts`, `src/lib/*`), type-checked with `tsconfig.ext.json` and
