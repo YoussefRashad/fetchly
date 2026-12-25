@@ -4,7 +4,8 @@
  * never changes, delays or cancels a request, and no listener returns a value. Collection runs whether or not the
  * browser is paired: nothing leaves the browser before a trusted click (A4-Q14).
  *
- * Module memory, lost when the worker stops: the Referer map (Y7, by requestId, 200 entries), the recent set (Y10,
+ * Module memory, lost when the worker stops: the Referer map (Y7, by requestId, 200 entries; it also holds the address
+ * each request started from, which a redirected player still shows), the recent set (Y10,
  * 500 keys) and the time of the last sweep (Y29). The lists themselves are in candidateStore.
  *
  * Y6: the sweep-due check is the first statement of every listener but the two runtime ones. After it, a request Y1 or
@@ -22,6 +23,7 @@ import {
   isExcludedPath,
   isFresh,
   type ResponseDetails,
+  type SentRequest,
 } from './candidateModel';
 import type { CandidateStore, StoreEffect } from './candidateStore';
 
@@ -89,6 +91,9 @@ function cheaplyEligible(d: RequestEventDetails): boolean {
   return typeof url === 'string' && url.length <= CAND_URL_MAX && PRINTABLE_NO_SPACE.test(url);
 }
 
+/** A request's address as first sent, when it is within the length cap and the character rule; else null. */
+const firstUrlOf = (url: unknown): string | null => (typeof url === 'string' && url.length <= CAND_URL_MAX && PRINTABLE_NO_SPACE.test(url) ? url : null);
+
 /** Y7: the browser's Referer, reduced; null when it sent none or it cannot be reduced. */
 function refererOf(headers: RequestEventDetails['requestHeaders']): string | null {
   if (!Array.isArray(headers)) return null;
@@ -100,9 +105,9 @@ function refererOf(headers: RequestEventDetails['requestHeaders']): string | nul
 
 export function registerCandidates(deps: CandidateDeps): void {
   const { webRequest, tabs, runtime, store } = deps;
-  /** Y7: requestId -> the reduced Referer of its last hop; oldest first. */
-  const referers = new Map<string, { referer: string | null }>();
-  /** Y10: key (tab, document, URL) -> the stored entry's firstSeen; oldest first. A cache only. */
+  /** Y7: requestId -> the reduced Referer of its last hop and the address of its first; oldest first. */
+  const referers = new Map<string, SentRequest>();
+  /** Y10: key (tab, document, URL, first address when redirected) -> the stored entry's firstSeen; oldest first. A cache only. */
   const recent = new Map<string, number>();
   /** Y29: when the last sweep started; null until the first. */
   let lastSweep: number | null = null;
@@ -115,7 +120,8 @@ export function registerCandidates(deps: CandidateDeps): void {
   /** The store's connection generation the recent set was filled under (review-2 B). */
   let generation = store.connectionGeneration;
 
-  const keyOf = (tabId: number, documentId: string, url: string): string => JSON.stringify([tabId, documentId, url]);
+  const keyOf = (tabId: number, documentId: string, url: string, firstUrl: string | null): string =>
+    JSON.stringify([tabId, documentId, url, firstUrl]);
 
   /**
    * Y10: what a completed transaction tells the recent set. A write handed over under an older connection generation
@@ -177,8 +183,10 @@ export function registerCandidates(deps: CandidateDeps): void {
     }
     // Y6, Y7: only a considered request whose path Y5 does not exclude gets a map entry.
     if (!isConsideredRequest(d) || typeof d.requestId !== 'string' || isExcludedPath(d.url)) return;
+    // A redirect sends the same request again: the first hop's address is kept, the Referer is the last hop's.
+    const earlier = referers.get(d.requestId);
     referers.delete(d.requestId);
-    referers.set(d.requestId, { referer: refererOf(d.requestHeaders) });
+    referers.set(d.requestId, { referer: refererOf(d.requestHeaders), firstUrl: earlier === undefined ? firstUrlOf(d.url) : (earlier.firstUrl ?? null) });
     for (const old of referers.keys()) {
       if (referers.size <= REFERER_MAP_MAX) break;
       referers.delete(old);
@@ -200,16 +208,17 @@ export function registerCandidates(deps: CandidateDeps): void {
       generation = store.connectionGeneration;
       recent.clear();
     }
-    // Y6, Y10: the recent set is looked up by (tab, document, URL) before the response headers are read or the response
+    // Y6, Y10: the recent set is looked up by (tab, document, URL, first address) before the response headers are read or the response
     // is classified (review-1 #17). The key is the one a stored observation of this event gets: classify keeps the URL
     // and the document id as given.
-    const key = keyOf(tabId, documentId, url);
+    const seen = typeof d.requestId === 'string' ? (referers.get(d.requestId) ?? null) : null;
+    const firstUrl = seen?.firstUrl ?? null;
+    const key = keyOf(tabId, documentId, url, firstUrl === url ? null : firstUrl);
     const hit = recent.get(key);
     if (hit !== undefined) {
       if (isFresh(hit, now) && pending === 0) return;
       if (!isFresh(hit, now)) recent.delete(key);
     }
-    const seen = typeof d.requestId === 'string' ? (referers.get(d.requestId) ?? null) : null;
     const entry = classify(d, seen);
     if (entry === null) return;
     write(store.apply(tabId, { type: 'add', entry }, now), key);

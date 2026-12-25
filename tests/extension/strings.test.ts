@@ -27,7 +27,7 @@ const TABLE: Record<string, [string, string]> = {
   notPaired: ['Not paired', 'غير مربوط'],
   notPairedHint: ['In Fetchly, open Settings, press Pair a browser, then type the code here.', 'في Fetchly افتح الإعدادات واضغط «ربط متصفح»، ثم اكتب الرمز هنا.'],
   appNotRunning: ['Fetchly is not running', 'Fetchly لا يعمل'],
-  mediaUnavailable: ['Play this video, then try its button again.', 'شغّل الفيديو ده وجرّب زرّه تاني.'],
+  mediaUnavailable: ['Play this video, then try its button again.', 'شغّل هذا الفيديو، ثم جرّب زرّه مرة أخرى.'],
   appNotRunningHint: ['Start Fetchly. If you changed its port, pair again.', 'شغّل Fetchly. إذا غيّرت المنفذ، اربط من جديد.'],
   wrongProgram: ['Another program uses this port', 'برنامج آخر يستخدم هذا المنفذ'],
   connected: ['Connected', 'متصل'],

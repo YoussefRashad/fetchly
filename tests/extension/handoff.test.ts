@@ -2889,6 +2889,28 @@ describe('A4b button selection and local body-size retry', () => {
     await verifyReceiver(r);
   });
 
+  it('sends the observed address of a redirected player, never the one the page gave', async () => {
+    const url = 'https://cdn.example/movie.mp4?sig=1';
+    const r = rig({ selectCandidates: async () => [{ url, kind: 'file', size: null, referer: PAGE_URL, contentType: 'video/mp4' }] });
+    await r.send({ type: 'fetchly:media', mediaUrl: 'https://page.example/play/1' }, { ...tabSender(r.chrome, { url: PAGE_URL }), documentId: 'doc' });
+    expect(r.calls).toEqual([{ path: '/v1/handoff', body: {
+      source: 'button', url, pageTitle: null, referer: null, candidates: [], cookies: null, userAgent: null,
+    } }]);
+    await verifyReceiver(r);
+  });
+
+  it.each([
+    ['an IP address', ['http://192.168.1.1/a.mp4']],
+    ['a local name', ['http://router/a.mp4']],
+    ['an excluded path', ['https://cdn.example/seg.m4s']],
+    ['more than one record', ['https://cdn.example/a.mp4', 'https://cdn.example/b.mp4']],
+  ])('sends nothing when a redirected player leads to %s', async (_name, found) => {
+    const r = rig({ selectCandidates: async () => found.map(url => ({ url, kind: 'file' as const, size: null, referer: null, contentType: null })) });
+    await r.send({ type: 'fetchly:media', mediaUrl: 'https://page.example/play/1' }, { ...tabSender(r.chrome, { url: PAGE_URL }), documentId: 'doc' });
+    expect(r.calls).toEqual([]);
+    expect(r.toasts()).toEqual([{ type: 'fetchly:toast', toast: 'mediaUnavailable' }]);
+  });
+
   it('never substitutes a page or another player for unobserved media', async () => {
     const r = rig();
     const sender = { ...tabSender(r.chrome, { url: PAGE_URL }), documentId: 'doc' };

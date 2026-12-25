@@ -80,7 +80,7 @@ export const AR: Strings = {
   notPaired: 'غير مربوط',
   notPairedHint: 'في Fetchly افتح الإعدادات واضغط «ربط متصفح»، ثم اكتب الرمز هنا.',
   appNotRunning: 'Fetchly لا يعمل',
-  mediaUnavailable: 'شغّل الفيديو ده وجرّب زرّه تاني.',
+  mediaUnavailable: 'شغّل هذا الفيديو، ثم جرّب زرّه مرة أخرى.',
   appNotRunningHint: 'شغّل Fetchly. إذا غيّرت المنفذ، اربط من جديد.',
   wrongProgram: 'برنامج آخر يستخدم هذا المنفذ',
   connected: 'متصل',

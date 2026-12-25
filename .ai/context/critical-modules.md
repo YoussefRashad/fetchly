@@ -118,7 +118,9 @@ own rules: `extension/AGENTS.md`; its side of the protocol: `docs/api-convention
   This flow shares the button gate, per-tab throttle and document-targeted feedback. The store worker refuses it.
 - Full also accepts `fetchly:media { mediaUrl }` on trusted video clicks in a grid or a direct media frame.
   The URL is only a selector. The worker requires an exact recent media record in the same tab, document,
-  frame and navigation epoch. It rejects IP literals and local names. A miss sends nothing to the app.
+  frame and navigation epoch. The value may be the record's address or one that the browser saw redirected to it
+  (`firstUrls`, at most 4, latest record first). An `http` value with no record is tried as `https`. Only the record's address is sent, after the same host checks.
+  The worker rejects IP literals and local names. A miss sends nothing to the app.
   A full-sized grid player keeps its exact source even if it was covered or offscreen when first seen.
   Ineligible sources and excluded hosts receive the unsupported-link notice before any candidate lookup.
   Selectors above 4096 UTF-16 units cannot match the candidate cache. The worker returns
@@ -135,7 +137,8 @@ own rules: `extension/AGENTS.md`; its side of the protocol: `docs/api-convention
   entries. Frame 0 takes its own document first, then other frames, oldest first within each group. Invalid
   `documentId` or a failed read gives an empty list. Each candidate carries the reduced Referer seen by the
   worker, including null if withheld. Only a missed observation falls back to `reduceReferer(tabUrl)`.
-- The worker observes HTTP(S) headers even while unpaired. It keeps per-tab stream addresses, which can include
+- The worker observes HTTP(S) headers even while unpaired. It keeps per-tab stream addresses (and, for a redirected
+  request, the address it started from), which can include
   signed queries, in a second extension-origin IndexedDB, `fetchly-candidates` v1 (`tabs`, keyed by tab ID).
   Limits are 40 entries per tab and 50 tabs. An address-change event can store the tab's origin, path and query, only while the record holds a stream entry.
   Worker suspension preserves the database. Tab close removes the record. Browser startup and install events
