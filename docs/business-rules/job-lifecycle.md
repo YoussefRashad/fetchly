@@ -17,7 +17,7 @@ queued -start-> probing -firstProgress-> downloading -merging-> merging -done-> 
 | `merging` | probing, downloading | merging |
 | `done` | probing, downloading, merging | done |
 | `pause` | queued, probing, downloading | paused |
-| `resume` | paused | queued |
+| `resume` | paused | queued (resets `attempts` to 0) |
 | `retry` | failed | queued (resets `attempts` to 0) |
 | `fail` | queued, probing, downloading, merging | failed |
 | `skip` | queued, probing, downloading | skipped |
@@ -31,7 +31,8 @@ apply. `probing`, `downloading` and `merging` are active: they hold a queue slot
 
 - At most `maxConcurrent` active jobs (1 to 8, default 3), counted across all playlists, not per playlist.
 - A playlist is a group whose items are separate jobs: each can be paused, cancelled and retried alone. A group
-  verb (`pause`, `resume`, `cancel`, `Queue.group`) runs the same verb on every item of the group.
+  verb (`pause`, `resume`, `cancel`, `retry`, `Queue.group`) runs the same verb on every item of the group; an item
+  the verb does not apply to is left alone. "Retry all failed" in the Failed filter sends one `retry` per failed job.
 - Cancel removes a skipped row without engine cleanup, both directly and in a group. Another download can
   already own that name. Group Cancel also removes done rows without deleting their files.
 - Main lists each prepared destination once before Add and passes those listings only to the allocator.
@@ -45,6 +46,10 @@ apply. `probing`, `downloading` and `merging` are active: they hold a queue slot
   If either identity is `null`, the queue counts the claim, so the new name may get ` (2)`.
 - Automatic retry: a retryable failure with fewer than 3 attempts goes back to `queued` with reason
   "retrying (n/3)", after 5 s, 20 s, then 60 s. A final error fails the job with its reason.
+- The count of attempts starts over on Resume and Retry, and after a healthy run: the byte count of a resumable job
+  kept changing for 10 minutes with no gap over 60 s (`HEALTHY_RUN_MS`, `HEALTHY_GAP_MS`). A start begins a new run.
+  A job that cannot resume never gets this: it starts from zero each time, so it would be retried for ever.
+- A job that cannot resume starts with a byte count of 0, whatever the last run reached.
 - `usesYtdlp(job)` selects the media engine for every media job and for a file job with `oneShotLogin`.
   Other file jobs use aria2.
 - Before sign-in or launch, the queue checks each destination against the installer directory and

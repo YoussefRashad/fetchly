@@ -1,6 +1,6 @@
 import { cookie } from '../logins/fixtures';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import { createServer as createTcpServer, type AddressInfo, type Server as TcpServer, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -138,7 +138,7 @@ describe('FileEngine', () => {
       method: 'aria2.addUri',
       params: [['https://example.com/x.zip'], {
         dir, out: 'x.zip', 'max-download-limit': '307200',
-        ...(resumable ? {} : { split: '1', 'max-connection-per-server': '1' }),
+        ...(resumable ? {} : { split: '1', 'max-connection-per-server': '1', 'always-resume': 'false' }),
       }],
     });
   });
@@ -305,6 +305,104 @@ describe('FileEngine', () => {
     writeFileSync(join(dir, 'x.zip'), 'finished');
     await engine.discard(fileJob());
     expect(existsSync(join(dir, 'x.zip'))).toBe(true);
+  });
+
+  describe('a server without ranges that gives no length', () => {
+    const path = () => join(dir, 'x.zip');
+    let job: Job;
+    beforeEach(() => { job = fileJob({ resumable: false }); });
+    /** Starts the job, writes the file as aria2 would, and waits until bytes were reported. */
+    async function receive(...then: Parameters<FakeAria2['script']>): Promise<void> {
+      const answer = rpc.hold(TELL);
+      rpc.script(active(0, 0, 5), ...then);
+      engine.start(job, ctx);
+      await waitFor(() => tellCalls() > 0);
+      writeFileSync(path(), 'partial');
+      answer();
+      await waitFor(() => progress().length > 0);
+    }
+
+    it('a stop deletes the partial, so the next start is not refused', async () => {
+      await receive();
+      await engine.stop(job.id);
+      expect(existsSync(path())).toBe(false);
+    });
+
+    it('a failure deletes it too', async () => {
+      await receive(failed(1, 'connection lost'));
+      await waitFor(ended);
+      expect(ended()).toMatchObject({ type: 'error', retryable: true });
+      expect(existsSync(path())).toBe(false);
+    });
+
+    it('the death of the service deletes it too', async () => {
+      await receive();
+      engine.attach(daemonOn(new FakeAria2()));
+      expect(existsSync(path())).toBe(false);
+    });
+
+    it('a finished file stays', async () => {
+      await receive(complete(7));
+      await waitFor(ended);
+      expect(ended()).toMatchObject({ type: 'done', fileName: 'x.zip' });
+      await engine.discard(job);
+      expect(existsSync(path())).toBe(true);
+    });
+
+    it('a locked partial does not fail the stop; the next start deletes it', async () => {
+      await receive();
+      const locked = vi.mocked(rmSync).mockImplementation(() => { throw Object.assign(new Error('busy'), { code: 'EBUSY' }); });
+      try {
+        await engine.stop(job.id);
+        expect(existsSync(path())).toBe(true);
+      } finally { locked.mockReset(); locked.mockImplementation((await vi.importActual<typeof import('node:fs')>('node:fs')).rmSync); }
+      engine.start(job, ctx);
+      expect(existsSync(path())).toBe(false);
+      await engine.stop(job.id);
+    });
+
+    it('a file that was there before the start is never deleted', async () => {
+      writeFileSync(path(), 'someone else');
+      await receive();
+      await engine.discard(job);
+      expect(existsSync(path())).toBe(true);
+    });
+
+    it('a file that appears before any byte was received is never deleted', async () => {
+      const answer = rpc.hold(TELL);
+      rpc.script(active(0, 0, 0));
+      engine.start(job, ctx);
+      await waitFor(() => tellCalls() > 0);
+      writeFileSync(path(), 'someone else');
+      answer();
+      await waitFor(() => progress().length > 0);
+      await engine.discard(job);
+      expect(existsSync(path())).toBe(true);
+    });
+
+    it('a file put in place of the partial is never deleted', async () => {
+      await receive();
+      writeFileSync(join(dir, 'other'), 'someone else');
+      renameSync(join(dir, 'other'), path());
+      await engine.discard(job);
+      expect(existsSync(path())).toBe(true);
+    });
+
+    it.each([
+      ['a server with ranges', { resumable: true }, 0],
+      ['a known length', { resumable: false }, 100],
+    ])('%s keeps its partial on a stop', async (_name, over, total) => {
+      const answer = rpc.hold(TELL);
+      rpc.script(active(5, total, 5));
+      job = fileJob(over);
+      engine.start(job, ctx);
+      await waitFor(() => tellCalls() > 0);
+      writeFileSync(path(), 'partial');
+      answer();
+      await waitFor(() => progress().length > 0);
+      await engine.stop(job.id);
+      expect(existsSync(path())).toBe(true);
+    });
   });
 
   it('has no global speed limit any more', async () => {

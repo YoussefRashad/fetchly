@@ -18,6 +18,10 @@ export const RETRY_DELAYS_MS = [5000, 20000, 60000];
 /** While the last save failed, the save is tried again after this delay (OQ2). */
 export const SAVE_RETRY_MS = 60000;
 const MAX_ATTEMPTS = RETRY_DELAYS_MS.length;
+/** A resumable download that keeps moving this long gets its automatic retries back. */
+export const HEALTHY_RUN_MS = 10 * 60_000;
+/** A longer pause between two moves starts the healthy run again. */
+export const HEALTHY_GAP_MS = 60_000;
 const NOTIFY_EVERY_MS = 250;
 const SAVE_PROGRESS_EVERY_MS = 5000;
 
@@ -217,6 +221,8 @@ export class Queue {
    * removed, so the next settings save sends it again.
    */
   private readonly limits = new Map<string, { bytes: number | null }>();
+  /** By job id: when the present unbroken run of byte counts began and last moved. Dropped at every start. */
+  private readonly runs = new Map<string, { since: number; moved: number }>();
   private readonly changedListeners: ((s: Snapshot) => void)[] = [];
   private readonly finishedListeners: ((e: Finished) => void)[] = [];
   private readonly saveListeners: ((error: string | null) => void)[] = [];
@@ -737,8 +743,10 @@ export class Queue {
         const stateChanged = job.state === 'probing';
         const next = stateChanged ? transition(job, { type: 'firstProgress' }) : job;
         // A tool's number that is not a finite count is not stored: the list must load again.
+        const moved = count(ev.bytesDone) !== null && ev.bytesDone !== job.bytesDone;
         this.replace({
           ...next,
+          attempts: moved && this.ranHealthy(job) ? 0 : next.attempts,
           bytesDone: count(ev.bytesDone) ?? next.bytesDone,
           // A media total is the current stream's size: an unknown one clears it. A file keeps its probed size.
           bytesTotal: count(ev.bytesTotal) ?? (job.kind === 'media' ? null : next.bytesTotal),
@@ -795,6 +803,22 @@ export class Queue {
         this.onFailure(job, ev);
         return;
     }
+  }
+
+  /**
+   * Notes one move of the byte count; true once the job has moved without a long gap for HEALTHY_RUN_MS. Never for a
+   * job that cannot resume: it starts from zero each time, so it always moves and would be retried for ever.
+   */
+  private ranHealthy(job: Job): boolean {
+    if (!job.resumable) return false;
+    const now = this.now();
+    const run = this.runs.get(job.id);
+    if (run === undefined || now < run.moved || now - run.moved > HEALTHY_GAP_MS) {
+      this.runs.set(job.id, { since: now, moved: now });
+      return false;
+    }
+    run.moved = now;
+    return now - run.since >= HEALTHY_RUN_MS;
   }
 
   /** A job's engine gave up on it: retried after a delay when it may be, else failed or skipped and announced. */
@@ -960,7 +984,11 @@ export class Queue {
       }
       // The share counts only the jobs that really start.
       const limit = this.share();
-      for (const { job, extras } of ready) {
+      for (const { job: found, extras } of ready) {
+        // A download that cannot resume starts from zero, so the count of the last run is no longer true.
+        const job = found.resumable ? found : { ...found, bytesDone: 0 };
+        if (job !== found) this.replace(job);
+        this.runs.delete(job.id);
         this.limits.set(job.id, { bytes: limit });
         this.starting = { id: job.id, failed: false, terminal: failedAtStart };
         try {
@@ -1133,6 +1161,7 @@ export class Queue {
   private remove(id: string): void {
     this.jobs = this.jobs.filter((j) => j.id !== id);
     this.limits.delete(id);
+    this.runs.delete(id);
   }
 
   /** Applies a state-machine event when it is legal for the job's current state; otherwise does nothing. */

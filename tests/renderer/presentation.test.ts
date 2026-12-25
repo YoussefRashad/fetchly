@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { makeJob } from '../helpers';
 import { groupSummary, allowedVerbs, rowStatus } from '../../src/renderer/src/format';
-import { defaults, effectiveReduced, splitName } from '../../src/renderer/src/model/presentation';
+import { defaults, effectiveReduced, nameParts, splitName } from '../../src/renderer/src/model/presentation';
 import { flashStep, FLASH_IDLE } from '../../src/renderer/src/model/flash';
 import { laneView } from '../../src/renderer/src/model/laneView';
 import { laneModel } from '../../src/renderer/src/model/lanes';
@@ -27,6 +27,28 @@ describe('Pulse session', () => {
     expect(splitName('Book.abcdefghijklmnop')).toEqual(['Book', '.abcdefghijklmnop']);
     expect(splitName('.notes')).toEqual(['.notes', '']);
     expect(splitName('Week 1')).toEqual(['Week 1', '']);
+  });
+  it.each([
+    ['الحلقة 12.mp4', 'الحلقة ', '12.mp4'],
+    ['دليل PDF.pdf', 'دليل ', 'PDF.pdf'],
+    ['ملخص 2026 (final) v2.mp4', 'ملخص ', '2026 (final) v2.mp4'],
+    ['الحلقة (12).mp4', 'الحلقة ', '(12).mp4'],
+    ['الجزء - 2.mp4', 'الجزء - ', '2.mp4'],
+    // Nothing left-to-right before the extension: the dot stays with the name, where the browser puts it.
+    ['دليل.pdf', 'دليل.', 'pdf'],
+    ['الحلقة (عربي).mp4', 'الحلقة (عربي).', 'mp4'],
+    ['שיר 3.mp3', 'שיר ', '3.mp3'],
+    // The longest ending, one too long to keep whole, no extension, and an extension that is itself right-to-left.
+    ['شرح ' + 'a'.repeat(20) + '.mp4', 'شرح ', 'a'.repeat(20) + '.mp4'],
+    ['شرح ' + 'a'.repeat(21) + '.mp4', 'شرح ' + 'a'.repeat(21) + '.mp4', ''],
+    ['الحلقة 12', 'الحلقة 12', ''],
+    ['ملف.نص', 'ملف.نص', ''],
+    // A left-to-right name is cut at its extension, as before.
+    ['Lesson 12.mp4', 'Lesson 12', '.mp4'],
+    ['Show الحلقة 12.mp4', 'Show الحلقة 12', '.mp4'],
+    ['12.mp4', '12', '.mp4'],
+  ])('cuts %s for a row', (name, start, ending) => {
+    expect(nameParts(name)).toEqual([start, ending]);
   });
   it('does not offer file deletion for a missing name', () => {
     expect(allowedVerbs(makeJob({ state: 'done', fileName: null }))).toEqual(['remove']);

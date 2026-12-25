@@ -63,7 +63,7 @@ export const EN = {
     remove: 'Remove from list',
     removeWithFile: 'Delete file',
   } satisfies Record<JobVerb, string>,
-  groupVerbs: { pause: 'Pause all', resume: 'Resume all', cancel: 'Cancel all' } satisfies Record<GroupVerb, string>,
+  groupVerbs: { pause: 'Pause all', resume: 'Resume all', cancel: 'Cancel all', retry: 'Retry all failed' } satisfies Record<GroupVerb, string>,
   openFile: 'Open',
   openFolder: 'Open folder',
   confirmCancel: (name: string, dir: string) => `Cancel “${fsi(name)}”? What was downloaded so far will be deleted.\n${fsi(dir)}`,

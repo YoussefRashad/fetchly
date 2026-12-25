@@ -167,7 +167,7 @@ describe('the strings C4 adds (4.5)', () => {
 
   it('no existing text changed: the verbs, the group verbs, open, items and the three status words laneTexts reuses', () => {
     expect(EN.verbs.remove).toBe('Remove from list');
-    expect(EN.groupVerbs).toEqual({ pause: 'Pause all', resume: 'Resume all', cancel: 'Cancel all' });
+    expect(EN.groupVerbs).toEqual({ pause: 'Pause all', resume: 'Resume all', cancel: 'Cancel all', retry: 'Retry all failed' });
     expect(EN.openFile).toBe('Open');
     expect(EN.openFolder).toBe('Open folder');
     expect(EN.items(2, 3)).toBe('2 / 3');

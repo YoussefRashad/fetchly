@@ -27,6 +27,9 @@ Fetchly sends `split=1` and `max-connection-per-server=1` for that job. This avo
 parallel full-body requests to servers that ignored the range. Other transfers retain their
 own limits. The number of simultaneous files is a separate queue setting.
 
+The same jobs send `always-resume=false`. When a control file is left from a pause or a failure and the server
+refuses the range, aria2 then downloads the file from the beginning instead of giving up.
+
 `aria2.addUri` receives `win32.resolve(job.dir)` as `dir` and the stored file name as `out`
 (`src/main/engines/file.ts`). Resolving first keeps aria2 from creating a folder that a later `..` removes.
 The start check rejects `${` in the folder before aria2 can substitute it. The call adds `referer` and
@@ -54,12 +57,19 @@ for the separate restored-name risk before Resume.
   This state can last until the daemon exits. Confirmed exit permits a pending stop or a retry.
 - Retries resume from the `.aria2` control file next to the download. A late aria2 answer never releases a job
   that was restarted, and a job is never added to aria2 twice.
+- A server that gives neither ranges nor a length leaves a payload without a control file, and aria2 refuses to
+  write over it (error 13, "file already exists"). `FileEngine` therefore deletes that payload when the download
+  stops, fails or loses its daemon, because the next start begins from zero anyway. It does so only with proof that
+  this download created the file: neither name existed when it was added, aria2 reported received bytes with no
+  total, and the volume ID, file ID and creation time still match. A locked file is tried again for half a second
+  and at the next start or cancel. The proof lives in memory: after a crash of Fetchly the leftover stays, and the
+  job ends with "file already exists" until the user moves the file.
 - No automatic daemon restart. When aria2 fails, the `engine` banner offers a retry, which runs
   `EngineHost.retry()` (single-flight); `FileEngine.attach` releases the tracked jobs with a retryable error.
 
 ## Stop
 
-Pause runs `forcePause`, then `remove`; partial files are kept. At quit the daemon gets `aria2.shutdown`, then
+Pause runs `forcePause`, then `remove`; partial files are kept, except the case without a length above. At quit the daemon gets `aria2.shutdown`, then
 `child.kill()`, inside the 5 s quit budget. On cancel, `discard` waits for the stop and skips all folder reads and
 deletions if the stored folder fails `isFixedDir`. Otherwise one listing serves both names. Only a verified
 regular `.aria2` control file permits cleanup. Fetchly attempts to remove it first and checks the payload

@@ -1,4 +1,4 @@
-import { useEffect, useState, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from 'react';
+import { useEffect, useEffectEvent, useState, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from 'react';
 import { FOCUSABLE, isCloseKey, pickReturnTarget, trapStep, type TabPosition } from '../model/dialogFocus';
 
 /**
@@ -43,6 +43,9 @@ export function useDialogFocus(
     list[index]?.focus();
   };
 
+  // The dialog's present onClose, not the one of its first render: what closing keeps can change while it is open.
+  const closeNow = useEffectEvent(onClose);
+
   useEffect(() => {
     // Focus on open: the title, unless something inside the dialog (a section heading) already has focus.
     if (!root.current?.contains(document.activeElement)) {
@@ -56,7 +59,7 @@ export function useDialogFocus(
       if (document.activeElement !== null && document.activeElement !== document.body) return;
       if (root.current?.closest('[inert]') !== null) return;
       e.preventDefault();
-      onClose();
+      closeNow();
     };
     document.addEventListener('keydown', onDocumentKeyDown);
     // Focus return. A passive cleanup: it runs after the closing commit's DOM changes, so an inert removed in that

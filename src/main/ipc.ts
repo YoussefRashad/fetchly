@@ -125,7 +125,7 @@ const HANDOFF_GONE = 'This link from the browser is no longer open. Send it agai
 const JOB_VERBS = Object.keys({
   pause: true, resume: true, cancel: true, retry: true, remove: true, removeWithFile: true,
 } satisfies Record<JobVerb, true>);
-const GROUP_VERBS = Object.keys({ pause: true, resume: true, cancel: true } satisfies Record<GroupVerb, true>);
+const GROUP_VERBS = Object.keys({ pause: true, resume: true, cancel: true, retry: true } satisfies Record<GroupVerb, true>);
 const FOLDER_MODES = Object.keys({ suggested: true, manual: true } satisfies Record<AddRequest['folderChoice']['mode'], true>);
 
 /** A fixed code with its English text. */

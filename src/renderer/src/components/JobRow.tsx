@@ -15,7 +15,7 @@ import { laneModel } from '../model/lanes';
 import { runQueueCommand } from '../queueCommand';
 import { sameRowProps } from '../rows';
 import { S } from '../strings';
-import { splitName } from '../model/presentation';
+import { nameParts, splitName } from '../model/presentation';
 import { RequestDeleteContext } from './DeleteFileDialog';
 import { LanguageContext, WaitingUntilContext } from './languageContext';
 import { MotionContext } from './motionContext';
@@ -84,7 +84,8 @@ function SizeCell({ job }: { job: Job }) {
 
 function JobRowView({ job, live, onError, thumbSrc }: Props) {
   const name = job.fileName ?? (job.index !== null && job.baseName ? job.baseName : job.title);
-  const [stem, suffix] = splitName(name);
+  const [stem, suffix] = nameParts(name);
+  const extension = splitName(name)[1];
   const canOpen = job.state === 'done' && job.fileName !== null;
   const view = laneView(laneModel(job, live), job);
   useContext(LanguageContext);
@@ -93,7 +94,7 @@ function JobRowView({ job, live, onError, thumbSrc }: Props) {
   const follow = useContext(FollowContext);
   const edit = useContext(MediaContext);
   const library = useContext(LibraryContext);
-  const badge = library && /^\.[a-z0-9]{2,4}$/iu.test(suffix) ? suffix.slice(1).toUpperCase() : '';
+  const badge = library && /^\.[a-z0-9]{2,4}$/iu.test(extension) ? extension.slice(1).toUpperCase() : '';
   const requestDelete = useContext(RequestDeleteContext);
   const { motion, reduced } = useContext(MotionContext);
   const quality = qualityLabel(job);

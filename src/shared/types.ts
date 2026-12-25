@@ -163,7 +163,7 @@ export interface HandoffOffer {
 }
 
 export type JobVerb = 'pause' | 'resume' | 'cancel' | 'retry' | 'remove' | 'removeWithFile';
-export type GroupVerb = 'pause' | 'resume' | 'cancel';
+export type GroupVerb = 'pause' | 'resume' | 'cancel' | 'retry';
 
 export type StreamRole = 'video' | 'audio' | 'muxed';
 
