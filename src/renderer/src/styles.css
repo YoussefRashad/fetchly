@@ -489,6 +489,14 @@ input[type='checkbox'] {
   font-size: 21px;
 }
 
+/* Takes the free space, so the filters stay at the far edge. */
+.queue-heading .retry-failed {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-inline-end: auto;
+}
+
 .rail-filters {
   flex-wrap: wrap;
   gap: 3px;
@@ -1737,6 +1745,8 @@ html[data-hidden] *::after {
 
 .name-stem {
   min-width: 0;
+  /* The space before "12.mp4" belongs to this part. */
+  white-space: pre;
   overflow: hidden;
   text-overflow: ellipsis;
 }

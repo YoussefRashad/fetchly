@@ -158,11 +158,11 @@ describe('filterCounts (5.4)', () => {
 });
 
 describe('groupView (5.5)', () => {
-  const FLAG_KEYS = ['canPause', 'canResume', 'done', 'percent', 'skipped', 'speed', 'total', 'unfinished'];
+  const FLAG_KEYS = ['canPause', 'canResume', 'canRetry', 'done', 'percent', 'skipped', 'speed', 'total', 'unfinished'];
 
   it('row 1: done, done, downloading at 1000, skipped', () => {
     const members = [member('done', 1), member('done', 2), member('downloading', 3, { speed: 1000, bytesDone: 50, bytesTotal: 100 }), member('skipped', 4)];
-    expect(groupView(members)).toEqual({ done: 2, total: 3, skipped: 1, percent: 67, speed: 1000, canPause: true, canResume: false, unfinished: true });
+    expect(groupView(members)).toEqual({ done: 2, total: 3, skipped: 1, percent: 67, speed: 1000, canPause: true, canResume: false, canRetry: false, unfinished: true });
   });
 
   it('row 2: skipped, skipped: nothing to download, nothing offered', () => {
@@ -174,6 +174,7 @@ describe('groupView (5.5)', () => {
       speed: 0,
       canPause: false,
       canResume: false,
+      canRetry: false,
       unfinished: false,
     });
   });
@@ -187,11 +188,11 @@ describe('groupView (5.5)', () => {
   });
 
   it('row 5: done, failed', () => {
-    expect(groupView([member('done', 1), member('failed', 2)])).toMatchObject({ canPause: false, canResume: false, unfinished: false });
+    expect(groupView([member('done', 1), member('failed', 2)])).toMatchObject({ canPause: false, canResume: false, canRetry: true, unfinished: false });
   });
 
   it('(+) no members: everything is 0 or false', () => {
-    expect(groupView([])).toEqual({ done: 0, total: 0, skipped: 0, percent: 0, speed: 0, canPause: false, canResume: false, unfinished: false });
+    expect(groupView([])).toEqual({ done: 0, total: 0, skipped: 0, percent: 0, speed: 0, canPause: false, canResume: false, canRetry: false, unfinished: false });
   });
 
   it('(+) paused (speed 300 left over), downloading at 1000, downloading at 500', () => {
@@ -328,7 +329,7 @@ describe('groupView (5.5)', () => {
     it('(A3) two members at Number.MAX_VALUE give a finite speed: 0', () => {
       const view = groupView([running(HUGE, 1), running(HUGE, 2)]);
       expect(view.speed).toBe(0);
-      expect(view).toEqual({ done: 0, total: 2, skipped: 0, percent: 0, speed: 0, canPause: true, canResume: false, unfinished: true });
+      expect(view).toEqual({ done: 0, total: 2, skipped: 0, percent: 0, speed: 0, canPause: true, canResume: false, canRetry: false, unfinished: true });
     });
 
     it('(A3) -Number.MAX_VALUE adds 0 too, and a mix of good and too-fast speeds keeps only the good ones', () => {

@@ -13,6 +13,7 @@ import { TransferScene } from './TransferScene';
 import { LibraryContext, MediaContext } from './MediaDialog';
 import { LibraryRows } from './JobList';
 import { QueueFocusBoundary } from './QueueFocusBoundary';
+import { RetryFailed } from './RetryFailed';
 
 interface Props {
   snapshot: Snapshot;
@@ -97,6 +98,7 @@ export function Library({ snapshot, filter, onFilter, onError, add, resume, draf
           <button type="button" disabled={sending} onClick={() => void changeAll()}>
             <Icon name={verb === 'pause' ? 'pause' : 'play'} size={15} />{S.groupVerbs[verb]}
           </button>}
+        {!search && filter === 'failed' && <RetryFailed jobs={snapshot.jobs} onError={onError} />}
         <button type="button" onClick={() => open({ mode: 'find', url: draft })}>
           <Icon name="atlas" size={16} />{t.find}</button>
       </div>

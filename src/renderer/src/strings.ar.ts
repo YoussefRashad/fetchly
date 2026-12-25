@@ -57,7 +57,7 @@ export const AR: Strings = {
     remove: 'إزالة من القائمة',
     removeWithFile: 'حذف الملف',
   },
-  groupVerbs: { pause: 'إيقاف الكل مؤقتًا', resume: 'استئناف الكل', cancel: 'إلغاء الكل' },
+  groupVerbs: { pause: 'إيقاف الكل مؤقتًا', resume: 'استئناف الكل', cancel: 'إلغاء الكل', retry: 'إعادة محاولة كل ما فشل' },
   openFile: 'فتح',
   openFolder: 'فتح المجلد',
   confirmCancel: (name, dir) => `إلغاء «${fsi(name)}»؟ سيُحذف ما تم تنزيله حتى الآن.\n${fsi(dir)}`,

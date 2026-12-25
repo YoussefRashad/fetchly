@@ -1,7 +1,7 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { discardLeaf, finishedLeaf, ownedLeaf } from '../ownedLeaf';
-import { lstatSync, mkdirSync, readdirSync } from 'node:fs';
+import { lstatSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { win32 } from 'node:path';
 import type { Job } from '../../shared/types';
@@ -68,6 +68,9 @@ const STATUS_KEYS = ['status', 'completedLength', 'totalLength', 'downloadSpeed'
 
 /** Consecutive unanswered polls after which a download is shown as not moving (once per outage). */
 const STALL_AFTER = 5;
+/** aria2 confirms a stop before it closes the file: how often, and how long apart, a locked partial is tried again. */
+const DROP_TRIES = 5;
+const DROP_RETRY_MS = 100;
 const STOP_FAILED = 'could not confirm that the download stopped';
 const SERVICE_STOPPED = 'the download service stopped';
 const SERVICE_NOT_RUNNING = 'the download service is not running';
@@ -97,6 +100,40 @@ interface Tracked {
   /** The byte counts last reported (before any report: those of the job given to start). */
   lastDone: number;
   lastTotal: number | null;
+  /** The server cannot resume, and neither the output nor its control file existed when this download was added. */
+  fresh: boolean;
+  /** The file this download created without a control file. Null while that is not proven. */
+  partial: Partial | null;
+}
+
+/** The identity of a payload that a download of this session created. A name alone never permits its deletion. */
+interface Partial {
+  dir: string;
+  fileName: string;
+  dev: bigint;
+  ino: bigint;
+  birthtimeNs: bigint;
+}
+
+function absent(path: string): boolean {
+  try {
+    lstatSync(path);
+    return false;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException | null)?.code === 'ENOENT';
+  }
+}
+
+/** The file now under this exact name; null when it is missing, not a regular file or has no usable identity. */
+function identify(dir: string, fileName: string): Partial | null {
+  try {
+    const leaf = ownedLeaf(dir, fileName, readdirSync(dir));
+    if (leaf !== fileName) return null;
+    const { dev, ino, birthtimeNs } = lstatSync(win32.join(dir, leaf), { bigint: true });
+    return dev === 0n || ino === 0n ? null : { dir, fileName, dev, ino, birthtimeNs };
+  } catch {
+    return null;
+  }
 }
 
 function stableOutput(name: string): boolean {
@@ -128,6 +165,8 @@ export class FileEngine implements Engine {
   private readonly listeners: EngineListener[] = [];
   private readonly pollMs: number;
   private daemonAlive: () => boolean;
+  /** By job id: partials that could not be deleted yet. Kept for this session only. */
+  private readonly partials = new Map<string, Partial>();
 
   constructor(
     private rpc: Aria2Rpc,
@@ -150,6 +189,8 @@ export class FileEngine implements Engine {
     if (this.tracked.has(job.id)) return;
     const jobId = job.id;
     const dir = win32.resolve(job.dir);
+    // aria2 refuses a leftover without a control file ("file already exists"), so ours has to go first.
+    this.dropPartial(jobId);
     if (!isFixedDir(job.dir) || !stableOutput(job.fileName) || !canWriteOutput(dir, job.fileName)) {
       this.emit({ jobId, type: 'error', outcome: 'failed', reason: CANNOT_WRITE, retryable: false });
       return;
@@ -170,6 +211,8 @@ export class FileEngine implements Engine {
       stallShown: false,
       lastDone: job.bytesDone,
       lastTotal: job.bytesTotal,
+      fresh: !job.resumable && absent(win32.join(dir, job.fileName)) && absent(win32.join(dir, job.fileName + '.aria2')),
+      partial: null,
     };
     this.tracked.set(jobId, entry);
 
@@ -183,6 +226,8 @@ export class FileEngine implements Engine {
     if (!job.resumable) {
       options.split = '1';
       options['max-connection-per-server'] = '1';
+      // With the default, a control file left by a pause makes aria2 give up on a server without ranges.
+      options['always-resume'] = 'false';
     }
     // Only the keys `referer` and `user-agent`, each when its value is sendable; never `header`, and never the cookies.
     const headers = sendableHeaders(ctx.extras);
@@ -218,6 +263,7 @@ export class FileEngine implements Engine {
   async discard(job: Job): Promise<void> {
     // Not confirmed: the download may still write, so nothing is deleted.
     await this.stop(job.id);
+    this.dropPartial(job.id);
     // Leave partials behind if cleanup could delete another folder's files.
     if (!isFixedDir(job.dir)) return;
     if (job.fileName === null || !stableOutput(job.fileName)) return;
@@ -257,9 +303,10 @@ export class FileEngine implements Engine {
   attach(daemon: Aria2Daemon): void {
     const old = [...this.tracked];
     this.tracked.clear();
-    for (const [, entry] of old) {
+    for (const [jobId, entry] of old) {
       this.clearTimer(entry);
       entry.released = true;
+      this.releasePartial(jobId, entry);
     }
     this.rpc = daemon.rpc;
     this.daemonAlive = () => daemon.alive();
@@ -330,7 +377,53 @@ export class FileEngine implements Engine {
     entry.released = true;
     // A late answer must never release a job that was started again since.
     if (this.tracked.get(jobId) === entry) this.tracked.delete(jobId);
+    if (this.releasePartial(jobId, entry)) entry.settleStop?.(null);
+    else void this.settleAfterDrop(jobId, entry);
+  }
+
+  /** The stop is confirmed whatever happens here: a partial that stays locked is tried again at the next start or cancel. */
+  private async settleAfterDrop(jobId: string, entry: Tracked): Promise<void> {
+    for (let tries = 1; tries < DROP_TRIES; tries += 1) {
+      await new Promise((resolve) => setTimeout(resolve, DROP_RETRY_MS));
+      if (this.dropPartial(jobId)) break;
+    }
     entry.settleStop?.(null);
+  }
+
+  /**
+   * Notes what an active download has proven about its file. A server that gives no length leaves no control file, so
+   * nothing on disk says whose file it is. Received body bytes do: aria2 opens its output before it reads any, and it
+   * stops with an error when the name is taken. With a length there is a control file, and nothing to remember.
+   */
+  private notePartial(entry: Tracked, total: number, speed: number): void {
+    if (!entry.fresh || entry.partial !== null) return;
+    if (total > 0) entry.fresh = false;
+    else if (speed > 0) entry.partial = identify(entry.dir, entry.fileName);
+  }
+
+  /** A released download that restarts from zero leaves no partial. False when one is still there. */
+  private releasePartial(jobId: string, entry: Tracked): boolean {
+    if (entry.partial !== null) this.partials.set(jobId, entry.partial);
+    entry.partial = null;
+    return this.dropPartial(jobId);
+  }
+
+  /** Deletes the job's noted partial if it is still that very file. False when it is locked. */
+  private dropPartial(jobId: string): boolean {
+    const noted = this.partials.get(jobId);
+    if (noted === undefined) return true;
+    const now = identify(noted.dir, noted.fileName);
+    const same = now !== null && now.dev === noted.dev && now.ino === noted.ino && now.birthtimeNs === noted.birthtimeNs;
+    // A control file means aria2 can continue it after all; discard has its own rule for that pair.
+    if (same && absent(win32.join(noted.dir, noted.fileName + '.aria2'))) {
+      try {
+        rmSync(win32.join(noted.dir, noted.fileName));
+      } catch {
+        return false;
+      }
+    }
+    this.partials.delete(jobId);
+    return true;
   }
 
   private startPolling(jobId: string, entry: Tracked): void {
@@ -390,6 +483,7 @@ export class FileEngine implements Engine {
         const bytesTotal = total > 0 ? total : null;
         entry.lastDone = done;
         entry.lastTotal = bytesTotal;
+        this.notePartial(entry, total, speed);
         this.emit({
           jobId,
           type: 'progress',
@@ -401,6 +495,7 @@ export class FileEngine implements Engine {
         return;
       }
       case 'complete': {
+        entry.partial = null;
         void entry.rpc.call('aria2.removeDownloadResult', [entry.gid]).catch(() => undefined);
         const fileName = finishedLeaf(entry.dir, entry.fileName);
         return this.finish(jobId, entry, fileName === null
@@ -431,6 +526,7 @@ export class FileEngine implements Engine {
     if (entry.released || this.tracked.get(jobId) !== entry) return;
     this.tracked.delete(jobId);
     entry.released = true;
+    this.releasePartial(jobId, entry);
     if (entry.stop === null) this.emit(ev);
   }
 

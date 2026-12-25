@@ -1796,7 +1796,7 @@ const QUALITY_ROWS = KINDS.flatMap(([kind, base, declared]) => EXTRAS.map(([extr
 
 describe('job and group results (9.3)', () => {
   const JOB_VERBS_ALL: JobVerb[] = ['pause', 'resume', 'cancel', 'retry', 'remove', 'removeWithFile'];
-  const GROUP_VERBS_ALL: GroupVerb[] = ['pause', 'resume', 'cancel'];
+  const GROUP_VERBS_ALL: GroupVerb[] = ['pause', 'resume', 'cancel', 'retry'];
 
   it('passes on why a verb failed', async () => {
     verbResult = { ok: false, error: 'x' };

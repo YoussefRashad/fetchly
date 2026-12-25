@@ -64,6 +64,11 @@ describe('transition', () => {
     expect(transition(paused, { type: 'resume' }).reason).toBeNull();
   });
 
+  it('resets attempts on resume and keeps the progress', () => {
+    const paused = makeJob({ state: 'paused', attempts: 3, bytesDone: 50 });
+    expect(transition(paused, { type: 'resume' })).toMatchObject({ attempts: 0, bytesDone: 50 });
+  });
+
   it('resets attempts and the reason on retry', () => {
     const failed = makeJob({ state: 'failed', reason: 'download failed', attempts: 3 });
     const next = transition(failed, { type: 'retry' });

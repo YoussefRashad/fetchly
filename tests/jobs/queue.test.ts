@@ -13,7 +13,7 @@ import { join, resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ExtrasError, type Engine, type EngineEvent, type EngineListener, type RunExtras, type StartContext } from '../../src/main/engines/engine';
 import { composeExtras, noSignIn } from '../../src/main/extras';
-import { Queue, RETRY_DELAYS_MS, SAVE_RETRY_MS } from '../../src/main/jobs/queue';
+import { Queue, HEALTHY_GAP_MS, HEALTHY_RUN_MS, RETRY_DELAYS_MS, SAVE_RETRY_MS } from '../../src/main/jobs/queue';
 import type { QueueAdd } from '../../src/main/jobs/queue';
 import { Store } from '../../src/main/jobs/store';
 import { parseSnapshotFile } from '../../src/main/jobs/validate';
@@ -1007,6 +1007,129 @@ describe('failures', () => {
     media.emit(error(id, 'disk full', false));
     await q.job(id, 'retry');
     expect(jobAt(q, 0)).toMatchObject({ state: 'probing', reason: null, attempts: 0 });
+  });
+});
+
+describe('automatic retries come back', () => {
+  /** Puts the job on its last automatic retry, running again. */
+  const spend = (id: string, engine: typeof media) => {
+    for (const delay of RETRY_DELAYS_MS) {
+      engine.emit(error(id, 'HTTP Error 503', true));
+      fire(delay);
+    }
+    expect(jobAt(q, 0)).toMatchObject({ state: 'probing', attempts: 3 });
+  };
+  /** Byte counts that change every `step` ms for `total` ms. The first one only begins the run. */
+  const run = (id: string, engine: typeof media, total: number, step = 30_000) => {
+    let bytes = 1;
+    engine.emit(progress(id, bytes));
+    for (let at = step; at <= total; at += step) {
+      clock += step;
+      bytes += 1;
+      engine.emit(progress(id, bytes));
+    }
+  };
+  let q: Queue;
+  let id: string;
+  const start = (request: QueueAdd) => {
+    q = build();
+    q.add(request);
+    id = jobAt(q, 0).id;
+  };
+
+  it('after a pause and a resume by hand', async () => {
+    start(video());
+    spend(id, media);
+    await q.job(id, 'pause');
+    await q.job(id, 'resume');
+    media.emit(error(id, 'HTTP Error 503', true));
+    expect(jobAt(q, 0)).toMatchObject({ state: 'queued', attempts: 1 });
+  });
+
+  it('after ten minutes of steady progress, and not one move earlier', () => {
+    start(video());
+    spend(id, media);
+    run(id, media, HEALTHY_RUN_MS - 30_000);
+    expect(jobAt(q, 0).attempts).toBe(3);
+    clock += 30_000;
+    media.emit(progress(id, 99));
+    expect(jobAt(q, 0).attempts).toBe(0);
+    media.emit(error(id, 'HTTP Error 503', true));
+    expect(jobAt(q, 0)).toMatchObject({ state: 'queued', attempts: 1 });
+  });
+
+  it('not when the byte count stands still', () => {
+    start(video());
+    spend(id, media);
+    for (let at = 0; at <= HEALTHY_RUN_MS * 2; at += 30_000) {
+      clock += 30_000;
+      media.emit(progress(id, 10));
+    }
+    expect(jobAt(q, 0).attempts).toBe(3);
+  });
+
+  it.each([[HEALTHY_GAP_MS, 0], [HEALTHY_GAP_MS + 1, 3]])('a gap of %d ms between two moves leaves %d attempts', (gap, attempts) => {
+    start(video());
+    spend(id, media);
+    run(id, media, HEALTHY_RUN_MS - HEALTHY_GAP_MS);
+    clock += gap;
+    media.emit(progress(id, 99));
+    expect(jobAt(q, 0).attempts).toBe(attempts);
+  });
+
+  it('time before a restart does not count', () => {
+    start(video());
+    run(id, media, HEALTHY_RUN_MS - 30_000);
+    media.emit(error(id, 'HTTP Error 503', true));
+    fire(RETRY_DELAYS_MS[0]!);
+    run(id, media, 30_000);
+    expect(jobAt(q, 0).attempts).toBe(1);
+  });
+
+  it('never by progress for a download that cannot resume: it restarts from zero and would go on for ever', () => {
+    start(fileReq('a.zip', false));
+    spend(id, file);
+    run(id, file, HEALTHY_RUN_MS * 3);
+    expect(jobAt(q, 0).attempts).toBe(3);
+    file.emit(error(id, 'HTTP Error 503', true));
+    expect(jobAt(q, 0).state).toBe('failed');
+  });
+});
+
+describe('the byte count of a restart', () => {
+  it.each([[true, 10], [false, 0]])('resumable %s: the engine gets %d', async (resumable, bytesDone) => {
+    const q = build();
+    q.add(fileReq('a.zip', resumable));
+    const id = jobAt(q, 0).id;
+    file.emit(progress(id, 10));
+    await q.job(id, 'pause');
+    expect(jobAt(q, 0).bytesDone).toBe(10);
+    await q.job(id, 'resume');
+    expect(jobAt(q, 0)).toMatchObject({ state: 'probing', bytesDone });
+    expect(file.started.at(-1)?.job).toMatchObject({ bytesDone });
+  });
+});
+
+describe('group retry', () => {
+  it('retries the failed members only', async () => {
+    const q = build({ maxConcurrent: 5 });
+    q.add(playlist(5, { unavailable: [5] }));
+    const ids = q.snapshot().jobs.map((j) => j.id);
+    media.emit(done(ids[0]!));
+    media.emit(error(ids[1]!, 'disk full', false));
+    media.emit(error(ids[2]!, 'disk full', false));
+    await q.job(ids[3]!, 'pause');
+    const before = media.started.length;
+    expect(await q.group(jobAt(q, 0).groupId!, 'retry')).toEqual(OK);
+    expect(states(q)).toEqual(['done', 'probing', 'probing', 'paused', 'skipped']);
+    expect(media.started).toHaveLength(before + 2);
+  });
+
+  it('does nothing when no member failed', async () => {
+    const q = build();
+    q.add(playlist(2));
+    expect(await q.group(jobAt(q, 0).groupId!, 'retry')).toEqual(OK);
+    expect(media.started).toHaveLength(2);
   });
 });
 
@@ -2112,42 +2235,43 @@ describe('the retry wait token (7.3)', () => {
   const request = (kind: (typeof KINDS)[number]): QueueAdd => (kind === 'media' ? video() : fileReq());
   const retryable = (id: string): EngineEvent => error(id, 'HTTP Error 503', true);
 
-  it('an old retry timer cannot release a newer wait', async () => {
-    const q = build();
-    q.add(video());
-    const id = jobAt(q, 0).id;
-    media.emit(retryable(id));
-    expect(timers.map((t) => t.ms)).toContain(5000);
-    await q.job(id, 'pause');
-    await q.job(id, 'resume');
-    expect(media.started).toHaveLength(2);
-    media.emit(retryable(id));
-    expect(jobAt(q, 0)).toMatchObject({ state: 'queued', attempts: 2 });
-    expect(timers.map((t) => t.ms)).toContain(20000);
-
-    fire(5000); // the timer of the first wait
-    expect(jobAt(q, 0).state).toBe('queued');
-    expect(media.started).toHaveLength(2);
-    fire(20000);
-    expect(jobAt(q, 0).state).toBe('probing');
-    expect(media.started).toHaveLength(3);
-  });
-
-  it.each(KINDS)('an old retry timer cannot release a newer wait, whichever timer fires first (%s)', async (kind) => {
+  /** A second wait of 20 s, left by a pause. The resume starts the count over, so the next wait is one of 5 s. */
+  const twoWaits = async (kind: (typeof KINDS)[number]) => {
     const engine = kind === 'media' ? media : file;
     const q = build();
     q.add(request(kind));
     const id = jobAt(q, 0).id;
     engine.emit(retryable(id));
+    fire(5000);
+    engine.emit(retryable(id));
+    expect(jobAt(q, 0)).toMatchObject({ state: 'queued', attempts: 2 });
     await q.job(id, 'pause');
     await q.job(id, 'resume');
+    expect(engine.started).toHaveLength(3);
     engine.emit(retryable(id));
-    fire(20000); // the newer timer first: the job starts
-    expect(jobAt(q, 0).state).toBe('probing');
+    expect(jobAt(q, 0)).toMatchObject({ state: 'queued', attempts: 1 });
+    expect(timers.map((t) => t.ms)).toEqual(expect.arrayContaining([20000, 5000]));
+    return { q, engine };
+  };
+
+  it.each(KINDS)('an old retry timer cannot release a newer wait (%s)', async (kind) => {
+    const { q, engine } = await twoWaits(kind);
+    fire(20000); // the timer of the older wait
+    expect(jobAt(q, 0).state).toBe('queued');
     expect(engine.started).toHaveLength(3);
-    fire(5000); // then the old one: it must not start the job a second time
+    fire(5000);
     expect(jobAt(q, 0).state).toBe('probing');
-    expect(engine.started).toHaveLength(3);
+    expect(engine.started).toHaveLength(4);
+  });
+
+  it.each(KINDS)('an old retry timer that fires last does not start the job again (%s)', async (kind) => {
+    const { q, engine } = await twoWaits(kind);
+    fire(5000); // the newer timer first: the job starts
+    expect(jobAt(q, 0).state).toBe('probing');
+    expect(engine.started).toHaveLength(4);
+    fire(20000);
+    expect(jobAt(q, 0).state).toBe('probing');
+    expect(engine.started).toHaveLength(4);
   });
 
   it.each(KINDS)('the timer of the current wait still releases it (%s)', (kind) => {
@@ -5484,7 +5608,7 @@ describe('C20-C23 queue sign-in', () => {
     const q = buildQueue();
     if (action === 'auto-resume') { q.resumeAllPaused(); await tick(); }
     else if (action !== 'start') await q.job(job.id, action === 'retry' ? 'retry' : 'resume');
-    expect(jobAt(q, 0)).toMatchObject({ state: 'failed', reason: SIGN_IN_NOT_KEPT, attempts: action === 'retry' ? 0 : 2 });
+    expect(jobAt(q, 0)).toMatchObject({ state: 'failed', reason: SIGN_IN_NOT_KEPT, attempts: action === 'start' ? 2 : 0 });
     expect(timers.filter(timer => RETRY_DELAYS_MS.includes(timer.ms as typeof RETRY_DELAYS_MS[number]))).toEqual([]);
     expect(existsSync(part)).toBe(true);
     expect(media.started).toHaveLength(0);
@@ -5515,7 +5639,7 @@ describe.each(['media', 'one-shot file', 'aria2'] as const)('stored %s folder', 
         await q.job(job.id, action);
       }
       expect(jobAt(q, 0)).toMatchObject({
-        dir: folder, state: 'failed', reason: FOLDER_NOT_FIXED, bytesDone: 12, attempts: action === 'retry' ? 0 : 2,
+        dir: folder, state: 'failed', reason: FOLDER_NOT_FIXED, bytesDone: 12, attempts: action === 'start' ? 2 : 0,
       });
       expect(signIn).not.toHaveBeenCalled();
       expect(media.started).toEqual([]);

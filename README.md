@@ -157,8 +157,9 @@ These options are off by default and available starting with Beta 2.
 - **Direct files.** Ordinary HTTP(S) files download over several connections with aria2.
   Files that need the sign-in from a browser hand-off download on one connection with yt-dlp.
 - **Pause, resume, cancel and retry** for a single download or a whole
-  playlist. Partial data is kept, and an interrupted download continues
-  after a crash or a reboot.
+  playlist, and one button to retry everything that failed. Partial data is
+  kept, and an interrupted download continues after a crash or a reboot. If
+  the server cannot resume, the download starts again from the beginning.
 - **A global speed limit**, shared across the running downloads and applied
   to them without losing progress. Settings and Dock offer Unlimited, 2, 5 or
   10 MB/s. In Settings, choose Custom to enter an exact positive whole

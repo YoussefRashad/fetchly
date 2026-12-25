@@ -139,7 +139,7 @@ async function localArtwork(page) {
   assert.deepEqual(await tiles.evaluateAll(nodes => nodes.map(n => n.dataset.kind)), ['archive', 'music', 'film', 'file']);
   assert.equal(await tiles.locator('img').count(), 0);
   assert.equal(await tiles.locator('.gallery-ext').count(), 0, 'No duplicate suffix in the decorative artwork');
-  assert.deepEqual(await page.locator('.job .name-suffix').allTextContents(), ['.ZIP', '.wav', '.mp4', '.pdf']);
+  assert.deepEqual(await page.locator('.job .name-suffix').allTextContents(), ['ZIP', '.wav', 'mp4', '.pdf']);
   for (const tile of await tiles.all()) {
     await tile.scrollIntoViewIfNeeded();
     assert.equal(await tile.getAttribute('aria-hidden'), 'true');
@@ -217,7 +217,7 @@ async function images(page, media) {
     assert.equal(await page.locator('.jobs img').count(), 0);
     assert.equal(await tile.locator('.gallery-ext').count(), 0, 'avoid a second archive extension');
     const suffix = page.locator('[data-queue-id=file] .name-suffix');
-    assert.equal(await suffix.innerText(), '.zip');
+    assert.equal(await suffix.innerText(), 'zip', 'the dot of a right-to-left name stays with the name');
     assert.ok(await suffix.isVisible());
   }
   await page.locator('.toast-thumb .thumb-tile').waitFor();

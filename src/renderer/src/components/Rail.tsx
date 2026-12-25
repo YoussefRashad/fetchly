@@ -6,6 +6,8 @@ import { Icon } from './Icon';
 import { LogoMark } from './LogoMark';
 
 interface FilterProps {
+  /** Shown beside the heading: an action for what the filter lists. */
+  children?: ReactNode;
   filter: Filter;
   counts: Record<Filter, number>;
   onFilter(f: Filter): void;
@@ -38,10 +40,11 @@ export function Rail({ children, onOpenSettings, inert, settingsDisabled, update
   );
 }
 
-export function QueueFilters({ filter, counts, onFilter }: FilterProps) {
+export function QueueFilters({ children, filter, counts, onFilter }: FilterProps) {
   return (
     <div className="queue-heading">
       <h1 tabIndex={-1}>{S.downloads}</h1>
+      {children}
       <div className="rail-filters" role="group" aria-label={S.filterGroup}>
         {RAIL_ENTRIES.map(({ filter: f, icon }) => {
           const n = counts[f];
