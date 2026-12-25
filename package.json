@@ -1,6 +1,6 @@
 {
   "name": "fetchly",
-  "version": "0.1.0-beta.2",
+  "version": "0.1.0-beta.3",
   "private": true,
   "license": "MIT",
   "description": "Download manager for Windows: videos, playlists and direct files, with pause/resume that survives restarts",
@@ -16,10 +16,23 @@
     "build:ext:store": "vite build --mode store --config extension/vite.config.mjs --outDir ../dist/chrome-store && vite build --mode store --config extension/vite.content.config.mjs --outDir ../dist/chrome-store",
     "build:ext": "vite build --config extension/vite.config.mjs && vite build --config extension/vite.content.config.mjs",
     "dist:portable": "npm run build && node scripts/release-preflight.mjs && electron-builder --win portable --x64 --publish never",
+    "dist:preview": "npm run build && node scripts/release-preflight.mjs && node scripts/package-preview.mjs",
+    "dist:check": "npm run build && node scripts/release-preflight.mjs && node scripts/package-preview.mjs --verify-only",
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json && tsc --noEmit -p tsconfig.ext.json",
     "lint": "eslint .",
     "test": "vitest run",
     "e2e:real": "node e2e/real/run.mjs"
+  },
+  "overrides": {
+    "cross-spawn@7": "7.1.2",
+    "@electron/rebuild": {
+      "node-gyp": "13.2.0"
+    },
+    "minimatch@>=9": "11.0.23",
+    "app-builder-lib": {
+      "tar": "8.2.1",
+      "semver": "7.8.6"
+    }
   },
   "dependencies": {
     "parse5-sax-parser": "8.0.1",
@@ -37,11 +50,11 @@
     "@types/react-dom": "^19.3.0",
     "@types/yauzl": "^3.4.0",
     "@vitejs/plugin-react": "^6.3.0",
-    "electron": "^45.4.1",
+    "electron": "^45.8.2",
     "electron-builder": "^26.18.0",
     "electron-vite": "^6.0.0",
     "eslint": "^10.15.0",
-    "playwright-core": "1.49.1",
+    "playwright-core": "1.66.1",
     "typescript": "^6.0.3",
     "typescript-eslint": "^8.73.0",
     "vite": "^8.3.8",

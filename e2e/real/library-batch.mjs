@@ -2,8 +2,10 @@
 // Only the support binaries are copied from the real-test fixture. The app uses a new profile.
 import assert from 'node:assert/strict';
 import { createHash, randomBytes } from 'node:crypto';
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
+import { combinedFailure } from './scratch.mjs';
+import { errorNames, withBatchReport } from './evidence.mjs';
 import { join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 
@@ -17,6 +19,8 @@ let maxFiles = 0;
 let started = false;
 let hold = true;
 let stage = 'profile';
+let stopped = true;
+let verified = 0;
 
 function monitor(response, index) {
   const count = (active.get(index) ?? 0) + 1;
@@ -71,25 +75,25 @@ async function serve(req, res) {
   }
 }
 
-async function check() {
-  mkdirSync(scratch, { recursive: true });
+async function check(root) {
   const tools = join(scratch, 'profile', 'bin');
-  const root = mkdtempSync(join(scratch, 'library-batch-'));
   // lib resolves its profile once at import time. This process never opens another profile.
   process.env.FETCHLY_E2E_DIR = root;
   const { BIN, seedSettings, launch, waitFor, appStatus, snapshot } = await import('./lib.mjs');
-  mkdirSync(BIN, { recursive: true });
-  for (const name of ['yt-dlp.exe', 'aria2c.exe', 'ffmpeg.exe']) copyFileSync(join(tools, name), join(BIN, name));
   const { downloadDir } = seedSettings('target', { language: 'en', sound: false });
+  mkdirSync(BIN);
+  for (const name of ['yt-dlp.exe', 'aria2c.exe', 'ffmpeg.exe']) copyFileSync(join(tools, name), join(BIN, name));
   const server = createServer((req, res) => { void serve(req, res).catch(() => res.destroy()); });
   let ctx;
   async function open() {
+    stopped = false;
     ctx = await launch();
     await waitFor(async () => (await appStatus(ctx.page)).engine.state === 'ready', { what: 'engine readiness' });
     assert.ok(await ctx.page.evaluate(async expected => (await window.fetchly.getSettings()).downloadDir === expected, downloadDir));
     await ctx.page.locator('[data-control=library]').click();
     return ctx.page;
   }
+  let primary;
   const states = async () => (await snapshot(ctx.page)).jobs.map(job => job.state);
   try {
     await new Promise((resolve, reject) => {
@@ -125,6 +129,7 @@ async function check() {
     assert.deepEqual(await inspect(), { ok: false, code: 'network' });
     assert.equal(peak.size, 3, 'Pause all should not start waiting transfers');
     assert.ok(await ctx.close());
+    stopped = true;
     ctx = undefined;
     stage = 'restart';
     await open();
@@ -140,20 +145,39 @@ async function check() {
     stage = 'integrity';
     for (const [i, file] of files.entries()) {
       assert.equal(digest(readFileSync(join(downloadDir, file))), digest(payloads[i]));
+      verified++;
     }
     assert.equal(maxFiles, 3);
     assert.equal(peak.get(3), 1);
     for (const i of [0, 1, 2]) assert.ok(peak.get(i) > 1 && peak.get(i) <= 8);
-    console.log('PASS 50 files, pause, restart, resume, all hashes, 3 active, connection peaks',
-      files.slice(0, 4).map((_, i) => peak.get(i)));
-  } finally {
-    server.close();
-    server.closeAllConnections();
-    if (ctx) assert.ok(await ctx.close());
+  } catch (error) {
+    primary = error;
   }
+  server.close();
+  server.closeAllConnections();
+  if (ctx) {
+    try {
+      assert.ok(await ctx.close());
+      stopped = true;
+    } catch (error) {
+      if (primary) throw combinedFailure(primary, error);
+      throw error;
+    }
+  }
+  if (primary) throw primary;
 }
 
-check().catch(err => {
-  console.error('FAIL Library batch', stage, err.name, err.code ?? '');
+mkdirSync(scratch, { recursive: true });
+const keep = process.argv.includes('--keep-scratch');
+const peaks = () => files.slice(0, 4).map((_, i) => peak.get(i));
+try {
+  await withBatchReport(scratch, check, async () => {
+    if (!stopped) return false;
+    const { scratchIdle } = await import('./lib.mjs');
+    return scratchIdle();
+  }, () => ({ stage, verified, maxFiles, peaks: peaks(), keep }), keep);
+  console.log('PASS 50 files, pause, restart, resume, all hashes, 3 active, connection peaks', peaks());
+} catch (error) {
+  console.error('FAIL Library batch', stage, ...errorNames(error));
   process.exitCode = 1;
-});
+}

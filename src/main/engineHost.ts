@@ -8,7 +8,7 @@ export interface EngineHostDeps<Q> {
   /** true = no leftover tool process is running. Never rejects. */
   killStrays(): Promise<boolean>;
   /** Rejects when aria2 cannot start. */
-  startAria2(): Promise<Aria2Daemon>;
+  startAria2(signal: AbortSignal): Promise<Aria2Daemon>;
   /** Constructs only: the engines and the queue around a running aria2. Synchronous; may throw. */
   createQueue(daemon: Aria2Daemon, straysCleared: boolean): Q;
   /**
@@ -52,6 +52,7 @@ export class EngineHost<Q> {
   /** The aria2 whose unexpected exit is reported; null once it exited or was given up. */
   private watched: Aria2Daemon | null = null;
   private running: Promise<void> | null = null;
+  private readonly startup = new AbortController();
 
   constructor(private readonly deps: EngineHostDeps<Q>) {}
 
@@ -67,6 +68,12 @@ export class EngineHost<Q> {
 
   daemon(): Aria2Daemon | null {
     return this.lastDaemon;
+  }
+
+  /** Quit joins any pending spawn. The wired queue still needs its daemon until its own shutdown. */
+  stopStarting(): Promise<void> {
+    this.startup.abort();
+    return this.running ?? Promise.resolve();
   }
 
   /** Starts the engines unless a queue exists. From `error` without a queue it runs like retry(). */
@@ -88,6 +95,7 @@ export class EngineHost<Q> {
   }
 
   private single(run: () => Promise<void>): Promise<void> {
+    if (this.startup.signal.aborted) return Promise.resolve();
     const p = run()
       .catch(() => undefined)
       .finally(() => {
@@ -108,6 +116,7 @@ export class EngineHost<Q> {
   }
 
   private fail(e: unknown): void {
+    if (this.startup.signal.aborted) return;
     const detail = message(e);
     this.set({ state: 'error', message: ERROR_TEXT.toolsStartFailed(detail), code: 'toolsStartFailed', detail });
   }
@@ -151,9 +160,12 @@ export class EngineHost<Q> {
         this.set({ state: 'notInstalled' });
         return;
       }
+      if (this.startup.signal.aborted) return;
       this.set({ state: 'starting' });
       const straysCleared = await this.deps.killStrays();
-      daemon = await this.deps.startAria2();
+      if (this.startup.signal.aborted) return;
+      daemon = await this.deps.startAria2(this.startup.signal);
+      if (this.startup.signal.aborted) return this.abandon(daemon);
       this.watch(daemon);
       queue = this.deps.createQueue(daemon, straysCleared);
     } catch (e) {
@@ -184,7 +196,8 @@ export class EngineHost<Q> {
     this.set({ state: 'starting' });
     let daemon: Aria2Daemon | null = null;
     try {
-      daemon = await this.deps.startAria2();
+      daemon = await this.deps.startAria2(this.startup.signal);
+      if (this.startup.signal.aborted) return this.abandon(daemon);
       this.watch(daemon);
       this.deps.attachDaemon(daemon);
     } catch (e) {

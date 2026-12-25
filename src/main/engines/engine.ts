@@ -49,11 +49,12 @@ export type EngineListener = (ev: EngineEvent) => void;
 export interface Engine {
   start(job: Job, ctx: StartContext): void;
   /**
-   * Stops the download and keeps its partial data.
+   * Stops the download and keeps resumable data. Non-resumable transfers use private staging.
    * Resolves = the stop is confirmed: the engine released the job and emits no event for it.
    * Resolves at once when the engine does not own the job.
-   * Rejects = the stop is not confirmed: the engine still owns the job, keeps reporting it
-   * (progress and its final event), and a later stop tries again.
+   * Rejects = the stop is not confirmed. The engine keeps reporting the job until its final event.
+   * A staged completion can win a simultaneous stop and deliver that event before rejection.
+   * Otherwise the engine still owns the job and a later stop tries again.
    */
   stop(jobId: string): Promise<void>;
   /**

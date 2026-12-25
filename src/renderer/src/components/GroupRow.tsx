@@ -109,6 +109,19 @@ export function GroupRow({ group, members, visible, gallery, live, today, onErro
               <Icon name="play" />
             </button>
           )}
+          {view.canRetry && (
+            <button
+              type="button"
+              className="icon-btn"
+              data-action="retry"
+              onClick={() => void act('retry')}
+              title={S.groupVerbs.retry}
+              aria-label={S.groupVerbs.retry}
+              aria-describedby={description}
+            >
+              <Icon name="retry" />
+            </button>
+          )}
           <button
             type="button"
             className="icon-btn"

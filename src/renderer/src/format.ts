@@ -279,6 +279,8 @@ export interface GroupView {
   canPause: boolean;
   /** A member is paused. */
   canResume: boolean;
+  /** A member failed. */
+  canRetry: boolean;
   /** A member is not done, skipped or failed. */
   unfinished: boolean;
 }
@@ -290,6 +292,7 @@ export function groupView(members: Job[]): GroupView {
   let speed = 0;
   let canPause = false;
   let canResume = false;
+  let canRetry = false;
   let unfinished = false;
   for (const job of members) {
     const state = job.state;
@@ -298,9 +301,10 @@ export function groupView(members: Job[]): GroupView {
     if (state === 'downloading' && Number.isFinite(jobSpeed) && jobSpeed >= 0 && jobSpeed <= Number.MAX_SAFE_INTEGER) speed += jobSpeed;
     if (state === 'queued' || state === 'probing' || state === 'downloading') canPause = true;
     if (state === 'paused') canResume = true;
+    if (state === 'failed') canRetry = true;
     if (state !== 'done' && state !== 'skipped' && state !== 'failed') unfinished = true;
   }
-  return { done, total, skipped, percent, speed, canPause, canResume, unfinished };
+  return { done, total, skipped, percent, speed, canPause, canResume, canRetry, unfinished };
 }
 
 export interface StripFigure {

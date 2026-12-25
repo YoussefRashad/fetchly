@@ -8,12 +8,12 @@ import { usesYtdlp } from '../../src/main/jobs/queue';
 import { createOneShot, oneShotSignIn } from '../../src/main/logins/oneShot';
 import { FOLDER_NOT_FIXED, SIGN_IN_NOT_KEPT } from '../../src/main/extras';
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { testScratch } from '../testScratch';
 import { join, resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ExtrasError, type Engine, type EngineEvent, type EngineListener, type RunExtras, type StartContext } from '../../src/main/engines/engine';
 import { composeExtras, noSignIn } from '../../src/main/extras';
-import { Queue, RETRY_DELAYS_MS, SAVE_RETRY_MS } from '../../src/main/jobs/queue';
+import { Queue, HEALTHY_GAP_MS, HEALTHY_RUN_MS, RETRY_DELAYS_MS, SAVE_RETRY_MS } from '../../src/main/jobs/queue';
 import type { QueueAdd } from '../../src/main/jobs/queue';
 import { Store } from '../../src/main/jobs/store';
 import { parseSnapshotFile } from '../../src/main/jobs/validate';
@@ -81,6 +81,7 @@ let file: FakeEngine;
 let saves: Snapshot[];
 let timers: Timer[];
 let clock: number;
+let wallOffset = 0;
 let finished: { kind: 'job' | 'group'; title: string; failed: number; skipped: number }[];
 let changes: number;
 
@@ -106,7 +107,8 @@ function buildBare(
     settings: makeSettings(settings),
     straysCleared,
     extrasFor: () => null,
-    now: () => clock,
+    now: () => clock + wallOffset,
+    elapsed: () => clock,
     setTimer: (fn, ms) => timers.push({ fn, ms }),
     ...extra,
   });
@@ -242,7 +244,7 @@ function saveStates(q: Queue): (string | null)[] {
 }
 
 beforeEach(() => {
-  dir = mkdtempSync(join(tmpdir(), 'fetchly-queue-'));
+  dir = testScratch('queue');
   log = [];
   saveFails = { on: false, message: 'disk full' };
   media = new FakeEngine();
@@ -250,6 +252,7 @@ beforeEach(() => {
   saves = [];
   timers = [];
   clock = 1_000_000;
+  wallOffset = 0;
   finished = [];
   changes = 0;
 });
@@ -262,6 +265,36 @@ describe('destination aliases', () => {
     symlinkSync(real, alias, 'junction');
     return { real, alias };
   }
+
+  it('bounds failed saves for playlist replacements through a junction without releasing old claims', async () => {
+    const { real, alias } = junction();
+    try {
+      const q = build({ maxConcurrent: 1 });
+      const list = (root: string) => ({
+        ...playlist(20, { title: 'Course' }), dir: root, listings: listed(root, 'Course'),
+      });
+      q.add(list(real));
+      const group = groupAt(q).id;
+      await q.group(group, 'pause');
+      saveFails.on = true;
+      await q.group(group, 'cancel');
+      log.length = 0;
+      q.add(list(alias));
+      expect(saveAttempts()).toBeLessThanOrEqual(2);
+      expect(states(q)).toEqual(Array(20).fill('queued'));
+      log.length = 0;
+      q.add(fileReq());
+      expect(saveAttempts()).toBeLessThanOrEqual(2);
+      expect(file.started).toHaveLength(1);
+      expect(media.started).toHaveLength(1);
+      file.emit(done(jobAt(q, 20).id, 'a.zip'));
+      saveFails.on = false;
+      fire(SAVE_RETRY);
+      expect(media.started.map(s => s.job.dir)).toEqual([join(real, 'Course'), join(alias, 'Course')]);
+    } finally {
+      unlinkSync(alias);
+    }
+  });
 
   const paused = (id: string, dir: string) => makeJob({
     id, dir, kind: 'file', quality: null, state: 'paused', interrupted: true, baseName: null, fileName: 'report.zip',
@@ -1007,6 +1040,217 @@ describe('failures', () => {
     media.emit(error(id, 'disk full', false));
     await q.job(id, 'retry');
     expect(jobAt(q, 0)).toMatchObject({ state: 'probing', reason: null, attempts: 0 });
+  });
+});
+
+describe('automatic retries come back', () => {
+  /** Puts the job on its last automatic retry, running again. */
+  const spend = (id: string, engine: typeof media) => {
+    for (const delay of RETRY_DELAYS_MS) {
+      engine.emit(error(id, 'HTTP Error 503', true));
+      fire(delay);
+    }
+    expect(jobAt(q, 0)).toMatchObject({ state: 'probing', attempts: 3 });
+  };
+  /** Byte counts that change every `step` ms for `total` ms. The first one only begins the run. */
+  const run = (id: string, engine: typeof media, total: number, step = 30_000) => {
+    let bytes = 1;
+    engine.emit(progress(id, bytes));
+    for (let at = step; at <= total; at += step) {
+      clock += step;
+      bytes += 1;
+      engine.emit(progress(id, bytes));
+    }
+  };
+  let q: Queue;
+  let id: string;
+  const start = (request: QueueAdd) => {
+    q = build();
+    q.add(request);
+    id = jobAt(q, 0).id;
+  };
+
+  it('after a pause and a resume by hand', async () => {
+    start(video());
+    spend(id, media);
+    await q.job(id, 'pause');
+    await q.job(id, 'resume');
+    media.emit(error(id, 'HTTP Error 503', true));
+    expect(jobAt(q, 0)).toMatchObject({ state: 'queued', attempts: 1 });
+  });
+
+  it('after ten minutes of steady progress, and not one move earlier', () => {
+    start(video());
+    spend(id, media);
+    run(id, media, HEALTHY_RUN_MS - 30_000);
+    expect(jobAt(q, 0).attempts).toBe(3);
+    clock += 30_000;
+    media.emit(progress(id, 99));
+    expect(jobAt(q, 0).attempts).toBe(0);
+    media.emit(error(id, 'HTTP Error 503', true));
+    expect(jobAt(q, 0)).toMatchObject({ state: 'queued', attempts: 1 });
+  });
+
+  it.each(['media', 'file'] as const)('exhausts retries when %s replays the same eleven minutes of bytes', async kind => {
+    const engine = kind === 'media' ? media : file;
+    start(kind === 'media' ? video() : fileReq());
+    const delays: number[] = [];
+    for (let attempt = 0; attempt < 6; attempt += 1) {
+      run(id, engine, 11 * 60_000);
+      // A second yt-dlp stream may reset the displayed count just before failure.
+      if (kind === 'media') engine.emit(progress(id, 0));
+      engine.emit(error(id, 'HTTP Error 503', true));
+      if (jobAt(q, 0).state === 'failed') break;
+      const delay = timers.find(t => RETRY_DELAYS_MS.includes(t.ms))!.ms;
+      delays.push(delay);
+      fire(delay);
+    }
+    expect(delays).toEqual([5000, 20000, 60000]);
+    expect(engine.started).toHaveLength(4);
+    expect(jobAt(q, 0)).toMatchObject({ state: 'failed', attempts: 3, reason: 'HTTP Error 503' });
+    expect(await q.job(id, 'retry')).toEqual(OK);
+    expect(jobAt(q, 0)).toMatchObject({ state: 'probing', attempts: 0 });
+  });
+
+  it('counts only the time spent advancing past the previous peak after a replay', () => {
+    start(video());
+    media.emit(progress(id, 20));
+    media.emit(progress(id, 0));
+    spend(id, media);
+    run(id, media, HEALTHY_RUN_MS); // only the final count (21) is new
+    expect(jobAt(q, 0).attempts).toBe(3);
+    expect(jobAt(q, 0).bytesDone).toBe(21);
+    for (let bytes = 22; bytes <= 41; bytes += 1) {
+      clock += 30_000;
+      media.emit(progress(id, bytes));
+    }
+    expect(jobAt(q, 0).attempts).toBe(0);
+  });
+
+  it('does not replenish retries when a recovered job only replays previously saved bytes', () => {
+    const job = makeJob({ dir, state: 'queued', bytesDone: 23, attempts: 3 });
+    q = build({}, { jobs: [job], groups: [] });
+    run(job.id, media, 11 * 60_000);
+    expect(jobAt(q, 0).attempts).toBe(3);
+  });
+
+  it('retains the byte peak through a speed restart', async () => {
+    start(video());
+    spend(id, media);
+    media.emit(progress(id, 23));
+    media.emit(progress(id, 0));
+    q.setSettings(makeSettings({ speedLimitKbps: 300 }));
+    await tick();
+    expect(media.stopped).toEqual([id]);
+    expect(media.started).toHaveLength(5);
+    run(id, media, 11 * 60_000);
+    expect(jobAt(q, 0).attempts).toBe(3);
+  });
+
+  it('breaks a healthy run when the counter goes backwards even briefly', () => {
+    start(video());
+    spend(id, media);
+    run(id, media, HEALTHY_RUN_MS - 30_000);
+    media.emit(progress(id, 0));
+    expect(jobAt(q, 0).bytesDone).toBe(0);
+    clock += 30_000;
+    media.emit(progress(id, 21));
+    expect(jobAt(q, 0).attempts).toBe(3);
+  });
+
+  it('measures a healthy run independently of wall clock changes', () => {
+    start(video());
+    spend(id, media);
+    run(id, media, HEALTHY_RUN_MS - 60_000);
+    wallOffset += 3_600_000;
+    clock += 30_000;
+    media.emit(progress(id, 97));
+    expect(jobAt(q, 0).attempts).toBe(3);
+    wallOffset -= 7_200_000;
+    clock += 30_000;
+    media.emit(progress(id, 99));
+    expect(jobAt(q, 0).attempts).toBe(0);
+  });
+
+  it('not when the byte count stands still', () => {
+    start(video());
+    spend(id, media);
+    for (let at = 0; at <= HEALTHY_RUN_MS * 2; at += 30_000) {
+      clock += 30_000;
+      media.emit(progress(id, 10));
+    }
+    expect(jobAt(q, 0).attempts).toBe(3);
+  });
+
+  it.each([[HEALTHY_GAP_MS, 0], [HEALTHY_GAP_MS + 1, 3]])('a gap of %d ms between two moves leaves %d attempts', (gap, attempts) => {
+    start(video());
+    spend(id, media);
+    run(id, media, HEALTHY_RUN_MS - HEALTHY_GAP_MS);
+    clock += gap;
+    media.emit(progress(id, 99));
+    expect(jobAt(q, 0).attempts).toBe(attempts);
+  });
+
+  it('time before a restart does not count', () => {
+    start(video());
+    run(id, media, HEALTHY_RUN_MS - 30_000);
+    media.emit(error(id, 'HTTP Error 503', true));
+    fire(RETRY_DELAYS_MS[0]!);
+    run(id, media, 30_000);
+    expect(jobAt(q, 0).attempts).toBe(1);
+  });
+
+  it('never by progress for a download that cannot resume: it restarts from zero and would go on for ever', () => {
+    start(fileReq('a.zip', false));
+    spend(id, file);
+    run(id, file, HEALTHY_RUN_MS * 3);
+    expect(jobAt(q, 0).attempts).toBe(3);
+    file.emit(error(id, 'HTTP Error 503', true));
+    expect(jobAt(q, 0).state).toBe('failed');
+  });
+});
+
+describe('the byte count of a restart', () => {
+  it.each([7, 0])('saves the verified file size %d even when the probe differs', finalBytes => {
+    const q = build();
+    q.add(fileReq('a.zip', false));
+    file.emit({ jobId: jobAt(q, 0).id, type: 'done', fileName: 'a.zip', actualHeight: null, finalBytes });
+    expect(loadedLastSave()?.jobs[0]).toMatchObject({ bytesDone: finalBytes, bytesTotal: finalBytes });
+  });
+  it.each([[true, 10], [false, 0]])('resumable %s: the engine gets %d', async (resumable, bytesDone) => {
+    const q = build();
+    q.add(fileReq('a.zip', resumable));
+    const id = jobAt(q, 0).id;
+    file.emit(progress(id, 10));
+    await q.job(id, 'pause');
+    expect(jobAt(q, 0).bytesDone).toBe(10);
+    await q.job(id, 'resume');
+    expect(jobAt(q, 0)).toMatchObject({ state: 'probing', bytesDone });
+    expect(file.started.at(-1)?.job).toMatchObject({ bytesDone });
+    expect(loadedLastSave()?.jobs[0]?.bytesDone).toBe(bytesDone);
+  });
+});
+
+describe('group retry', () => {
+  it('retries the failed members only', async () => {
+    const q = build({ maxConcurrent: 5 });
+    q.add(playlist(5, { unavailable: [5] }));
+    const ids = q.snapshot().jobs.map((j) => j.id);
+    media.emit(done(ids[0]!));
+    media.emit(error(ids[1]!, 'disk full', false));
+    media.emit(error(ids[2]!, 'disk full', false));
+    await q.job(ids[3]!, 'pause');
+    const before = media.started.length;
+    expect(await q.group(jobAt(q, 0).groupId!, 'retry')).toEqual(OK);
+    expect(states(q)).toEqual(['done', 'probing', 'probing', 'paused', 'skipped']);
+    expect(media.started).toHaveLength(before + 2);
+  });
+
+  it('does nothing when no member failed', async () => {
+    const q = build();
+    q.add(playlist(2));
+    expect(await q.group(jobAt(q, 0).groupId!, 'retry')).toEqual(OK);
+    expect(media.started).toHaveLength(2);
   });
 });
 
@@ -2112,42 +2356,43 @@ describe('the retry wait token (7.3)', () => {
   const request = (kind: (typeof KINDS)[number]): QueueAdd => (kind === 'media' ? video() : fileReq());
   const retryable = (id: string): EngineEvent => error(id, 'HTTP Error 503', true);
 
-  it('an old retry timer cannot release a newer wait', async () => {
-    const q = build();
-    q.add(video());
-    const id = jobAt(q, 0).id;
-    media.emit(retryable(id));
-    expect(timers.map((t) => t.ms)).toContain(5000);
-    await q.job(id, 'pause');
-    await q.job(id, 'resume');
-    expect(media.started).toHaveLength(2);
-    media.emit(retryable(id));
-    expect(jobAt(q, 0)).toMatchObject({ state: 'queued', attempts: 2 });
-    expect(timers.map((t) => t.ms)).toContain(20000);
-
-    fire(5000); // the timer of the first wait
-    expect(jobAt(q, 0).state).toBe('queued');
-    expect(media.started).toHaveLength(2);
-    fire(20000);
-    expect(jobAt(q, 0).state).toBe('probing');
-    expect(media.started).toHaveLength(3);
-  });
-
-  it.each(KINDS)('an old retry timer cannot release a newer wait, whichever timer fires first (%s)', async (kind) => {
+  /** A second wait of 20 s, left by a pause. The resume starts the count over, so the next wait is one of 5 s. */
+  const twoWaits = async (kind: (typeof KINDS)[number]) => {
     const engine = kind === 'media' ? media : file;
     const q = build();
     q.add(request(kind));
     const id = jobAt(q, 0).id;
     engine.emit(retryable(id));
+    fire(5000);
+    engine.emit(retryable(id));
+    expect(jobAt(q, 0)).toMatchObject({ state: 'queued', attempts: 2 });
     await q.job(id, 'pause');
     await q.job(id, 'resume');
+    expect(engine.started).toHaveLength(3);
     engine.emit(retryable(id));
-    fire(20000); // the newer timer first: the job starts
-    expect(jobAt(q, 0).state).toBe('probing');
+    expect(jobAt(q, 0)).toMatchObject({ state: 'queued', attempts: 1 });
+    expect(timers.map((t) => t.ms)).toEqual(expect.arrayContaining([20000, 5000]));
+    return { q, engine };
+  };
+
+  it.each(KINDS)('an old retry timer cannot release a newer wait (%s)', async (kind) => {
+    const { q, engine } = await twoWaits(kind);
+    fire(20000); // the timer of the older wait
+    expect(jobAt(q, 0).state).toBe('queued');
     expect(engine.started).toHaveLength(3);
-    fire(5000); // then the old one: it must not start the job a second time
+    fire(5000);
     expect(jobAt(q, 0).state).toBe('probing');
-    expect(engine.started).toHaveLength(3);
+    expect(engine.started).toHaveLength(4);
+  });
+
+  it.each(KINDS)('an old retry timer that fires last does not start the job again (%s)', async (kind) => {
+    const { q, engine } = await twoWaits(kind);
+    fire(5000); // the newer timer first: the job starts
+    expect(jobAt(q, 0).state).toBe('probing');
+    expect(engine.started).toHaveLength(4);
+    fire(20000);
+    expect(jobAt(q, 0).state).toBe('probing');
+    expect(engine.started).toHaveLength(4);
   });
 
   it.each(KINDS)('the timer of the current wait still releases it (%s)', (kind) => {
@@ -2201,6 +2446,47 @@ describe('transition, save, then start; save failures (7.4)', () => {
   });
 
   describe('whatever starts a job has saved it as started first', () => {
+    it('batches retries of 100 failed members while another job occupies the only slot', async () => {
+      const q = build({ maxConcurrent: 1 });
+      q.add(playlist(100));
+      const gid = groupAt(q).id;
+      for (const job of q.snapshot().jobs) media.emit(error(job.id, 'failed', false));
+      expect(states(q)).toEqual(Array(100).fill('failed'));
+      q.add(fileReq());
+      saves.length = changes = 0;
+      expect((await q.group(gid, 'retry')).ok).toBe(true);
+      expect(states(q).slice(0, 100)).toEqual(Array(100).fill('queued'));
+      expect(saves).toHaveLength(1);
+      expect(changes).toBe(1);
+      expect(saves[0]).toEqual(q.snapshot());
+    });
+
+    it.each(['group', 'all'] as const)('batches large %s actions and persists each admission before launch', async scope => {
+      const q = build({ maxConcurrent: 3 });
+      const seen = watchStarts(media);
+      q.add(playlist(100));
+      const gid = groupAt(q).id;
+      const checkBatch = (limit: number) => {
+        expect(saves.length).toBeGreaterThan(0);
+        expect(saves.length).toBeLessThanOrEqual(limit);
+        expect(changes).toBe(saves.length);
+        expect(saves.at(-1)).toEqual(q.snapshot());
+        saves.length = changes = 0;
+      };
+      saves.length = changes = 0;
+      if (scope === 'group') await q.group(gid, 'pause');
+      else await q.pauseAll();
+      expect(states(q)).toEqual(Array(100).fill('paused'));
+      checkBatch(2); // queued rows, then confirmed engine stops
+      if (scope === 'group') await q.group(gid, 'resume');
+      else { q.resumeAllPaused(); await tick(); }
+      expect(seen).toEqual(Array(6).fill('probing'));
+      checkBatch(1);
+      await q.group(gid, 'cancel');
+      expect(q.snapshot()).toEqual({ jobs: [], groups: [] });
+      checkBatch(2);
+    });
+
     it('a new video', () => {
       const q = build();
       const seen = watchStarts(media);
@@ -2277,6 +2563,97 @@ describe('transition, save, then start; save failures (7.4)', () => {
   });
 
   describe('a save that fails', () => {
+    it.each(['group', 'all'] as const)('bounds failed %s resume saves and admits independent work past 100 held rows', async scope => {
+      const q = build({ maxConcurrent: 1 });
+      q.add(playlist(100));
+      const gid = groupAt(q).id;
+      await q.group(gid, 'pause');
+      const first = jobAt(q, 0).id;
+      const seen = watchStarts(media);
+      saveFails.on = true;
+      log.length = changes = 0;
+      if (scope === 'group') await q.group(gid, 'resume');
+      else { q.resumeAllPaused(); await tick(); }
+      expect(saveAttempts()).toBe(1);
+      expect(changes).toBe(1);
+      expect(states(q)).toEqual(Array(100).fill('queued'));
+      expect(seen).toEqual([]);
+      log.length = 0;
+      fire(SAVE_RETRY);
+      expect(saveAttempts()).toBe(1);
+      expect(seen).toEqual([]);
+      log.length = 0;
+      q.add(fileReq());
+      expect(saveAttempts()).toBeLessThanOrEqual(2);
+      expect(file.started.map(s => s.job.id)).toEqual([jobAt(q, 100).id]);
+      file.emit(done(jobAt(q, 100).id, 'a.zip'));
+      expect(seen).toEqual([]);
+      expect(retryTimers()).toHaveLength(1);
+      saveFails.on = false;
+      fire(SAVE_RETRY);
+      expect(seen).toEqual(['probing']);
+      expect(jobAt(q, 0)).toMatchObject({ id: first, state: 'probing' });
+    });
+
+    it.each([1, 3])('holds a replacement while allowing independent jobs with %i slots', async maxConcurrent => {
+      const q = build({ maxConcurrent }, { jobs: [makeJob({ id: 'old', state: 'paused', dir, baseName: 'Talk' })], groups: [] });
+      saveFails.on = true;
+      expect(await q.job('old', 'cancel')).toEqual(OK);
+      q.add(video('Talk', 'https://example.com/replacement'));
+      const replacement = jobAt(q, 0);
+      expect(replacement.id).not.toBe('old');
+      expect(replacement.baseName).toBe('Talk');
+      expect(media.started).toHaveLength(0);
+      expect(replacement.state).toBe('queued');
+      q.add(video('Other'));
+      expect(media.started.map(s => s.job.title)).toEqual(['Other']);
+      if (maxConcurrent === 1) await q.job(jobAt(q, 1).id, 'pause');
+      saveFails.on = false;
+      fire(SAVE_RETRY);
+      expect(media.started.map(s => s.job.title)).toEqual(['Other', 'Talk']);
+    });
+
+    it('honors a pause before a deferred resume can be saved', async () => {
+      const q = build({}, { jobs: [makeJob({ id: 'p', state: 'paused', dir, baseName: 'p' })], groups: [] });
+      saveFails.on = true;
+      await q.job('p', 'resume');
+      await q.job('p', 'pause');
+      saveFails.on = false;
+      fire(SAVE_RETRY);
+      expect(media.started).toEqual([]);
+      expect(saves.at(-1)?.jobs[0]?.state).toBe('paused');
+    });
+
+    it('retries deferred admission even if progress already cleared the save error', async () => {
+      const q = build({ maxConcurrent: 2 }, { jobs: [makeJob({ id: 'p', state: 'paused', dir, baseName: 'p' })], groups: [] });
+      q.add(video());
+      const running = jobAt(q, 1).id;
+      media.emit(progress(running));
+      saveFails.on = true;
+      await q.job('p', 'resume');
+      saveFails.on = false;
+      clock += 5001;
+      media.emit(progress(running, 50));
+      expect(saveStates(q)).toEqual([null]);
+      fire(SAVE_RETRY);
+      expect(media.started.map(s => s.job.id)).toEqual([running, 'p']);
+      expect(saves.at(-1)?.jobs[0]?.state).toBe('probing');
+    });
+
+    it.each(['paused', 'failed'] as const)('defers a writer last saved as %s until a durable start', async state => {
+      const q = build({}, { jobs: [makeJob({ id: 'p', state, dir, baseName: 'p' })], groups: [] });
+      const seen = watchStarts(media);
+      saveFails.on = true;
+      expect(await q.job('p', state === 'paused' ? 'resume' : 'retry')).toEqual(OK);
+      expect(states(q)).toEqual(['queued']);
+      fire(SAVE_RETRY);
+      expect(seen).toEqual([]);
+      saveFails.on = false;
+      fire(SAVE_RETRY);
+      expect(seen).toEqual(['probing']);
+      expect(states(q)).toEqual(['probing']);
+    });
+
     it('does not stop the download and add does not throw', () => {
       const q = build();
       const told = saveStates(q);
@@ -3788,6 +4165,18 @@ describe('jobs cut off by a crash (7.7)', () => {
     expect(states(q)).toEqual(['paused', 'probing', 'probing']);
     expect(jobAt(q, 0).interrupted).toBe(true);
     expect(media.started.map((s) => s.job.id)).toEqual(['ok1', 'ok2']);
+  });
+
+  it('holds restored queued group members across group and automatic resumes', async () => {
+    const row = cutOffMedia('stale', { groupId: 'g', index: 1, state: 'queued', interrupted: false });
+    const q = build({}, seedOf([row], [listGroup('g')]), false);
+    q.resumeAllPaused();
+    await q.group('g', 'resume');
+    expect(await q.group('g', 'cancel')).toEqual(CUT_OFF_FAILED);
+    expect(media.started).toEqual([]);
+    q.confirmStraysGone();
+    await q.group('g', 'resume');
+    expect(media.started.map(s => s.job.id)).toEqual(['stale']);
   });
 
   it('after the owner confirms, the job resumes', async () => {
@@ -5484,7 +5873,7 @@ describe('C20-C23 queue sign-in', () => {
     const q = buildQueue();
     if (action === 'auto-resume') { q.resumeAllPaused(); await tick(); }
     else if (action !== 'start') await q.job(job.id, action === 'retry' ? 'retry' : 'resume');
-    expect(jobAt(q, 0)).toMatchObject({ state: 'failed', reason: SIGN_IN_NOT_KEPT, attempts: action === 'retry' ? 0 : 2 });
+    expect(jobAt(q, 0)).toMatchObject({ state: 'failed', reason: SIGN_IN_NOT_KEPT, attempts: action === 'start' ? 2 : 0 });
     expect(timers.filter(timer => RETRY_DELAYS_MS.includes(timer.ms as typeof RETRY_DELAYS_MS[number]))).toEqual([]);
     expect(existsSync(part)).toBe(true);
     expect(media.started).toHaveLength(0);
@@ -5515,7 +5904,7 @@ describe.each(['media', 'one-shot file', 'aria2'] as const)('stored %s folder', 
         await q.job(job.id, action);
       }
       expect(jobAt(q, 0)).toMatchObject({
-        dir: folder, state: 'failed', reason: FOLDER_NOT_FIXED, bytesDone: 12, attempts: action === 'retry' ? 0 : 2,
+        dir: folder, state: 'failed', reason: FOLDER_NOT_FIXED, bytesDone: 12, attempts: action === 'start' ? 2 : 0,
       });
       expect(signIn).not.toHaveBeenCalled();
       expect(media.started).toEqual([]);

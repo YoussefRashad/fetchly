@@ -116,7 +116,15 @@ own rules: `extension/AGENTS.md`; its side of the protocol: `docs/api-convention
   The worker verifies the sender origin against the tab, checks the exact message keys and the 11-character ID,
   and builds the watch URL itself. It omits cookies, stream candidates, page title, user agent and Referer.
   This flow shares the button gate, per-tab throttle and document-targeted feedback. The store worker refuses it.
-- The hand-off is built in the worker, never in the page: the message carries no URL. The standard button uses `sender.tab.url`
+- Full also accepts `fetchly:media { mediaUrl }` on trusted video clicks in a grid or a direct media frame.
+  The URL is only a selector. The worker requires an exact recent media record in the same tab, document,
+  frame and navigation epoch. It rejects IP literals and local names. A miss sends nothing to the app.
+  A full-sized grid player keeps its exact source even if it was covered or offscreen when first seen.
+  Ineligible sources and excluded hosts receive the unsupported-link notice before any candidate lookup.
+  Selectors above 4096 UTF-16 units cannot match the candidate cache. The worker returns
+  `badLink` up to the 8192-unit message limit. Beyond it Full suppresses the exact control.
+  The chosen record is sent alone with no page metadata, cookies or other candidates. Store rejects the message.
+- The worker builds the hand-off. The standard button sends an empty payload and uses `sender.tab.url`
   and title, with a null top-level Referer. The menu uses the click's `linkUrl ?? srcUrl` and `frameUrl ?? pageUrl`,
   and always sends `candidates: []`. Only the menu calls `chrome.cookies.getAll({ url })`. The worker drops
   partitioned and invalid cookies. A failed read or more than 300 eligible cookies gives `cookies: null`.
@@ -206,6 +214,8 @@ Invariants:
   user sees that the pause was not confirmed.
 - At start, leftover yt-dlp, ffmpeg and aria2c processes running from `%APPDATA%\fetchly\bin` are ended. If that
   check cannot run, the app still starts and resume stays refused for cut-off jobs until the user confirms.
+  Restored queued jobs are included because a probing save may have failed before a crash.
+  A resumed or retried writer cannot start while its last durable state is still paused or failed.
 - aria2's RPC listens locally with a per-run secret; torrents, metalinks, DHT and peer exchange are off.
 
 ## 4. Files handed to the user

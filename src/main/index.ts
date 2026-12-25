@@ -57,6 +57,7 @@ let quitting = false;
 let stopMedia: (() => Promise<void>) | undefined;
 let stopSchedule: (() => void) | undefined;
 let stopInstalls: (() => Promise<void>) | undefined;
+let stopPortable: (() => Promise<void>) | undefined;
 let restoreSavedTheme: (() => void) | null = null;
 /** Stops the browser server (its synchronous part closes the listener); null until it started. */
 let stopServer: (() => Promise<void>) | null = null;
@@ -94,7 +95,7 @@ function createWindow(): BrowserWindow {
   });
   // The window shows only the app itself; links open in the real browser.
   w.webContents.setWindowOpenHandler(({ url }) => {
-    if (/^https?:\/\//u.test(url)) void shell.openExternal(url);
+    if (/^https?:\/\//u.test(url)) void shell.openExternal(url).catch(() => undefined);
     return { action: 'deny' };
   });
   w.webContents.on('will-navigate', (e) => e.preventDefault());
@@ -126,16 +127,7 @@ function createWindow(): BrowserWindow {
     w.hide();
   });
 
-  const devUrl = process.env['ELECTRON_RENDERER_URL'];
-  if (devUrl) void w.loadURL(devUrl);
-  else void w.loadFile(join(__dirname, '../renderer/index.html'));
   return w;
-}
-
-/** Shows the window: a new one if there is none or it was destroyed, the same one reloaded if its renderer crashed. */
-function showWindow(): void {
-  dock.recover();
-  win = showRecovered(win, createWindow);
 }
 
 function send(channel: string, ...args: unknown[]): void {
@@ -166,6 +158,34 @@ async function main(): Promise<void> {
   restoreSavedTheme();
   followThemeBackground(() => win);
   const lang = (): Lang => resolveLang(settings.language, app.getLocale());
+
+  function startupFailed(): void {
+    if (quitting) return;
+    try {
+      dialog.showErrorBox('Fetchly', shellStrings(lang()).startupFailed);
+    } catch {
+      // The native dialog can also be unavailable. Never expose the load error.
+    } finally {
+      app.quit();
+    }
+  }
+
+  async function showWindow(): Promise<void> {
+    if (quitting) return;
+    let opened: BrowserWindow | undefined;
+    try {
+      dock.recover();
+      opened = showRecovered(win, createWindow);
+      if (opened === win) return;
+      win = opened;
+      const devUrl = process.env['ELECTRON_RENDERER_URL'];
+      if (devUrl) await win.loadURL(devUrl);
+      else await win.loadFile(join(__dirname, '../renderer/index.html'));
+    } catch {
+      // A replaced window's late rejection must not close its replacement.
+      if (!opened || opened === win) startupFailed();
+    }
+  }
 
   // The browser pairings, for the effective port only (S12); an unreadable file is set aside with a notice.
   const loadedPairings = loadPairingFile(userData, settings.serverPort);
@@ -253,7 +273,7 @@ async function main(): Promise<void> {
     toolsInstalled: async () => (await binaries.status()).every((b) => b.installed),
     // Sweep leftover cookies only after confirming the old writers are gone, before releasing the tool gate.
     killStrays: () => tools.exclusive(killThenSweep(() => killStrays(binDir), cookieFiles.sweep)),
-    startAria2: () => startAria2(binaries.path('aria2c'), join(userData, 'aria2')),
+    startAria2: signal => startAria2(binaries.path('aria2c'), join(userData, 'aria2'), signal),
     createQueue: lifecycle.createQueue,
     wireQueue: lifecycle.wireQueue,
     disposeQueue: lifecycle.disposeQueue,
@@ -313,6 +333,7 @@ async function main(): Promise<void> {
   });
   runningServer = server;
   stopServer = () => server.stop();
+  if (quitting) return stopServer();
   // A sleep cancels an open pairing code, whatever the monotonic clock does across it (S23).
   powerMonitor.on('suspend', () => pairing.cancel());
 
@@ -356,12 +377,14 @@ async function main(): Promise<void> {
     return !quitting && !media.busy() && !!queue && engines.status().state === 'ready' &&
       !queue.snapshot().jobs.some(j => ['queued', 'probing', 'downloading', 'merging'].includes(j.state));
   };
+  const portable = portableUpdates(app.getVersion());
+  stopPortable = portable.shutdown;
   const handlers: Handlers = createHandlers({
     playback,
     mediaTask: media.run,
     dock,
     updates: updateActions({
-      portable: portableUpdates(app.getVersion()),
+      portable,
       support: () => tools.shared(() => binaries.checkSupport()),
       folder: pickFolder,
       // Keep startup cleanup out, but do not put link probes behind large asset downloads.
@@ -459,9 +482,15 @@ async function main(): Promise<void> {
 
   screen.on('display-removed', dock.displayChanged);
   screen.on('display-metrics-changed', dock.displayChanged);
-  showWindow();
-  tray = createTray(trayActions, lang);
-  if (!quitting) stopSchedule = schedule.watch(powerMonitor);
+  try {
+    tray = createTray(trayActions, lang);
+  } catch {
+    return startupFailed();
+  }
+  app.on('second-instance', showWindow);
+  await showWindow();
+  if (quitting) return;
+  stopSchedule = schedule.watch(powerMonitor);
 
   // Never rejects: a missing tool or a failed start is the engine status the window shows.
   await engines.start();
@@ -472,17 +501,16 @@ if (process.platform === 'win32') app.setAppUserModelId('io.github.youssefrashad
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
-  app.on('second-instance', showWindow);
   void app.whenReady().then(main);
 
   // Stop what is running so partial files are left in a resumable state, then let the app go.
   // A job whose stop is not confirmed in time is already saved as cut off; the next start checks.
   app.on('before-quit', (event) => {
+    event.preventDefault();
     if (quitting) return;
     quitting = true;
     stopVideo?.();
     stopSchedule?.();
-    event.preventDefault();
     // R2-7: the browser server stops first (its listener closes before stop() returns its promise), so no
     // pairing change can land after the last write; then a pending pairing write is flushed.
     const serverStopped = stopServer?.() ?? Promise.resolve();
@@ -491,6 +519,8 @@ if (!app.requestSingleInstanceLock()) {
     handoff?.quit();
     const mediaStopped = stopMedia?.();
     const installsStopped = stopInstalls?.();
+    const portableStopped = stopPortable?.();
+    const startupStopped = host?.stopStarting();
     const cap = new Promise<void>((r) => setTimeout(r, 5000));
     const tidy = (async () => {
       try {
@@ -499,7 +529,8 @@ if (!app.requestSingleInstanceLock()) {
       } finally {
         await host?.daemon()?.stop();
       }
-    })().catch(() => undefined);
-    void Promise.race([Promise.all([tidy, installsStopped, mediaStopped]), cap]).then(() => app.exit(0));
+    })();
+    const stopped = Promise.allSettled([tidy, installsStopped, mediaStopped, portableStopped, startupStopped]);
+    void Promise.race([stopped, cap]).then(() => app.exit(0));
   });
 }

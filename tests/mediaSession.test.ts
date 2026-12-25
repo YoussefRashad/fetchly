@@ -5,7 +5,7 @@ import type { MediaRuntime } from '../src/main/mediaExport';
 import type { MediaRequest } from '../src/shared/mediaTasks';
 import { join, resolve } from 'node:path';
 
-const mocks = vi.hoisted(() => ({ inspect: vi.fn(), export: vi.fn() }));
+const mocks = vi.hoisted(() => ({ inspect: vi.fn(), export: vi.fn(), mkdir: vi.fn(() => 'made') }));
 vi.mock('../src/main/mediaExport', async original => ({
   ...await original<typeof import('../src/main/mediaExport')>(),
   inspectRemoteVideo: mocks.inspect, exportVideo: mocks.export,
@@ -13,7 +13,7 @@ vi.mock('../src/main/mediaExport', async original => ({
 vi.mock('../src/main/reservedDir', async original => ({
   ...await original<typeof import('../src/main/reservedDir')>(),
   isFixedDir: () => true, isReservedDir: () => false, touchesAppData: () => false,
-  touchesToolDir: () => false, folderIdentity: () => 'dir', makeDownloadDir: () => 'made',
+  touchesToolDir: () => false, folderIdentity: () => 'dir', makeDownloadDir: mocks.mkdir,
 }));
 vi.mock('../src/main/workFolder', async original => ({
   ...await original<typeof import('../src/main/workFolder')>(),
@@ -24,14 +24,14 @@ const id = 'media-1';
 const url = 'https://example.org/demo.mp4';
 const inspect: MediaRequest = { id, action: 'inspectLink', url };
 const save: MediaRequest = { id, action: 'remote', url, startMs: 1000, endMs: 3000 };
-function session() {
+function session(dir = resolve('.'), reservesPath: (path: string) => boolean = () => false) {
   const release = vi.fn();
   const reserveRemote = vi.fn<MediaTaskDeps['reserveRemote']>(() => ({ release, rateKbps: () => 12.5 }));
-  const dir = resolve('.');
+  mocks.mkdir.mockClear();
   const progress = vi.fn(() => { throw new Error('window gone'); });
   const deps = {
     ready: () => true, canStart: () => true, shared: (fn: () => Promise<unknown>) => fn(), reserveRemote, progress,
-    settings: () => ({ downloadDir: dir, askEveryTime: false }), userData: dir, tmpDir: dir,
+    runtime: { reservesPath }, settings: () => ({ downloadDir: dir, askEveryTime: false }), userData: dir, tmpDir: dir,
   };
   mocks.inspect.mockReset().mockImplementation(async (_url, rt: MediaRuntime) => {
     rt.identify?.('checked');
@@ -46,6 +46,18 @@ function session() {
 }
 
 describe('clip session', () => {
+  it.each(['', 'subfolder'])('never creates a queued file as a clip folder or ancestor %s', async part => {
+    const pending = resolve('missing-queued-file.mp4');
+    const s = session(join(pending, part), path => path === pending);
+    await s.run(inspect);
+    expect(await s.run(save)).toMatchObject({ ok: false, code: 'folder' });
+    expect(mocks.mkdir).not.toHaveBeenCalled();
+    expect(mocks.export).not.toHaveBeenCalled();
+    // Only inspection takes a slot. Folder refusal must happen before acquiring another.
+    expect(s.reserveRemote).toHaveBeenCalledOnce();
+    expect(s.release).toHaveBeenCalledOnce();
+  });
+
   it('requires a matching inspection and releases its slot even after an exception', async () => {
     const s = session();
     expect(await s.run(save)).toMatchObject({ ok: false, code: 'sourceChanged' });

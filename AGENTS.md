@@ -6,12 +6,12 @@ restarts. It is a window, a queue and a process supervisor around yt-dlp, ffmpeg
 Manifest V3 extension that hands links to the app over a loopback server. Not a backend service: there is no
 database and no hosted API. The repository is public.
 
-Stack (from manifests, not guessed): Electron 45.4.1, React 19.3.1, TypeScript 6.0.3 (`strict`,
+Stack (from manifests, not guessed): Electron 45.8.2, React 19.3.1, TypeScript 6.0.3 (`strict`,
 `noUncheckedIndexedAccess`), electron-vite 6.0.0, Vite 8.3.8, Vitest 5.1.1, ESLint 10.15.0 with typescript-eslint,
-yauzl 3, playwright-core 1.49.1 (opt-in real-app checks only). Extension: `extension/` (Chrome/Edge MV3,
+yauzl 3, playwright-core 1.66.1 (opt-in real-app checks only). Extension: `extension/` (Chrome/Edge MV3,
 `manifest.json`, `src/service-worker.ts`, `src/popup.ts`, `src/lib/*`), type-checked with `tsconfig.ext.json` and
 built with `npm run build:ext` into `extension/dist/`.
-Package manager: npm (`package-lock.json`) · Runtime: Node.js 22 or newer (CI runs 22 and 24 on `windows-latest`)
+Package manager: npm (`package-lock.json`) · Build runtime: Node.js 22.22.2+ on 22.x or 24.15.0+ on 24.x (CI runs both on `windows-latest`)
 <!-- project-setup:end id=overview -->
 
 <!-- project-setup:begin id=critical-rules -->
@@ -146,3 +146,13 @@ when a code change makes that text wrong. It MUST then name the file and the blo
 id in its output, because the next project-setup update shows that edit for a keep,
 take-new or merge decision and can otherwise replace it.
 <!-- project-setup:end id=agents -->
+
+## Temporary files and test cleanup
+
+- Use a separate scratch directory for each run. Track temporary files you create elsewhere, including
+  helper scripts, profiles, downloads, logs, screenshots and disposable builds.
+- After success, failure or cancellation, stop your own writers and remove your temporary artifacts as
+  soon as they are no longer needed. Use teardown hooks or `finally` and verify cleanup before handing off.
+- Delete only paths you can verify belong to your run. Never sweep shared directories or remove another
+  session's files, user data, source tests, fixtures, backups or requested deliverables. If ownership or
+  shutdown is uncertain, preserve the affected files and report what remains and why.

@@ -1,9 +1,10 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { discardLeaf, finishedLeaf, ownedLeaf } from '../ownedLeaf';
-import { lstatSync, mkdirSync, readdirSync } from 'node:fs';
+import { closeSync, fstatSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, rmdirSync, rmSync, type BigIntStats } from 'node:fs';
 import { createServer } from 'node:net';
 import { win32 } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import type { Job } from '../../shared/types';
 import { CANNOT_WRITE } from '../appReason';
 import { isStableLeaf } from '../naming';
@@ -12,7 +13,7 @@ import { sendableHeaders } from '../ytdlp/args';
 import type { Engine, EngineEvent, EngineListener, StartContext } from './engine';
 
 export interface Aria2Rpc {
-  call(method: string, params: unknown[]): Promise<unknown>;
+  call(method: string, params: unknown[], signal?: AbortSignal): Promise<unknown>;
 }
 
 /** aria2 answered, with a JSON-RPC error member. */
@@ -64,10 +65,13 @@ const FINAL_ERRORS: Record<string, string> = {
   '24': 'login required',
 };
 
-const STATUS_KEYS = ['status', 'completedLength', 'totalLength', 'downloadSpeed', 'errorCode', 'errorMessage'];
+const STATUS_KEYS = ['gid', 'status', 'completedLength', 'totalLength', 'downloadSpeed', 'errorCode', 'errorMessage'];
 
 /** Consecutive unanswered polls after which a download is shown as not moving (once per outage). */
 const STALL_AFTER = 5;
+/** aria2 confirms a stop before it closes the file: how often, and how long apart, a locked partial is tried again. */
+const DROP_TRIES = 5;
+const DROP_RETRY_MS = 100;
 const STOP_FAILED = 'could not confirm that the download stopped';
 const SERVICE_STOPPED = 'the download service stopped';
 const SERVICE_NOT_RUNNING = 'the download service is not running';
@@ -97,6 +101,112 @@ interface Tracked {
   /** The byte counts last reported (before any report: those of the job given to start). */
   lastDone: number;
   lastTotal: number | null;
+  /** Only non-resumable downloads write in an exclusive per-attempt directory. */
+  stage: Stage | null;
+}
+
+interface Stage {
+  dir: string;
+  directory: BigIntStats;
+  payload: BigIntStats;
+}
+
+const STAGED_FILE = 'payload.part';
+
+function sameEntry(a: BigIntStats, b: BigIntStats): boolean {
+  return a.dev !== 0n && a.ino !== 0n && a.dev === b.dev && a.ino === b.ino && a.birthtimeNs === b.birthtimeNs;
+}
+
+function absent(path: string): boolean {
+  try {
+    lstatSync(path);
+    return false;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException | null)?.code === 'ENOENT';
+  }
+}
+
+/**
+ * The actual GET can omit the length even when the probe had one. Reserve the output before
+ * addUri: a delayed progress report cannot establish who created the file now at a path.
+ */
+function reserveStage(parent: string): Stage {
+  mkdirSync(parent, { recursive: true });
+  const dir = win32.join(parent, '.fetchly-' + randomBytes(16).toString('hex'));
+  mkdirSync(dir);
+  try {
+    const directory = lstatSync(dir, { bigint: true });
+    if (!directory.isDirectory() || !directory.dev || !directory.ino) throw new Error(CANNOT_WRITE);
+    const fd = openSync(win32.join(dir, STAGED_FILE), 'wx');
+    try {
+      const payload = fstatSync(fd, { bigint: true });
+      if (!payload.isFile() || !payload.dev || !payload.ino) throw new Error(CANNOT_WRITE);
+      const stage = { dir, directory, payload };
+      // Refuse unsupported volumes before starting what may be a very large transfer.
+      const probe = win32.join(dir, 'link-check');
+      try {
+        linkSync(win32.join(dir, STAGED_FILE), probe);
+        if (!sameEntry(payload, lstatSync(probe, { bigint: true }))) throw new Error(CANNOT_WRITE);
+        rmSync(probe);
+      } catch (error) {
+        dropStage(stage);
+        throw error;
+      }
+      return stage;
+    } finally {
+      closeSync(fd);
+    }
+  } catch (error) {
+    try { rmdirSync(dir); } catch { /* never remove unverified contents */ }
+    throw error;
+  }
+}
+
+function ownsStage(stage: Stage): boolean {
+  const directory = lstatSync(stage.dir, { bigint: true });
+  if (!directory.isDirectory() || !sameEntry(directory, stage.directory)) return false;
+  const payload = lstatSync(win32.join(stage.dir, STAGED_FILE), { bigint: true });
+  return payload.isFile() && sameEntry(payload, stage.payload);
+}
+
+/** Neither a replacement nor a failed identity check authorizes any deletion. Never sweep a directory. */
+function dropStage(stage: Stage): boolean {
+  try {
+    if (!ownsStage(stage)) return true;
+    discardLeaf(stage.dir, STAGED_FILE + '.aria2', readdirSync(stage.dir));
+    if (!absent(win32.join(stage.dir, STAGED_FILE + '.aria2'))) return false;
+    rmSync(win32.join(stage.dir, STAGED_FILE));
+    rmdirSync(stage.dir);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Hard-link creation is atomic and refuses an occupied destination. Keep the completed source on any doubt. */
+function publish(stage: Stage, dir: string, name: string, done: unknown, total: unknown): string | number {
+  const target = win32.join(dir, name);
+  try {
+    if (!ownsStage(stage) || finishedLeaf(stage.dir, STAGED_FILE) !== STAGED_FILE) return 'finished without a file';
+    if (!absent(target + '.aria2')) return 'file already exists';
+    const source = win32.join(stage.dir, STAGED_FILE);
+    const size = lstatSync(source, { bigint: true }).size;
+    // Chunked transfers can end with both counters still at zero.
+    if (size > BigInt(Number.MAX_SAFE_INTEGER)) return 'finished without a file';
+    for (const count of [done, total]) {
+      if (typeof count !== 'string' || !/^[0-9]+$/u.test(count)) return 'finished without a file';
+      const bytes = Number(count);
+      if (!Number.isSafeInteger(bytes) || (bytes > 0 && BigInt(bytes) !== size)) return 'finished without a file';
+    }
+    linkSync(source, target);
+    if (finishedLeaf(dir, name) !== name || !sameEntry(stage.payload, lstatSync(target, { bigint: true }))) {
+      return 'finished without a file';
+    }
+    dropStage(stage);
+    return Number(size);
+  } catch (error) {
+    return (error as NodeJS.ErrnoException | null)?.code === 'EEXIST' ? 'file already exists' : CANNOT_WRITE;
+  }
 }
 
 function stableOutput(name: string): boolean {
@@ -128,6 +238,8 @@ export class FileEngine implements Engine {
   private readonly listeners: EngineListener[] = [];
   private readonly pollMs: number;
   private daemonAlive: () => boolean;
+  /** By job id: partials that could not be deleted yet. Kept for this session only. */
+  private readonly partials = new Map<string, Stage>();
 
   constructor(
     private rpc: Aria2Rpc,
@@ -154,6 +266,21 @@ export class FileEngine implements Engine {
       this.emit({ jobId, type: 'error', outcome: 'failed', reason: CANNOT_WRITE, retryable: false });
       return;
     }
+    let stage: Stage | null = null;
+    if (!job.resumable) {
+      this.retryCleanup(jobId);
+      const target = win32.join(dir, job.fileName);
+      if (!absent(target) || !absent(target + '.aria2')) {
+        this.emit({ jobId, type: 'error', outcome: 'failed', reason: 'file already exists', retryable: false });
+        return;
+      }
+      try {
+        stage = reserveStage(dir);
+      } catch {
+        this.emit({ jobId, type: 'error', outcome: 'failed', reason: CANNOT_WRITE, retryable: false });
+        return;
+      }
+    }
     const entry: Tracked = {
       rpc: this.rpc,
       fileName: job.fileName,
@@ -170,12 +297,13 @@ export class FileEngine implements Engine {
       stallShown: false,
       lastDone: job.bytesDone,
       lastTotal: job.bytesTotal,
+      stage,
     };
     this.tracked.set(jobId, entry);
 
     const options: Record<string, string> = {
-      dir: entry.dir,
-      out: entry.fileName,
+      dir: stage?.dir ?? entry.dir,
+      out: stage ? STAGED_FILE : entry.fileName,
       'max-download-limit': String(ctx.rateLimitBytes ?? 0),
     };
     // A server that ignored the range probe may return the entire file for every split.
@@ -183,6 +311,8 @@ export class FileEngine implements Engine {
     if (!job.resumable) {
       options.split = '1';
       options['max-connection-per-server'] = '1';
+      // With the default, a control file left by a pause makes aria2 give up on a server without ranges.
+      options['always-resume'] = 'false';
     }
     // Only the keys `referer` and `user-agent`, each when its value is sendable; never `header`, and never the cookies.
     const headers = sendableHeaders(ctx.extras);
@@ -218,6 +348,8 @@ export class FileEngine implements Engine {
   async discard(job: Job): Promise<void> {
     // Not confirmed: the download may still write, so nothing is deleted.
     await this.stop(job.id);
+    // A stage never owns the final pair, even after a crash or an older version's download.
+    if (!job.resumable) return this.retryCleanup(job.id);
     // Leave partials behind if cleanup could delete another folder's files.
     if (!isFixedDir(job.dir)) return;
     if (job.fileName === null || !stableOutput(job.fileName)) return;
@@ -260,6 +392,7 @@ export class FileEngine implements Engine {
     for (const [, entry] of old) {
       this.clearTimer(entry);
       entry.released = true;
+      // Lost daemon: the stage may already hold a complete file.
     }
     this.rpc = daemon.rpc;
     this.daemonAlive = () => daemon.alive();
@@ -278,6 +411,7 @@ export class FileEngine implements Engine {
       // A missing reply can follow a successful add. Only a definite refusal or exit rules out a writer.
       const refused = error instanceof Aria2RpcError && Number.isSafeInteger(error.code) && error.message.trim();
       if (refused || !this.daemonAlive()) {
+        if (refused) this.cleanup(jobId, entry);
         const reason = refused ? error.message : SERVICE_NOT_RUNNING;
         return this.finish(jobId, entry, { jobId, type: 'error', outcome: 'failed', reason, retryable: true });
       }
@@ -303,17 +437,38 @@ export class FileEngine implements Engine {
       // Its outcome is ignored: only the answer to remove decides.
     }
     if (entry.released) return this.confirmStop(jobId, entry);
-    let confirmed: boolean;
     try {
       await entry.rpc.call('aria2.remove', [gid]);
-      confirmed = true;
     } catch (e) {
-      // An error answer means aria2 has nothing active, waiting or paused under that gid.
-      confirmed = e instanceof Aria2RpcError || !this.daemonAlive();
+      if (entry.released) return;
+      // A refused remove can mean the transfer completed between polls. Keep the stage and
+      // resume polling for its final result. A dead daemon proves only that writing stopped.
+      if (!this.daemonAlive() || (!entry.stage && e instanceof Aria2RpcError)) return this.confirmStop(jobId, entry);
+      if (entry.stage && e instanceof Aria2RpcError) {
+        const result = await entry.rpc.call('aria2.tellStatus', [gid, STATUS_KEYS]).catch(() => null);
+        if (entry.released) return;
+        if (isRecord(result)) {
+          if (result['status'] === 'complete') return this.completeStage(jobId, entry, entry.stage, result);
+          if (result['status'] === 'removed' || result['status'] === 'error') return this.confirmStop(jobId, entry, true);
+        }
+      }
+      return this.rejectStop(jobId, entry);
     }
-    if (entry.released || confirmed) return this.confirmStop(jobId, entry);
+    if (!entry.released) this.confirmStop(jobId, entry, true);
+  }
 
-    this.rejectStop(jobId, entry);
+  /** A proven completion wins a simultaneous Pause, Cancel or Quit. The queue sees it before the stop settles. */
+  private completeStage(jobId: string, entry: Tracked, stage: Stage, result: Record<string, unknown>): void {
+    if (entry.released || this.tracked.get(jobId) !== entry) return;
+    const settle = entry.settleStop;
+    entry.stop = null;
+    entry.settleStop = null;
+    void entry.rpc.call('aria2.removeDownloadResult', [entry.gid]).catch(() => undefined);
+    const published = publish(stage, entry.dir, entry.fileName, result['completedLength'], result['totalLength']);
+    this.finish(jobId, entry, typeof published === 'number'
+      ? { jobId, type: 'done', fileName: entry.fileName, actualHeight: null, finalBytes: published }
+      : { jobId, type: 'error', outcome: 'failed', reason: published, retryable: false });
+    settle?.(new Error(STOP_FAILED));
   }
 
   private rejectStop(jobId: string, entry: Tracked): void {
@@ -325,12 +480,32 @@ export class FileEngine implements Engine {
     settle?.(new Error(STOP_FAILED));
   }
 
-  private confirmStop(jobId: string, entry: Tracked): void {
+  private confirmStop(jobId: string, entry: Tracked, removed = false): void {
     this.clearTimer(entry);
     entry.released = true;
-    // A late answer must never release a job that was started again since.
     if (this.tracked.get(jobId) === entry) this.tracked.delete(jobId);
+    if (removed && entry.stage && !dropStage(entry.stage)) {
+      void this.settleAfterDrop(jobId, entry, entry.stage);
+    } else entry.settleStop?.(null);
+  }
+
+  /** A locked file can outlive remove. Retry this attempt only, never a replacement download. */
+  private async settleAfterDrop(jobId: string, entry: Tracked, stage: Stage): Promise<void> {
+    for (let tries = 1; tries < DROP_TRIES; tries += 1) {
+      await new Promise((resolve) => setTimeout(resolve, DROP_RETRY_MS));
+      if (dropStage(stage)) return entry.settleStop?.(null);
+    }
+    if (!this.tracked.has(jobId)) this.partials.set(jobId, stage);
     entry.settleStop?.(null);
+  }
+
+  private cleanup(jobId: string, entry: Tracked): void {
+    if (entry.stage && !dropStage(entry.stage)) this.partials.set(jobId, entry.stage);
+  }
+
+  private retryCleanup(jobId: string): void {
+    const stage = this.partials.get(jobId);
+    if (stage && dropStage(stage)) this.partials.delete(jobId);
   }
 
   private startPolling(jobId: string, entry: Tracked): void {
@@ -377,6 +552,7 @@ export class FileEngine implements Engine {
       return;
     }
     entry.polling = false;
+    if (entry.stage && isRecord(st) && st['status'] === 'complete') return this.completeStage(jobId, entry, entry.stage, st);
     if (!this.owns(jobId, entry)) return;
     entry.failures = 0;
     entry.stallShown = false;
@@ -408,6 +584,7 @@ export class FileEngine implements Engine {
           : { jobId, type: 'done', fileName, actualHeight: null });
       }
       case 'error': {
+        this.cleanup(jobId, entry);
         const final = FINAL_ERRORS[st['errorCode'] ?? ''];
         void entry.rpc.call('aria2.removeDownloadResult', [entry.gid]).catch(() => undefined);
         return this.finish(jobId, entry, {
@@ -419,6 +596,7 @@ export class FileEngine implements Engine {
         });
       }
       case 'removed':
+        this.cleanup(jobId, entry);
         return this.finish(jobId, entry, { jobId, type: 'error', outcome: 'failed', reason: 'download was removed', retryable: true });
       default:
         return; // waiting or paused: nothing to report yet
@@ -456,7 +634,7 @@ function describe(e: unknown): string {
 export function createRpcClient(port: number, secret: string, fetchImpl: typeof fetch = fetch, timeoutMs = 5000): Aria2Rpc {
   let id = 0;
   return {
-    async call(method, params) {
+    async call(method, params, signal) {
       const requestId = String(++id);
       let body: unknown;
       try {
@@ -464,7 +642,7 @@ export function createRpcClient(port: number, secret: string, fetchImpl: typeof 
           method: 'POST',
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify({ jsonrpc: '2.0', id: requestId, method, params: [`token:${secret}`, ...params] }),
-          signal: AbortSignal.timeout(timeoutMs),
+          signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs),
         });
         // Parsed whatever the HTTP status: aria2 sends its error member with 400 and others.
         body = JSON.parse(await res.text()) as unknown;
@@ -473,13 +651,13 @@ export function createRpcClient(port: number, secret: string, fetchImpl: typeof 
       }
       if (!isRecord(body)) throw new Aria2TransportError('aria2 answered with something that is not JSON-RPC');
       const error = body['error'];
-      if (method === 'aria2.addUri') {
-        // A malformed or mismatched error must never authorize retry or cleanup.
+      if (method === 'aria2.addUri' || method === 'aria2.remove' || method === 'aria2.tellStatus') {
+        // A malformed or mismatched reply must never authorize retry, publication or cleanup.
         const hasError = 'error' in body;
         if (body['jsonrpc'] !== '2.0' || body['id'] !== requestId || hasError === ('result' in body) ||
             (hasError && (!isRecord(error) || !Number.isSafeInteger(error['code']) ||
               typeof error['message'] !== 'string' || !error['message'].trim()))) {
-          throw new Aria2TransportError('aria2 returned an ambiguous addUri response');
+          throw new Aria2TransportError('aria2 returned an ambiguous response');
         }
       }
       if (isRecord(error)) {
@@ -488,7 +666,16 @@ export function createRpcClient(port: number, secret: string, fetchImpl: typeof 
         throw new Aria2RpcError(message, code);
       }
       if (!('result' in body)) throw new Aria2TransportError('aria2 answered with something that is not JSON-RPC');
-      return body['result'];
+      const result = body['result'];
+      if (method === 'aria2.remove' && (typeof result !== 'string' || result !== params[0])) {
+        throw new Aria2TransportError('aria2 did not confirm removal of this transfer');
+      }
+      if (method === 'aria2.tellStatus' &&
+          (!isRecord(result) || typeof result['gid'] !== 'string' || result['gid'] !== params[0] ||
+           typeof result['status'] !== 'string' || !Object.values(result).every(value => typeof value === 'string'))) {
+        throw new Aria2TransportError('aria2 did not return a status for this transfer');
+      }
+      return result;
     },
   };
 }
@@ -578,25 +765,36 @@ export function aria2DaemonArgs(port: number, secret: string): string[] {
 }
 
 /** Starts the aria2 daemon, reachable only from this machine and only with a per-run secret. */
-export async function startAria2(exePath: string, dataDir: string): Promise<Aria2Daemon> {
+export async function startAria2(exePath: string, dataDir: string, signal?: AbortSignal): Promise<Aria2Daemon> {
+  signal?.throwIfAborted();
   mkdirSync(dataDir, { recursive: true });
   const port = await freePort();
+  signal?.throwIfAborted();
   const secret = randomBytes(16).toString('hex');
   const child = spawn(exePath, aria2DaemonArgs(port, secret), { windowsHide: true, stdio: 'ignore', cwd: dataDir });
+  const closed = new Promise<void>(resolve => child.once('close', () => resolve()));
   let spawnError: Error | null = null;
   child.on('error', (e) => (spawnError = e));
 
   const rpc = createRpcClient(port, secret);
   const daemon = daemonHandle(child, rpc);
-  for (let attempt = 0; attempt < 20; attempt += 1) {
-    if (spawnError) throw new Error('aria2 is not installed');
-    try {
-      await rpc.call('aria2.getVersion', []);
+  try {
+    for (let attempt = 0; attempt < 20; attempt += 1) {
+      if (spawnError) throw new Error('aria2 is not installed');
+      try {
+        await rpc.call('aria2.getVersion', [], signal);
+      } catch {
+        await delay(250, undefined, { signal });
+        continue;
+      }
+      signal?.throwIfAborted();
       return daemon;
-    } catch {
-      await new Promise((r) => setTimeout(r, 250));
     }
+    throw new Error('aria2 did not start');
+  } catch (error) {
+    // No downloads have been admitted yet. A startup RPC cannot be relied on for shutdown.
+    if (daemon.alive() && !spawnError) child.kill();
+    await closed;
+    throw error;
   }
-  child.kill();
-  throw new Error('aria2 did not start');
 }

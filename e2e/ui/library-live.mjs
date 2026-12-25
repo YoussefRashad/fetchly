@@ -5,12 +5,15 @@ import console from 'node:console';
 import { existsSync } from 'node:fs';
 import { mkdir, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
+import process from 'node:process';
 import { fileURLToPath, URL } from 'node:url';
 import { chromium } from 'playwright-core';
 import { offlineAudio } from './audio.mjs';
 import { bridge, group, job, snapshot } from './synthetic.mjs';
 
-const output = fileURLToPath(new URL('../../.e2e-real/library-ui/', import.meta.url));
+const output = process.env.FETCHLY_E2E_DIR
+  ? join(process.env.FETCHLY_E2E_DIR, 'library-ui')
+  : fileURLToPath(new URL('../../.e2e-real/library-ui/', import.meta.url));
 const root = fileURLToPath(new URL('../../out/renderer/', import.meta.url));
 const origin = 'https://renderer.invalid/';
 const assets = new Map([[origin, join(root, 'index.html')]]);

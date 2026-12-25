@@ -142,6 +142,16 @@ describe('Y1–Y9 response classification', () => {
 });
 
 describe('Y10, Y11, Y15, Y16, Y28, Y31 and Y32 record changes and selection', () => {
+  it('binds an exact grid choice to the same document and frame before the ordinary selection limit', () => {
+    let record = add(null, { ...file, url: base + 'first.mp4' });
+    for (let i = 0; i < 22; i++) record = add(record, { ...file, url: base + i + '.mp4' });
+    record = add(record, file);
+    const target = { ...click, mediaUrl: file.url };
+    expect(urls(record, target)).toEqual([file.url]);
+    expect(urls(record, { ...target, frameId: 1 })).toEqual([]);
+    expect(urls(record, { ...target, documentId: 'different' })).toEqual([]);
+    expect(urls(record, target, time + 1_800_000)).toEqual([]);
+  });
   it('creates exactly the Y13 value without mutating its input on the next change', () => {
     const r = add(null);
     expect(r).toEqual({

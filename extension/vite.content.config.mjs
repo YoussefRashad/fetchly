@@ -60,10 +60,11 @@ function contentScript() {
   let generateFailed = false;
   return {
     name: 'fetchly-content-script',
-    config(user) {
+    config(user, env) {
       // As in pass 1: the input under the real path of whichever root this build uses.
       const base = realpathSync.native(resolve(user.root ?? HERE));
-      return { build: { rolldownOptions: { input: { content: join(base, 'src/content.ts') } } } };
+      return { define: { __FETCHLY_STORE__: JSON.stringify(env.mode === 'store') },
+        build: { rolldownOptions: { input: { content: join(base, 'src/content.ts') } } } };
     },
     configResolved(config) {
       outDir = resolve(config.root, config.build.outDir);

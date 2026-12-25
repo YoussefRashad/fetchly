@@ -62,6 +62,23 @@ export async function smartPaste(check) {
       assert.ok(await row(page, 2).isDisabled());
       assert.ok(await row(page, 4).isChecked());
     });
+    await check({ name: 'Esc keeps a review that was opened empty, also when no control has the focus', language, snapshot: snapshot() }, async page => {
+      await page.locator('[data-control="library"]').click();
+      const open = page.locator('[data-tool="batch"]');
+      await open.click();
+      await page.locator('.paste-review textarea').fill([first, second].join('\n'));
+      await button(page, 'apply').click();
+      await row(page, 2).waitFor();
+      // The button disables itself, which leaves the focus on the page.
+      await button(page, 'clear').click();
+      await frame(page);
+      assert.ok(await page.evaluate(() => window.document.activeElement === window.document.body));
+      await page.keyboard.press('Escape');
+      await page.locator('.paste-review').waitFor({ state: 'detached' });
+      await open.click();
+      await row(page, 2).waitFor();
+      assert.equal(await page.locator('.paste-row').count(), 2);
+    });
     await check({ name: 'Close completed batch with duplicates and invalid text', language, snapshot: snapshot() }, async page => {
       const third = 'https://example.invalid/third';
       await paste(page, [first, second, third, second, 'bad line'].join('\n'));

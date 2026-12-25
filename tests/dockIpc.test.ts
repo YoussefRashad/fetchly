@@ -10,6 +10,21 @@ function windowFake() {
   return { isDestroyed: () => false, webContents: { mainFrame: frame(), isDestroyed: () => false, isCrashed: () => false } };
 }
 
+it('returns null for rejected previewProbe senders and only calls through for the current main frame', () => {
+  const win = windowFake();
+  const sender = win.webContents;
+  const event = { sender, senderFrame: sender.mainFrame };
+  const handler = vi.fn(() => ({ title: 'preview' }));
+  const preview = ipcHandler('previewProbe', handler, () => win);
+  expect(ipcHandler('previewProbe', handler, () => null)(event)).toBeNull();
+  expect(ipcHandler('previewProbe', handler, () => { throw new Error(); })(event)).toBeNull();
+  expect(preview({ ...event, sender: {} })).toBeNull();
+  expect(preview({ ...event, senderFrame: frame() })).toBeNull();
+  expect(handler).not.toHaveBeenCalled();
+  expect(preview(event, 'id')).toEqual({ title: 'preview' });
+  expect(handler).toHaveBeenCalledExactlyOnceWith('id');
+});
+
 // Subscribe callbacks do not cross ipcMain.handle. Every Dock invocation does.
 type DockCalls = {
   [K in keyof FetchlyApi as Lowercase<K> extends `${string}dock${string}`

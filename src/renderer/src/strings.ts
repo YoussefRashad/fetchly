@@ -63,7 +63,7 @@ export const EN = {
     remove: 'Remove from list',
     removeWithFile: 'Delete file',
   } satisfies Record<JobVerb, string>,
-  groupVerbs: { pause: 'Pause all', resume: 'Resume all', cancel: 'Cancel all' } satisfies Record<GroupVerb, string>,
+  groupVerbs: { pause: 'Pause all', resume: 'Resume all', cancel: 'Cancel all', retry: 'Retry all failed' } satisfies Record<GroupVerb, string>,
   openFile: 'Open',
   openFolder: 'Open folder',
   confirmCancel: (name: string, dir: string) => `Cancel “${fsi(name)}”? What was downloaded so far will be deleted.\n${fsi(dir)}`,
@@ -318,6 +318,7 @@ export const EN = {
   settingsNav: { speed: 'Speed & limits', schedule: 'Schedule', media: 'Video & audio', connection: 'Change connection' },
   updates: {
     action: 'Update', checking: 'Checking…', updating: 'Updating…', saving: 'Saving…', badge: 'Updates available',
+    preview: (version: string) => `Preview ${version} is available. Download it from GitHub.`, releases: 'Open releases page',
     current: 'No updates available.', updated: 'Update complete.',
     unknown: 'Couldn’t check everything. Try again later.',
     partial: 'Updates applied. Some checks couldn’t finish.',

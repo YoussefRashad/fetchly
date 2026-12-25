@@ -2,7 +2,7 @@
  * Task 2: extension/src/lib/strings.ts (plan section 5, "Strings"; R2-2). A3c (T12) flips the count from 27 to 45: the 18 keys of
  * docs/plans/2026-11-24-phase2-a3-handoff.md section 10 are appended, with their exact English and Arabic texts.
  *
- * Enumeration: the 53 keys: the 27 of the section 5 table and amendment 2, then the 18 of A3 section 10, and 8 for Compact. `AR` has exactly `EN`'s keys, every value
+ * Enumeration: the 54 keys: the 27 of the section 5 table and amendment 2, then the 18 of A3 section 10, and 9 for Compact. `AR` has exactly `EN`'s keys, every value
  * is non-empty, and each value equals its table row. `badInput` carries its example code inside fsi() (R2-2).
  * `pick(locale)` goes through `resolveLang('system', locale)`.
  *
@@ -27,6 +27,7 @@ const TABLE: Record<string, [string, string]> = {
   notPaired: ['Not paired', 'غير مربوط'],
   notPairedHint: ['In Fetchly, open Settings, press Pair a browser, then type the code here.', 'في Fetchly افتح الإعدادات واضغط «ربط متصفح»، ثم اكتب الرمز هنا.'],
   appNotRunning: ['Fetchly is not running', 'Fetchly لا يعمل'],
+  mediaUnavailable: ['Play this video, then try its button again.', 'شغّل الفيديو ده وجرّب زرّه تاني.'],
   appNotRunningHint: ['Start Fetchly. If you changed its port, pair again.', 'شغّل Fetchly. إذا غيّرت المنفذ، اربط من جديد.'],
   wrongProgram: ['Another program uses this port', 'برنامج آخر يستخدم هذا المنفذ'],
   connected: ['Connected', 'متصل'],
@@ -77,11 +78,11 @@ const TABLE: Record<string, [string, string]> = {
 const KEYS = Object.keys(TABLE);
 
 describe('strings: EN and AR (section 5)', () => {
-  it('the table in this spec has the 53 keys: 27 of A2 and amendment 2, 18 of A3 and 8 for Compact', () => {
-    expect(KEYS).toHaveLength(53);
+  it('the table in this spec has the 54 keys: 27 of A2 and amendment 2, 18 of A3 and 9 for Compact', () => {
+    expect(KEYS).toHaveLength(54);
   });
 
-  it('A3c: the 18 new keys are in both tables, by name, alongside 8 Compact keys', () => {
+  it('A3c: the 18 new keys are in both tables, by name, alongside 9 Compact keys', () => {
     const NEW_KEYS = [
       'sendWithFetchly', 'sending', 'working', 'opened', 'appBusy', 'appUnresponsive', 'protectedLink', 'loginRequired', 'loginExpired',
       'noVideo', 'probeFailed', 'stillWorking', 'notReady', 'badLink', 'pairFirst', 'requestLost', 'tryAgain', 'closeToast',
@@ -101,11 +102,11 @@ describe('strings: EN and AR (section 5)', () => {
     }
   });
 
-  it('amendment 2: `operationRunning` is a key of both tables; Compact has 53 keys in both languages', () => {
+  it('amendment 2: `operationRunning` is a key of both tables; Compact has 54 keys in both languages', () => {
     expect(Object.keys(EN)).toContain('operationRunning');
     expect(Object.keys(AR)).toContain('operationRunning');
-    expect(Object.keys(EN)).toHaveLength(53);
-    expect(Object.keys(AR)).toHaveLength(53);
+    expect(Object.keys(EN)).toHaveLength(54);
+    expect(Object.keys(AR)).toHaveLength(54);
   });
 
   it('EN has exactly the keys of the section 5 table', () => {

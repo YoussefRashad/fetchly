@@ -430,6 +430,29 @@ export async function qaSettings(check) {
       assert.doesNotMatch(await drawer(page).innerText(), /GitHub|ffmpeg|yt-dlp|aria2|Technical details|تفاصيل تقنية/iu);
     });
 
+    await run('An installed beta hears about a newer preview and gets one safe link', async page => {
+      await page.evaluate(() => {
+        window.fixture.saves = 0;
+        window.fetchly.checkUpdates = async () => (
+          { ok: true, value: { portable: { state: 'preview', version: '0.1.0-beta.9' }, support: false, incomplete: false } });
+        window.fetchly.downloadPortable = async () => { window.fixture.saves++; return { ok: true, value: 'saved' }; };
+      });
+      await open(page);
+      await update(page).click();
+      await message(page, 'Preview 0.1.0-beta.9 is available', 'تتوفر نسخة تجريبية أحدث');
+      const link = drawer(page).locator('.update-results a');
+      assert.equal(await link.count(), 1);
+      assert.equal(await link.getAttribute('href'), 'https://github.com/YoussefRashad/fetchly/releases');
+      assert.equal(await link.getAttribute('target'), '_blank');
+      const results = await drawer(page).locator('.update-results').innerText();
+      assert.ok(results.includes('0.1.0-beta.9'));
+      assert.doesNotMatch(results, /No updates available|لا توجد تحديثات/u);
+      assert.ok(await drawer(page).evaluate(el => el.scrollWidth <= el.clientWidth));
+      assert.equal(await page.evaluate(() => window.fixture.saves), 0);
+      await close(page).click();
+      await page.locator('.rail-settings[data-update]').waitFor();
+    }, { width: 720, height: 480 });
+
     await run('One click applies support, handles a cancelled folder and keeps the badge until saved', async page => {
       await page.evaluate(() => {
         const calls = window.fixture.actions = [];

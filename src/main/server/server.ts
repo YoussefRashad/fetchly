@@ -129,10 +129,14 @@ function sendJson(res: http.ServerResponse, status: number, body: object): void 
   res.end(data);
 }
 
-/** The error's name if it is a plain identifier; never its message or stack (S17). */
+/** Fixed categories only. A thrown object can have a sensitive or throwing name accessor. */
 function errorName(e: unknown): string {
-  const name = e instanceof Error ? e.name : typeof e;
-  return /^[A-Za-z][A-Za-z0-9_]{0,40}$/u.test(name) ? name : 'Error';
+  try {
+    if (e instanceof TypeError) return 'TypeError';
+    if (e instanceof RangeError) return 'RangeError';
+    if (e instanceof SyntaxError) return 'SyntaxError';
+  } catch { /* Even a prototype lookup may fail. */ }
+  return 'Error';
 }
 
 /** Runs the check order on one request. `port` is the port this listener really has. */
@@ -238,8 +242,11 @@ function handleRequest(req: http.IncomingMessage, res: http.ServerResponse, deps
     }
     // S10: a handler that throws or rejects gets no answer: the socket is destroyed with zero bytes.
     const failed = (e: unknown): void => {
-      console.error(`Fetchly server: the handler of ${route.path} failed (${errorName(e)})`);
-      req.socket.destroy();
+      try {
+        console.error(`Fetchly server: the handler of ${route.path} failed (${errorName(e)})`);
+      } catch { /* Logging is best effort. */ } finally {
+        req.socket.destroy();
+      }
     };
     let out: Reply | Promise<Reply>;
     try {

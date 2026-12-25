@@ -1,10 +1,12 @@
 // A3 (plan 3.1): `killTree` moves unchanged from engines/media.ts to src/main/killTree.ts. What it promises is what
 // MediaEngineOptions.kill and the plan say: taskkill /T /F on the child's pid (so yt-dlp's ffmpeg dies with it),
 // child.kill() as the fallback when taskkill fails, and nothing at all for a child that has no pid.
-import { spawn, type ChildProcess } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import type { ChildProcess } from 'node:child_process';
+import { EventEmitter } from 'node:events';
+import { probeTree } from './fakes/probeTree';
+import { existsSync, readFileSync } from 'node:fs';
+import { testScratch } from './testScratch';
+import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { killTree } from '../src/main/killTree';
 import { waitFor } from './wait';
@@ -91,18 +93,32 @@ describe('killTree', () => {
 
   describe('on a real process tree', () => {
     let dir: string;
-    const pids: number[] = [];
+    let tree: ReturnType<typeof probeTree>;
 
     beforeEach(() => {
-      dir = mkdtempSync(join(tmpdir(), 'fetchly-killtree-'));
+      dir = testScratch('killtree');
+      tree = probeTree(dir);
     });
-    afterEach(() => {
-      for (const pid of pids.splice(0)) {
-        try {
-          process.kill(pid);
-        } catch {
-          // already gone
-        }
+    afterEach(() => tree.stop());
+
+    it('never signals a recycled PID after the fixture has closed', async () => {
+      let recycledAlive = true;
+      const signal = vi.spyOn(process, 'kill').mockImplementation((_pid, sig) => {
+        if (!recycledAlive) throw Object.assign(new Error(), { code: 'ESRCH' });
+        if (sig !== 0) recycledAlive = false;
+        return true;
+      });
+      try {
+        const original = Object.assign(new EventEmitter(), { pid: 4242, kill: vi.fn() });
+        tree = probeTree(dir, () => original as unknown as ChildProcess);
+        tree.spawn('fake', [], {});
+        original.emit('close');
+        await tree.stop();
+        expect(recycledAlive).toBe(true);
+        expect(signal).not.toHaveBeenCalled();
+        expect(original.kill).not.toHaveBeenCalled();
+      } finally {
+        signal.mockRestore();
       }
     });
 
@@ -110,16 +126,15 @@ describe('killTree', () => {
       try {
         process.kill(pid, 0);
         return true;
-      } catch {
-        return false;
+      } catch (error) {
+        return (error as NodeJS.ErrnoException).code !== 'ESRCH';
       }
     };
 
     it('ends the process and the child that holds its stdout', async () => {
-      const pidFile = join(dir, 'pids.json');
-      const child = spawn(process.execPath, [FAKE_PATH, '-J', '--flat-playlist'], {
-        env: { ...process.env, FAKE_YTDLP: 'probe-tree-hang', FAKE_YTDLP_PIDFILE: pidFile },
-        stdio: ['ignore', 'pipe', 'pipe'],
+      const { pidFile } = tree;
+      const child = tree.spawn(process.execPath, [FAKE_PATH, '-J', '--flat-playlist'], {
+        env: { ...process.env, FAKE_YTDLP: 'probe-tree-hang' },
         windowsHide: true,
       });
       child.stdout?.resume();
@@ -134,7 +149,7 @@ describe('killTree', () => {
         }
       };
       const seen = await waitFor(read, 15000);
-      pids.push(seen.self, seen.child);
+      expect(seen.self).toBe(child.pid);
       expect(alive(seen.self)).toBe(true);
       expect(alive(seen.child)).toBe(true);
 

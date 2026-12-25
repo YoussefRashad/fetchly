@@ -1,10 +1,10 @@
 import { cookie } from '../logins/fixtures';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import { createServer as createTcpServer, type AddressInfo, type Server as TcpServer, type Socket } from 'node:net';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { testScratch } from '../testScratch';
+import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FOLDER_NOT_FIXED } from '../../src/main/extras';
 import { parseSnapshotFile } from '../../src/main/jobs/validate';
@@ -27,7 +27,7 @@ import { sleep, waitFor } from '../wait';
 
 vi.mock('node:fs', async importOriginal => {
   const fs = await importOriginal<typeof import('node:fs')>();
-  return { ...fs, lstatSync: vi.fn(fs.lstatSync), mkdirSync: vi.fn(fs.mkdirSync), existsSync: vi.fn(fs.existsSync), readdirSync: vi.fn(fs.readdirSync), rmSync: vi.fn(fs.rmSync) };
+  return { ...fs, linkSync: vi.fn(fs.linkSync), lstatSync: vi.fn(fs.lstatSync), mkdirSync: vi.fn(fs.mkdirSync), existsSync: vi.fn(fs.existsSync), readdirSync: vi.fn(fs.readdirSync), rmSync: vi.fn(fs.rmSync) };
 });
 vi.mock('node:child_process', async importOriginal => {
   const cp = await importOriginal<typeof import('node:child_process')>();
@@ -105,7 +105,7 @@ function daemonOn(on: Aria2Rpc, alive: () => boolean = () => true): Aria2Daemon 
 }
 
 beforeEach(() => {
-  dir = mkdtempSync(join(tmpdir(), 'fetchly-file-'));
+  dir = testScratch('file');
   rpc = new FakeAria2();
   events = [];
   engine = makeEngine();
@@ -130,15 +130,19 @@ describe('FileEngine', () => {
     },
   );
   it.each([true, false])('only uses parallel connections when the range probe succeeded (%s)', async resumable => {
-    writeFileSync(join(dir, 'x.zip'), 'finished');
-    rpc.script(complete(100));
+    rpc.script(complete(8));
     engine.start(fileJob({ resumable }), { ...ctx, rateLimitBytes: 307200 });
+    const options = rpc.calls[0]!.params[1] as { dir: string; out: string };
+    writeFileSync(join(options.dir, options.out), 'finished');
     await waitFor(ended);
+    expect(ended()).toMatchObject({ type: 'done', fileName: 'x.zip' });
+    expect(readdirSync(dir)).toEqual(['x.zip']);
+    if (!resumable) expect(dirname(options.dir)).toBe(dir);
     expect(rpc.calls[0]).toEqual({
       method: 'aria2.addUri',
       params: [['https://example.com/x.zip'], {
-        dir, out: 'x.zip', 'max-download-limit': '307200',
-        ...(resumable ? {} : { split: '1', 'max-connection-per-server': '1' }),
+        dir: resumable ? dir : options.dir, out: resumable ? 'x.zip' : 'payload.part', 'max-download-limit': '307200',
+        ...(resumable ? {} : { split: '1', 'max-connection-per-server': '1', 'always-resume': 'false' }),
       }],
     });
   });
@@ -305,6 +309,332 @@ describe('FileEngine', () => {
     writeFileSync(join(dir, 'x.zip'), 'finished');
     await engine.discard(fileJob());
     expect(existsSync(join(dir, 'x.zip'))).toBe(true);
+  });
+
+  describe('non-resumable transfers', () => {
+    const path = () => join(dir, 'x.zip');
+    let job: Job;
+    beforeEach(() => { job = fileJob({ resumable: false }); });
+    /** Starts the job, writes the file as aria2 would, and waits until bytes were reported. */
+    async function receive(...then: Parameters<FakeAria2['script']>): Promise<void> {
+      const answer = rpc.hold(TELL);
+      rpc.script(active(0, 0, 5), ...then);
+      engine.start(job, ctx);
+      await waitFor(() => tellCalls() > 0);
+      expect(existsSync(path())).toBe(false);
+      writeFileSync(output(), 'partial');
+      answer();
+      await waitFor(() => progress().length > 0);
+    }
+
+    it.each(['wrong id', 'null result', 'wrong gid', 'unrelated status'])('preserves staged bytes after %s on stop', async kind => {
+      let staged = '';
+      let valid = false;
+      const client = createRpcClient(1, 's', async (_url, init) => {
+        const { id, method, params } = JSON.parse(String(init?.body)) as {
+          id: string; method: string; params: [string, unknown, { dir: string; out: string }];
+        };
+        const reply = { jsonrpc: '2.0', id, result: FIRST_GID };
+        if (method === 'aria2.addUri') staged = join(params[2].dir, params[2].out);
+        if (!valid && method === 'aria2.remove') {
+          if (kind === 'wrong id') return Response.json({ ...reply, id: 'unrelated' });
+          if (kind === 'null result') return Response.json({ ...reply, result: null });
+          if (kind === 'wrong gid') return Response.json({ ...reply, result: '0000000000000002' });
+          return Response.json({ jsonrpc: '2.0', id, error: { code: 1, message: 'refused' } });
+        }
+        if (method === TELL) return Response.json({ ...reply, result: { status: 'removed', gid: '0000000000000002' } });
+        return Response.json(reply);
+      });
+      engine = makeEngine({ pollMs: 60000 }, client);
+      engine.start(job, ctx);
+      try {
+        await waitFor(() => !!staged);
+        writeFileSync(staged, 'partial');
+        await expect(engine.stop(job.id)).rejects.toThrow(STOP_FAILED);
+        expect(readFileSync(staged, 'utf8')).toBe('partial');
+      } finally {
+        valid = true;
+        await engine.stop(job.id);
+      }
+      expect(existsSync(staged)).toBe(false);
+    });
+
+    function output(): string {
+      const options = rpc.calls.filter(c => c.method === 'aria2.addUri').at(-1)!.params[1] as Record<string, string>;
+      return join(options['dir']!, options['out']!);
+    }
+
+    it.each(['pause', 'cancel'] as const)('publishes a completed transfer when %s loses the race before the next poll', async verb => {
+      const release = rpc.hold(TELL);
+      rpc.script(active(0, 0, 5), complete(7));
+      const { queue, mark } = engineQueue(dir, job, { file: engine });
+      await waitFor(() => tellCalls() > 0);
+      writeFileSync(output(), 'payload');
+      rpc.refuse.add('aria2.forcePause');
+      rpc.refuse.add('aria2.remove');
+      const request = queue.job(job.id, verb);
+      await waitFor(() => count('aria2.remove') > 0);
+      release();
+      expect(await request).toEqual({ ok: true, value: null });
+      await waitFor(ended);
+      expect(queue.snapshot().jobs[0]?.state).toBe('done');
+      expect(mark).toHaveBeenCalledWith(path(), job.url);
+      expect(readFileSync(path(), 'utf8')).toBe('payload');
+    });
+
+    it.each(['during', 'after'])('marks and persists a completion %s the refused stop at shutdown', async timing => {
+      const release = rpc.hold(TELL);
+      rpc.script(active(0, 0, 5), ...(timing === 'after' ? [active(0, 0, 5)] : []), complete(7));
+      const { queue, mark, saveSnapshot } = engineQueue(dir, job, { file: engine });
+      await waitFor(() => tellCalls() > 0);
+      writeFileSync(output(), 'payload');
+      rpc.refuse.add('aria2.forcePause');
+      rpc.refuse.add('aria2.remove');
+      const shutdown = queue.shutdown();
+      await waitFor(() => count('aria2.remove') > 0);
+      release();
+      await shutdown;
+      const saved = () => parseSnapshotFile({ version: 1, ...saveSnapshot.mock.lastCall?.[0] })?.jobs[0];
+      if (timing === 'after') {
+        expect(saved()).toMatchObject({ state: 'paused', interrupted: true });
+        await waitFor(ended);
+      }
+      expect(saved()).toMatchObject({ state: 'done', interrupted: false, fileName: 'x.zip' });
+      expect(mark).toHaveBeenCalledExactlyOnceWith(path(), job.url);
+      expect(readFileSync(path(), 'utf8')).toBe('payload');
+    });
+
+    it('keeps a payload while its sidecar is locked and retries cleanup on Cancel', async () => {
+      await receive();
+      const staged = output();
+      writeFileSync(staged + '.aria2', 'control');
+      const fs = await vi.importActual<typeof import('node:fs')>('node:fs');
+      vi.mocked(rmSync).mockImplementation((file, options) => {
+        if (file === staged + '.aria2') throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+        fs.rmSync(file, options);
+      });
+      try {
+        await engine.stop(job.id);
+        expect(readFileSync(staged, 'utf8')).toBe('partial');
+        expect(readFileSync(staged + '.aria2', 'utf8')).toBe('control');
+      } finally { vi.mocked(rmSync).mockReset(); }
+      await engine.discard(job);
+      expect(readdirSync(dir)).toEqual([]);
+    });
+
+    it('preserves a destination replaced before the first active answer and its sidecar', async () => {
+      const release = rpc.hold(TELL);
+      rpc.script(active(0, 0, 5), failed(1, 'connection lost'));
+      engine.start(job, ctx);
+      await waitFor(() => tellCalls() > 0);
+      writeFileSync(output(), 'partial');
+      writeFileSync(join(dir, 'other'), 'replacement');
+      renameSync(join(dir, 'other'), path());
+      release();
+      await waitFor(ended);
+      expect(readFileSync(path(), 'utf8')).toBe('replacement');
+      writeFileSync(path() + '.aria2', 'unrelated');
+      await engine.discard(job);
+      expect(readFileSync(path(), 'utf8')).toBe('replacement');
+      expect(readFileSync(path() + '.aria2', 'utf8')).toBe('unrelated');
+    });
+
+    it.each([null, 0, 123])('reserves an empty output even if the probe size was %s and the GET omits it', async bytesTotal => {
+      job = fileJob({ resumable: false, bytesTotal });
+      await receive();
+      const first = output();
+      expect(dirname(dirname(first))).toBe(dir);
+      await engine.stop(job.id);
+      expect(readdirSync(dir)).toEqual([]);
+      rpc.script(complete(7));
+      engine.start(job, ctx);
+      expect(output()).not.toBe(first);
+      expect(readFileSync(output(), 'utf8')).toBe('');
+      writeFileSync(output(), 'success');
+      await waitFor(ended);
+      expect(ended()).toMatchObject({ type: 'done', fileName: 'x.zip' });
+      expect(readFileSync(path(), 'utf8')).toBe('success');
+      expect(readdirSync(dir)).toEqual(['x.zip']);
+    });
+
+    it('cleans up its private control file and payload after a failed download', async () => {
+      const release = rpc.hold(TELL);
+      rpc.script(failed(1, 'connection lost'));
+      engine.start(job, ctx);
+      writeFileSync(output(), 'partial');
+      writeFileSync(output() + '.aria2', 'control');
+      release();
+      await waitFor(ended);
+      expect(ended()).toMatchObject({ type: 'error', retryable: true });
+      expect(readdirSync(dir)).toEqual([]);
+    });
+
+    it('preserves a possibly complete stage after service exit and ignores its late answer', async () => {
+      const release = rpc.hold(TELL);
+      rpc.script(complete(7));
+      engine.start(job, ctx);
+      await waitFor(() => tellCalls() > 0);
+      const first = output();
+      writeFileSync(first, 'payload');
+      const replacement = new FakeAria2();
+      engine.attach(daemonOn(replacement));
+      engine.start(job, ctx);
+      const options = replacement.calls[0]!.params[1] as { dir: string; out: string };
+      const second = join(options.dir, options.out);
+      expect(second).not.toBe(first);
+      writeFileSync(second, 'retry');
+      release();
+      await waitFor(() => progress().length > 0);
+      expect(existsSync(path())).toBe(false);
+      expect(readFileSync(second, 'utf8')).toBe('retry');
+      expect(readFileSync(first, 'utf8')).toBe('payload');
+      await engine.stop(job.id);
+      expect(readFileSync(first, 'utf8')).toBe('payload');
+      expect(existsSync(second)).toBe(false);
+    });
+
+    it('preserves a finished file through discard', async () => {
+      await receive(complete(7));
+      await waitFor(ended);
+      expect(ended()).toMatchObject({ type: 'done', fileName: 'x.zip' });
+      await engine.discard(job);
+      expect(readFileSync(path(), 'utf8')).toBe('partial');
+      expect(readdirSync(dir)).toEqual(['x.zip']);
+    });
+
+    it('a locked partial does not fail the stop and the next start deletes only that stage', async () => {
+      await receive();
+      const first = output();
+      const locked = vi.mocked(rmSync).mockImplementation(() => { throw Object.assign(new Error('busy'), { code: 'EBUSY' }); });
+      try {
+        await engine.stop(job.id);
+        expect(existsSync(first)).toBe(true);
+      } finally { locked.mockReset(); }
+      engine.start(job, ctx);
+      expect(existsSync(first)).toBe(false);
+      expect(existsSync(output())).toBe(true);
+      await engine.stop(job.id);
+    });
+
+    it.each([['x.zip'], ['x.zip.aria2'], ['x.zip', 'x.zip.aria2']])('leaves a legacy %s in place before start and after Cancel', async (...names) => {
+      for (const name of names) writeFileSync(join(dir, name), 'someone else');
+      engine.start(job, ctx);
+      expect(ended()).toMatchObject({ type: 'error', reason: 'file already exists', retryable: false });
+      expect(rpc.calls).toEqual([]);
+      await engine.discard(job);
+      for (const name of names) expect(readFileSync(join(dir, name), 'utf8')).toBe('someone else');
+    });
+
+    it.each(['stop', 'complete', 'error'])('preserves a private payload replaced before the first reply on %s', async outcome => {
+      const release = rpc.hold(TELL);
+      rpc.script(active(0, 0, 5), ...(outcome === 'stop' ? [] : [outcome === 'complete' ? complete(7) : failed(1, 'lost')]));
+      engine.start(job, ctx);
+      await waitFor(() => tellCalls() > 0);
+      writeFileSync(output(), 'partial');
+      writeFileSync(join(dir, 'other'), 'someone else');
+      renameSync(join(dir, 'other'), output());
+      release();
+      if (outcome === 'stop') {
+        await waitFor(() => progress().length > 0);
+        await engine.discard(job);
+      } else {
+        await waitFor(ended);
+        expect(ended()).toMatchObject({ type: 'error' });
+      }
+      expect(readFileSync(output(), 'utf8')).toBe('someone else');
+      expect(existsSync(path())).toBe(false);
+    });
+
+    it.each(['x.zip', 'x.zip.aria2'])('does not overwrite %s that appears before completion', async name => {
+      const release = rpc.hold(TELL);
+      rpc.script(complete(7));
+      const { queue, mark } = engineQueue(dir, job, { file: engine });
+      await waitFor(() => tellCalls() > 0);
+      writeFileSync(output(), 'payload');
+      writeFileSync(join(dir, name), 'someone else');
+      release();
+      await waitFor(ended);
+      expect(ended()).toMatchObject({ type: 'error', reason: 'file already exists', retryable: false });
+      expect(mark).not.toHaveBeenCalled();
+      await queue.job(job.id, 'cancel');
+      expect(readFileSync(join(dir, name), 'utf8')).toBe('someone else');
+      expect(readFileSync(output(), 'utf8')).toBe('payload');
+    });
+
+    it('refuses a volume without hard links before addUri', () => {
+      vi.mocked(linkSync).mockImplementationOnce(() => { throw Object.assign(new Error(), { code: 'ENOTSUP' }); });
+      engine.start(job, ctx);
+      expect(ended()).toMatchObject({ type: 'error', reason: 'cannot write to folder', retryable: false });
+      expect(rpc.calls).toEqual([]);
+      expect(readdirSync(dir)).toEqual([]);
+    });
+
+    it.each([[0, 7], [6, 7], [8, 7]])('does not publish %i bytes for a completion of %i', async (size, reported) => {
+      rpc.script(complete(reported));
+      engine.start(job, ctx);
+      writeFileSync(output(), 'x'.repeat(size));
+      await waitFor(ended);
+      expect(ended()).toMatchObject({ type: 'error', reason: 'finished without a file', retryable: false });
+      expect(existsSync(path())).toBe(false);
+      expect(existsSync(output())).toBe(true);
+    });
+
+    it.each([undefined, null, '', ' ', '7e0', '0x7', '7.0', '-1', '9007199254740992', 7, true, { toString: null }])(
+      'rejects malformed staged completion counters (%j)', async value => {
+        rpc.script({ ...complete(7), completedLength: value as string });
+        engine.start(job, ctx);
+        writeFileSync(output(), 'payload');
+        await waitFor(ended);
+        expect(ended()).toMatchObject({ type: 'error', reason: 'finished without a file', retryable: false });
+        expect(existsSync(path())).toBe(false);
+        expect(readFileSync(output(), 'utf8')).toBe('payload');
+      },
+    );
+
+    it('accepts a chunked completion with zero reported counters', async () => {
+      await receive(complete(0));
+      await waitFor(ended);
+      expect(ended()).toMatchObject({ type: 'done', finalBytes: 7 });
+      expect(readFileSync(path(), 'utf8')).toBe('partial');
+    });
+
+    it('keeps the complete private payload when publishing fails after preflight', async () => {
+      rpc.script(complete(7));
+      engine.start(job, ctx);
+      writeFileSync(output(), 'partial');
+      vi.mocked(linkSync).mockImplementationOnce(() => { throw Object.assign(new Error(), { code: 'EBUSY' }); });
+      await waitFor(ended);
+      expect(ended()).toMatchObject({ type: 'error', reason: 'cannot write to folder', retryable: false });
+      expect(existsSync(path())).toBe(false);
+      expect(readFileSync(output(), 'utf8')).toBe('partial');
+    });
+
+    it('reserves a stage in a missing nested destination', async () => {
+      job = fileJob({ resumable: false, dir: join(dir, 'Downloads', 'Archives') });
+      await receive(complete(7));
+      await waitFor(ended);
+      expect(readFileSync(join(job.dir, 'x.zip'), 'utf8')).toBe('partial');
+    });
+
+    it('does not send addUri if the stage cannot be reserved', async () => {
+      vi.mocked(mkdirSync).mockImplementationOnce(() => { throw new Error('refused'); });
+      engine.start(job, ctx);
+      expect(ended()).toMatchObject({ type: 'error', reason: 'cannot write to folder', retryable: false });
+      expect(rpc.calls).toEqual([]);
+    });
+
+    it('keeps an ordinary resumable partial in the destination on a stop', async () => {
+      const answer = rpc.hold(TELL);
+      rpc.script(active(5, 0, 5));
+      job = fileJob();
+      engine.start(job, ctx);
+      await waitFor(() => tellCalls() > 0);
+      writeFileSync(path(), 'partial');
+      answer();
+      await waitFor(() => progress().length > 0);
+      await engine.stop(job.id);
+      expect(readFileSync(path(), 'utf8')).toBe('partial');
+    });
   });
 
   it('has no global speed limit any more', async () => {
@@ -518,6 +848,19 @@ describe('FileEngine on a controlled clock', () => {
     ])('treats an ambiguous reply as transport failure (%j)', async body => {
       const client = createRpcClient(1, 's', async () => Response.json(body));
       await expect(client.call('aria2.addUri', [])).rejects.toBeInstanceOf(Aria2TransportError);
+    });
+
+    it.each(['aria2.remove', TELL])('rejects unrelated or malformed replies to %s', async method => {
+      for (const body of [
+        { ...envelope, id: '2', error: failure },
+        { ...envelope, error: { message: 'missing code' } },
+        { ...envelope, result: null },
+        { ...envelope, result: { gid: FIRST_GID, status: 'removed' }, error: failure },
+        { ...envelope, result: { gid: FIRST_GID, status: 'error', errorMessage: 1 } },
+      ]) {
+        const client = createRpcClient(1, 's', async () => Response.json(body));
+        await expect(client.call(method, [FIRST_GID])).rejects.toBeInstanceOf(Aria2TransportError);
+      }
     });
 
     it('matches concurrent replies by request and distinguishes refusal from success', async () => {
@@ -1557,7 +1900,7 @@ describe('createRpcClient', () => {
 
   it('gives an Aria2RpcError without a code the code null', async () => {
     reply = (body) => ({ jsonrpc: '2.0', id: body.id, error: { message: 'No such thing' } });
-    const err = await settle(createRpcClient(port(), 's').call('aria2.remove', ['x']));
+    const err = await settle(createRpcClient(port(), 's').call('aria2.getVersion', []));
     expect(err).toBeInstanceOf(Aria2RpcError);
     expect(err).toMatchObject({ message: 'No such thing', code: null });
   });
@@ -1680,8 +2023,9 @@ describe('daemonHandle', () => {
     fake = new FakeAria2();
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     child.kill();
+    await waitFor(() => child.exitCode !== null || child.signalCode !== null);
   });
 
   it('is alive until the process ends, then tells its listeners once', async () => {

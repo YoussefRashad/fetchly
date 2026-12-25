@@ -30,3 +30,27 @@ export function splitName(name: string): [string, string] {
   return dot > 0 && dot < name.length - 1 && name.length - dot <= 17 && !/\s/u.test(name.slice(dot))
     ? [name.slice(0, dot), name.slice(dot)] : [name, ''];
 }
+
+const RTL = /[\p{Script=Arabic}\p{Script=Hebrew}]/u;
+/** The longest ending that is never shortened: a longer one would push the rest of the name out of the row. */
+const MAX_ENDING = 24;
+
+/**
+ * The name in two parts for a row that shortens only the first. In a right-to-left name the ending is everything after
+ * its last right-to-left letter ("12.mp4"), because the ending is drawn left to right on its own: cut at the extension,
+ * "12" and ".mp4" would swap. Marks between the two stay with the first part.
+ */
+export function nameParts(name: string): [string, string] {
+  const split = splitName(name);
+  const first = /\p{L}/u.exec(name)?.[0];
+  if (split[1] === '' || first === undefined || !RTL.test(first)) return split;
+  // Walk whole code points, but keep UTF-16 offsets for slice (including Arabic math letters).
+  let offset = 0;
+  let end = 0;
+  for (const letter of name) {
+    offset += letter.length;
+    if (RTL.test(letter)) end = offset;
+  }
+  const ending = name.slice(end).replace(/^[^\p{L}\p{N}([{]+/u, '');
+  return ending === '' || ending.length > MAX_ENDING ? [name, ''] : [name.slice(0, name.length - ending.length), ending];
+}

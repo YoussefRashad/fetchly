@@ -230,6 +230,44 @@ async function readyHost(): Promise<Harness> {
   return h;
 }
 
+describe('Quit during engine startup', () => {
+  it.each(['start', 'retry'] as const)('cancels %s and joins late cleanup before returning', async step => {
+    const h = step === 'retry' ? await readyHost() : harness();
+    h.daemons[0]?.die();
+    const pending = h.hold('holdStart');
+    const start = h.deps.startAria2;
+    let signal: AbortSignal | undefined;
+    h.deps.startAria2 = s => { signal = s; return start(s); };
+    const starting = h.host[step]();
+    await flush();
+    expect(signal?.aborted).toBe(false);
+    let finished = false;
+    const stopped = h.host.stopStarting().then(() => { finished = true; });
+    await flush();
+    expect(signal?.aborted).toBe(true);
+    expect(finished).toBe(false);
+    pending.open();
+    await Promise.all([stopped, starting]);
+    expect(h.daemons.at(-1)?.stops).toBe(1);
+    expect(h.attached).toEqual([]);
+    expect(h.wired).toHaveLength(step === 'retry' ? 1 : 0);
+    await h.host.start();
+    await h.host.retry();
+    expect(h.calls('startAria2')).toBe(step === 'retry' ? 2 : 1);
+  });
+
+  it('does not spawn after quitting while checking leftover processes', async () => {
+    const h = harness();
+    const pending = h.hold('holdKill');
+    const starting = h.host.start();
+    await flush();
+    const stopped = h.host.stopStarting();
+    pending.open();
+    await Promise.all([stopped, starting]);
+    expect(h.calls('startAria2')).toBe(0);
+  });
+});
+
 describe('EngineHost (9.2)', () => {
   it('is starting before it was asked to start', () => {
     const h = harness();

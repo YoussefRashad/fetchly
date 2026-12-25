@@ -146,6 +146,14 @@ describe('content.ts in a fake page: the harness itself (so that the specs below
     expect(hosts[0]?.host.parent).toBe(page.doc.documentElement);
   });
 
+  it('explains how to reconnect when the desktop app is closed and clears that hint on the next toast', async () => {
+    const page = await boot();
+    page.chrome.deliver(toast('appNotRunning'));
+    expect(toasts(page)[0]?.detail).toBe(EN.appNotRunningHint);
+    page.chrome.deliver(toast('busy'));
+    expect(toasts(page)[0]?.detail).toBe('');
+  });
+
   it('the fake knows what connected means: a host under a replaced documentElement is not connected, and neither is what is inside its root', async () => {
     const page = await boot();
     page.chrome.deliver(toast('busy'));
@@ -808,6 +816,232 @@ const placeAgain = (page: Page): void => {
 };
 
 describe('Move the video mark without sending a handoff', () => {
+  it.each([false, true])('rejects swapped player geometry until a fresh click (repaint before release: %s)', async repaint => {
+    const page = installPage();
+    const first = Object.assign(page.addVideo({ left: 10, top: 90, width: 480, height: 320 }),
+      { currentSrc: 'https://media.example/a.mp4' });
+    const second = Object.assign(page.addVideo({ left: 530, top: 90, width: 480, height: 320 }),
+      { currentSrc: 'https://media.example/b.mp4' });
+    vi.resetModules();
+    await import(/* @vite-ignore */ CONTENT);
+    page.frame();
+    const stale = buttons(page)[0]!.button!;
+    first.rect.left = 530;
+    second.rect.left = 10;
+    if (repaint) {
+      stale.fire('pointerdown', true, point(400, 70));
+      placeAgain(page);
+      stale.fire('pointerup', true, point(400, 70));
+    }
+    stale.fire('click', true, point(400, 70));
+    expect(page.chrome.messages()).toEqual([]);
+    page.frame();
+    const left = buttons(page).find(mark => position(mark.host)[0] === '382px')!.button!;
+    left.fire('pointerdown', true, point(400, 70));
+    left.fire('pointerup', true, point(400, 70));
+    left.fire('click', true, point(400, 70));
+    expect(page.chrome.messages()).toEqual([{ type: 'fetchly:media', mediaUrl: second.currentSrc }]);
+  });
+
+  it('rejects a stale single-player click before a sibling is scanned and rebinds the mark', async () => {
+    const { page } = await placedButton();
+    const first = Object.assign(page.video!, { currentSrc: 'https://media.example/a.mp4' });
+    const el = buttons(page)[0]!.button!;
+    Object.assign(page.addVideo({ left: 760, top: 100, width: 480, height: 320 }),
+      { currentSrc: 'https://media.example/b.mp4' });
+    el.fire('click', true);
+    expect(page.chrome.messages()).toEqual([]);
+    page.clock.advance(500);
+    page.frame();
+    expect(buttons(page)).toHaveLength(2);
+    el.fire('click', true);
+    expect(page.chrome.messages()).toEqual([{ type: 'fetchly:media', mediaUrl: first.currentSrc }]);
+  });
+
+  it('does not pick a background player by DOM order even before the next scan', async () => {
+    const { page } = await placedButton();
+    Object.assign(page.video!, { currentSrc: 'https://media.example/a.mp4' });
+    const el = buttons(page)[0]!.button!;
+    const other = Object.assign(page.addVideo(), { currentSrc: 'https://media.example/b.mp4' });
+    el.fire('click', true);
+    expect(page.chrome.messages()).toEqual([]);
+    page.clock.advance(500);
+    page.frame();
+    expect(buttons(page)).toHaveLength(0);
+    other.remove();
+    placeAgain(page);
+    expect(buttons(page)).toHaveLength(1);
+  });
+
+  it('refuses a fully covered player even if the foreground video is one pixel taller', async () => {
+    const page = installPage();
+    for (const height of [240, 241]) page.addVideo({ left: 20, top: 100, width: 480, height });
+    vi.resetModules();
+    await import(/* @vite-ignore */ CONTENT);
+    page.frame();
+    expect(buttons(page)).toHaveLength(0);
+  });
+
+  it.each([240, 286])('does not place a mark inside its stacked neighbor at %i', async second => {
+    const page = installPage();
+    for (const top of [0, second]) page.addVideo({ left: 20, top, width: 480, height: 240 });
+    vi.resetModules();
+    await import(/* @vite-ignore */ CONTENT);
+    page.frame();
+    const marks = buttons(page);
+    expect(marks).toHaveLength(2);
+    expect(position(marks[0]!.host)).not.toEqual(position(marks[1]!.host));
+    for (const [i, mark] of marks.entries()) {
+      const [x, y] = position(mark.host).map(s => Number.parseInt(s, 10));
+      const other = i === 0 ? second : 0;
+      expect(x! >= 500 || y! + mark.host.offsetHeight <= other || y! >= other + 240).toBe(true);
+    }
+  });
+
+  it.each([true, false])('never falls back to the page for an oversized exact target (grid: %s)', async grid => {
+    const page = installPage({ top: grid });
+    const src = 'https://media.example/a.mp4?'.padEnd(8192, 'a');
+    const first = Object.assign(page.addVideo(), { currentSrc: src });
+    if (grid) page.addVideo({ left: 760, top: 100, width: 480, height: 320 });
+    vi.resetModules();
+    await import(/* @vite-ignore */ CONTENT);
+    page.frame();
+    const initial = grid ? 2 : 1;
+    expect(buttons(page)).toHaveLength(initial);
+    first.currentSrc += 'a';
+    buttons(page)[0]!.button!.fire('click', true);
+    expect(page.chrome.messages()).toEqual([]);
+    placeAgain(page);
+    expect(buttons(page)).toHaveLength(initial - 1);
+    first.currentSrc = src;
+    placeAgain(page);
+    expect(buttons(page)).toHaveLength(initial);
+  });
+
+  it.each([90, 1800])('remembers a covered or offscreen second player at y=%i before its first mark', async top => {
+    const page = installPage();
+    const first = page.addVideo({ left: 10, top: 90, width: 480, height: 320 });
+    const other = Object.assign(page.addVideo({ left: 10, top, width: 480, height: 320 }),
+      { currentSrc: 'https://media.example/b.mp4' });
+    vi.resetModules();
+    await import(/* @vite-ignore */ CONTENT);
+    page.frame();
+    first.remove();
+    other.rect.top = 90;
+    placeAgain(page);
+    buttons(page)[0]!.button!.fire('click', true);
+    expect(page.chrome.messages()).toEqual([{ type: 'fetchly:media', mediaUrl: other.currentSrc }]);
+  });
+
+  it('keeps drag coordinates on the same element across overlap and source changes', async () => {
+    const page = installPage();
+    const first = page.addVideo({ left: 10, top: 90, width: 480, height: 320 });
+    const other = page.addVideo({ left: 530, top: 90, width: 480, height: 320 });
+    vi.resetModules();
+    await import(/* @vite-ignore */ CONTENT);
+    page.frame();
+    const button = buttons(page)[0]!.button!;
+    button.fire('pointerdown', true, point(400, 70));
+    button.fire('pointerup', true, point(180, 230));
+    page.frame();
+    other.rect.left = 10;
+    placeAgain(page);
+    expect(buttons(page)).toHaveLength(0);
+    Object.assign(first, { currentSrc: 'https://media.example/new.mp4' });
+    other.rect.left = 530;
+    placeAgain(page);
+    expect(position(buttons(page)[0]!.host)).toEqual(['162px', '212px']);
+  });
+
+  it('binds a grid player to its first real source even if its neighbour has already gone', async () => {
+    const page = installPage();
+    const first = Object.assign(page.addVideo(), { currentSrc: '' });
+    const other = page.addVideo({ left: 760, top: 100, width: 480, height: 320 });
+    vi.resetModules();
+    await import(/* @vite-ignore */ CONTENT);
+    page.frame();
+    other.remove();
+    placeAgain(page);
+    first.currentSrc = 'https://media.example/lazy.mp4';
+    placeAgain(page);
+    buttons(page)[0]!.button!.fire('click', true);
+    expect(page.chrome.messages()).toEqual([{ type: 'fetchly:media', mediaUrl: first.currentSrc }]);
+  });
+
+  it.each(['', '#t=9'])('keeps an exact grid choice after a source gap or seek (%s)', async middle => {
+    const page = installPage();
+    const src = 'https://media.example/first.mp4';
+    const first = Object.assign(page.addVideo(), { currentSrc: src + '#t=1' });
+    const other = page.addVideo({ left: 760, top: 100, width: 480, height: 320 });
+    vi.resetModules();
+    await import(/* @vite-ignore */ CONTENT);
+    page.frame();
+    other.remove();
+    first.currentSrc = middle ? src + middle : '';
+    placeAgain(page);
+    first.currentSrc = src + '#t=9';
+    placeAgain(page);
+    buttons(page)[0]!.button!.fire('click', true);
+    expect(page.chrome.messages()).toEqual([{ type: 'fetchly:media', mediaUrl: src }]);
+  });
+
+  it('forgets a previous grid choice when a SPA reuses its only player for another source', async () => {
+    const page = installPage();
+    const first = Object.assign(page.addVideo(), { currentSrc: 'https://media.example/a.mp4' });
+    const other = page.addVideo({ left: 760, top: 100, width: 480, height: 320 });
+    vi.resetModules();
+    await import(/* @vite-ignore */ CONTENT);
+    page.frame();
+    other.remove();
+    first.currentSrc = 'blob:https://example.org/new-video';
+    placeAgain(page);
+    buttons(page)[0]!.button!.fire('click', true);
+    expect(page.chrome.messages()).toEqual([{ type: 'fetchly:handoff' }]);
+  });
+
+  it('places independent marks above adjacent players and binds the trusted click to the right source', async () => {
+    const page = installPage();
+    const players = [10, 530].map((left, i) => Object.assign(
+      page.addVideo({ left, top: 90, width: 480, height: 320 }),
+      { currentSrc: 'https://media.example/' + i + '.mp4' },
+    ));
+    vi.resetModules();
+    await import(/* @vite-ignore */ CONTENT);
+    page.frame();
+    const marks = buttons(page);
+    expect(marks).toHaveLength(2);
+    expect(marks.map(m => position(m.host))).toEqual([['382px', '52px'], ['902px', '52px']]);
+    const left = marks[0]!.button!;
+    left.fire('pointerdown', true, point(400, 70));
+    left.fire('pointerup', true, point(180, 230));
+    left.fire('click', true, point(180, 230));
+    page.frame();
+    expect(position(marks[0]!.host)).toEqual(['162px', '212px']);
+    expect(position(marks[1]!.host)).toEqual(['902px', '52px']);
+    const right = marks[1]!.button!;
+    right.fire('click', false);
+    const src = players[1]!.currentSrc;
+    players[1]!.currentSrc = 'https://media.example/changed.mp4';
+    right.fire('click', true);
+    expect(page.chrome.messages()).toEqual([]);
+    players[1]!.currentSrc = src;
+    right.fire('click', true);
+    expect(page.chrome.messages()).toEqual([{ type: 'fetchly:media', mediaUrl: src }]);
+    players[1]!.remove();
+    placeAgain(page);
+    expect(buttons(page)).toHaveLength(1);
+    expect(buttons(page)[0]!.host).toBe(marks[0]!.host);
+    expect(right.listenerCount('click')).toBe(0);
+  });
+  it('keeps the default mark outside a top-aligned player and moves it back above on scroll', async () => {
+    const { page, host } = await placedButton();
+    page.video!.rect.top = 0;
+    placeAgain(page);
+    expect(position(host)).toEqual(['632px', '368px']);
+    page.video!.rect.top = 110;
+    placeAgain(page);
+    expect(position(host)).toEqual(['632px', '72px']);
+  });
   const point = (clientX: number, clientY: number, pointerId = 1) =>
     ({ clientX, clientY, pointerId, isPrimary: true, button: 0, detail: 1 });
   const position = (host: FakeElement) => ['left', 'top'].map(key => host.style.getPropertyValue(key));
@@ -815,8 +1049,8 @@ describe('Move the video mark without sending a handoff', () => {
   it('tracks the initial grab point, constrains the mark and suppresses the release click', async () => {
     const { page, host } = await placedButton();
     const el = buttons(page)[0]!.button!;
-    expect(position(host)).toEqual(['632px', '108px']);
-    el.fire('pointerdown', true, point(652, 123));
+    expect(position(host)).toEqual(['632px', '62px']);
+    el.fire('pointerdown', true, point(652, 77));
     el.fire('pointermove', true, point(440, 320));
     page.frame();
     expect(position(host)).toEqual(['420px', '305px']);
@@ -838,22 +1072,22 @@ describe('Move the video mark without sending a handoff', () => {
     const { page, host } = await placedButton();
     const el = buttons(page)[0]!.button!;
     for (const first of [{ button: 2 }, { isPrimary: false }]) {
-      el.fire('pointerdown', true, { ...point(650, 130), ...first });
+      el.fire('pointerdown', true, { ...point(650, 84), ...first });
       el.fire('pointermove', true, point(400, 200));
       page.frame();
-      expect(position(host)).toEqual(['632px', '108px']);
+      expect(position(host)).toEqual(['632px', '62px']);
     }
-    el.fire('pointerdown', true, point(650, 130));
+    el.fire('pointerdown', true, point(650, 84));
     el.fire('pointermove', false, point(300, 200));
     el.fire('pointermove', true, point(400, 200, 2));
     page.frame();
-    expect(position(host)).toEqual(['632px', '108px']);
+    expect(position(host)).toEqual(['632px', '62px']);
     el.fire('pointermove', true, point(300, 200));
     page.frame();
     expect(position(host)).toEqual(['282px', '178px']);
     el.fire('pointercancel', true, point(300, 200));
     page.frame();
-    expect(position(host)).toEqual(['632px', '108px']);
+    expect(position(host)).toEqual(['632px', '62px']);
     el.fire('click', true, { detail: 0 });
     expect(page.chrome.messages()).toHaveLength(1);
   });
@@ -867,10 +1101,10 @@ describe('Move the video mark without sending a handoff', () => {
     page.frame();
     page.win.innerHeight = 720;
     placeAgain(page);
-    expect(position(host)).toEqual(['620px', '108px']);
+    expect(position(host)).toEqual(['620px', '62px']);
     page.win.innerWidth = 214;
     placeAgain(page);
-    el.fire('pointerdown', true, point(130, 120));
+    el.fire('pointerdown', true, point(130, 74));
     el.fire('pointerup', true, point(130, 150));
     page.frame();
     page.win.innerWidth = 1280;
@@ -881,7 +1115,7 @@ describe('Move the video mark without sending a handoff', () => {
   it('keeps the mark under a pointer that grabbed the expanded label', async () => {
     const { page, host } = await placedButton();
     const el = buttons(page)[0]!.button!;
-    el.fire('pointerdown', true, point(575, 123));
+    el.fire('pointerdown', true, point(575, 77));
     el.fire('pointermove', true, point(400, 200));
     el.fire('pointerup', true, point(400, 200));
     page.frame();
@@ -894,10 +1128,10 @@ describe('Move the video mark without sending a handoff', () => {
     el.fire('keydown', false, { key: 'ArrowDown' });
     el.fire('keydown', true, { key: 'ArrowDown' });
     placeAgain(page);
-    expect(position(host)).toEqual(['632px', '120px']);
+    expect(position(host)).toEqual(['632px', '74px']);
     el.fire('keydown', true, { key: 'Home' });
     page.frame();
-    expect(position(host)).toEqual(['632px', '108px']);
+    expect(position(host)).toEqual(['632px', '62px']);
     expect(page.chrome.messages()).toEqual([]);
   });
 });

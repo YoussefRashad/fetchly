@@ -49,6 +49,9 @@ function fakeRoutes() {
     mk('/v1/boom', 'token', 65536, () => {
       throw new RangeError('SECRET-DETAIL-ZZ');
     }),
+    mk('/v1/accessor', 'token', 65536, () => {
+      throw Object.defineProperty(new Error(), 'name', { get() { throw new Error('getter'); } });
+    }),
     mk('/v1/reject', 'token', 65536, () => Promise.reject(new TypeError('SECRET-DETAIL-ZZ'))),
   ];
   return { routes, seen };
@@ -1259,6 +1262,16 @@ describe('responses', () => {
       for (const spy of others) expect(spy).not.toHaveBeenCalled();
       const next = await call(r);
       expect(next.status).toBe(200);
+    });
+
+    it.each(['/v1/accessor', '/v1/reject'])('closes the socket despite a throwing accessor or logger on %s', async target => {
+      const r = await setup();
+      const errors = vi.spyOn(console, 'error').mockImplementation(() => { throw new Error('logger'); });
+      const reply = await call(r, { target });
+      expect(reply.raw.length).toBe(0);
+      expect(reply.closed).toBe(true);
+      expect(errors).toHaveBeenCalledWith(expect.stringContaining(target === '/v1/accessor' ? '(Error)' : '(TypeError)'));
+      expect((await call(r)).status).toBe(200);
     });
 
     it('two failing requests in a row do not stop the server', async () => {

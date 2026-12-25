@@ -65,6 +65,7 @@ const WORKER_TOASTS: ReadonlySet<unknown> = new Set<ToastKey>([
   'pairFirst',
   'storageBlocked',
   'appNotRunning',
+  'mediaUnavailable',
   'wrongProgram',
   'tryAgain',
   'busy',
@@ -558,4 +559,23 @@ export function buttonPlace(
   if (visibleRight - visibleLeft < button.width + BUTTON_INSET || visibleBottom - visibleTop < button.height + BUTTON_INSET) return null;
   const left = dir === 'rtl' ? visibleLeft + BUTTON_INSET : visibleRight - BUTTON_INSET - button.width;
   return { left, top: visibleTop + BUTTON_INSET };
+}
+
+/** Leave the picture clear when the page has a free edge. Never park a control offscreen. */
+export function outsidePlayer(
+  box: VideoBox, viewport: { width: number; height: number },
+  size: { width: number; height: number }, corner: Placement,
+  occupied: readonly VideoBox[] = [],
+): Placement {
+  const free = (x: number, y: number) => !occupied.some(other =>
+    x < other.left + other.width && x + size.width > other.left &&
+    y < other.top + other.height && y + size.height > other.top);
+  const above = box.top - size.height - BUTTON_INSET;
+  if (above >= 0 && free(corner.left, above)) return { left: corner.left, top: above };
+  const below = box.top + box.height + BUTTON_INSET;
+  if (below + size.height <= viewport.height && free(corner.left, below)) return { left: corner.left, top: below };
+  const right = box.left + box.width + BUTTON_INSET;
+  if (right + size.width <= viewport.width && free(right, corner.top)) return { left: right, top: corner.top };
+  const left = box.left - size.width - BUTTON_INSET;
+  return left >= 0 && free(left, corner.top) ? { left, top: corner.top } : corner;
 }

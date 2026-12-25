@@ -3,7 +3,7 @@ import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import type { createWriteStream as CreateWriteStream, rmSync as RmSync } from 'node:fs';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { testScratch } from './testScratch';
 import { dirname, join } from 'node:path';
 import { Writable } from 'node:stream';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -154,7 +154,7 @@ function onlyStage(): string {
 }
 
 beforeEach(() => {
-  binDir = join(mkdtempSync(join(tmpdir(), 'fetchly-bin-')), 'bin');
+  binDir = join(testScratch('bin'), 'bin');
   served = new Map();
   fetched = [];
   failOnce = new Map();

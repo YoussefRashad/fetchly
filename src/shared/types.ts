@@ -163,7 +163,7 @@ export interface HandoffOffer {
 }
 
 export type JobVerb = 'pause' | 'resume' | 'cancel' | 'retry' | 'remove' | 'removeWithFile';
-export type GroupVerb = 'pause' | 'resume' | 'cancel';
+export type GroupVerb = 'pause' | 'resume' | 'cancel' | 'retry';
 
 export type StreamRole = 'video' | 'audio' | 'muxed';
 
@@ -261,7 +261,8 @@ export interface DockState {
 }
 
 /** What the window may ask the main process to do. Exposed as `window.fetchly`. */
-export type PortableOffer = { state: 'available'; version: string } | { state: 'empty' | 'current' | 'unknown' };
+/** `preview` names a newer pre-release. The window links to the releases page; Fetchly never saves it. */
+export type PortableOffer = { state: 'available' | 'preview'; version: string } | { state: 'empty' | 'current' | 'unknown' };
 export type PortableResult = 'saved' | 'cancelled' | 'exists' | 'failed' | 'unavailable';
 export interface UpdateReport {
   portable: PortableOffer;

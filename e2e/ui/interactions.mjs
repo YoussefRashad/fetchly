@@ -1,4 +1,4 @@
-/* global window, document, requestAnimationFrame */
+/* global window, document, NodeFilter, requestAnimationFrame */
 import assert from 'node:assert/strict';
 import { group, job, snapshot } from './synthetic.mjs';
 
@@ -279,6 +279,46 @@ async function focusChecks(check, names) {
   }
 }
 
+async function retryFailed(page) {
+  const rows = [
+    job('one', 'failed', { groupId: group.id, index: 1 }), job('two', 'done', { groupId: group.id, index: 2 }),
+    job('three', 'failed'), job('four', 'paused'),
+  ];
+  const all = page.locator('[data-action="retryFailed"]');
+  await publish(page, rows);
+  assert.equal(await all.count(), 0, 'offered only where failed downloads are listed');
+  await page.locator('.group-head [data-action="retry"]').click();
+  assert.deepEqual(await commands(page), [['group', group.id, 'retry']]);
+  for (const library of [false, true]) {
+    const filter = '[aria-pressed]:has(.icon)';
+    if (library) await page.locator('[data-control="library"]').click();
+    await page.locator(library ? '.library aside nav button' : '.rail-filters ' + filter).last().click();
+    const before = (await commands(page)).length;
+    await all.click();
+    await page.waitForFunction(count => window.fixture.commands.length === count, before + 2);
+    assert.deepEqual((await commands(page)).slice(before), [['job', 'one', 'retry'], ['job', 'three', 'retry']]);
+  }
+  await publish(page, rows.filter(row => row.state !== 'failed'));
+  assert.equal(await all.count(), 0);
+}
+
+/** `reading` lists parts of the name from left to right, as drawn. */
+async function nameOrder(page, reading) {
+  const lefts = await page.locator('.job-name-text').evaluate((node, parts) => parts.map(part => {
+    const walk = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+    for (let text = walk.nextNode(); text; text = walk.nextNode()) {
+      const at = text.data.indexOf(part);
+      if (at < 0) continue;
+      const range = document.createRange();
+      range.setStart(text, at);
+      range.setEnd(text, at + part.length);
+      return range.getBoundingClientRect().left;
+    }
+    return NaN;
+  }), reading);
+  for (let i = 1; i < lefts.length; i++) assert.ok(lefts[i - 1] < lefts[i], reading.join(' | ') + ' at ' + lefts.join(', '));
+}
+
 export async function interactions(test) {
   for (const language of ['en', 'ar']) {
     for (const outcome of ['success', 'fail', 'reject', 'handoff', 'language', 'unchanged', 'edited back', 'current rejection']) {
@@ -315,6 +355,11 @@ export async function interactions(test) {
         await publish(page, []);
         assert.ok(await focused(link(page)), 'Removing the last playlist returns to the URL field');
       });
+    }
+    await check('retry a playlist and retry all failed', [], page => retryFailed(page));
+    for (const [title, reading] of [['الحلقة 12.mp4', ['12.mp4', 'الحلقة']], ['ملخص (2) v2.mp4', ['(2) v2.mp4', 'ملخص']], ['دليل.pdf', ['pdf', '.', 'دليل']]]) {
+      const named = job('named', 'done', { title, fileName: title });
+      await check('name order ' + title, [named], page => nameOrder(page, reading));
     }
     for (const [action, outcome] of [
       ['pause', 'reject'], ['openFolder', 'reject'], ['openFile', 'reject'], ['retry', 'fail'], ['pause', 'fail'],

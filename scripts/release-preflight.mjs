@@ -22,8 +22,15 @@ if (!/^(?:0|[1-9]\d{0,4})(?:\.(?:0|[1-9]\d{0,4})){2}$/u.test(core) ||
   throw Error('Align the desktop and lockfile versions and use their numeric core for the extension.');
 }
 
+// Check exact paths so a second, nested copy also requires a license review.
+const reviewed = ['react', 'react-dom', 'scheduler', 'parse5-sax-parser', 'parse5', 'entities', 'yauzl', 'pend',
+  '@fontsource/ibm-plex-sans', '@fontsource/ibm-plex-sans-arabic'];
+const covered = new Set(reviewed.map(id => 'node_modules/' + id));
+for (const [path, entry] of Object.entries(lock.packages)) {
+  if (path && !entry.dev && !covered.has(path)) throw Error('Missing runtime dependency notice for ' + path);
+}
 const notices = ['Fetchly ' + pkg.version, read('LICENSE')];
-for (const id of ['react', 'react-dom', 'scheduler', 'parse5-sax-parser', 'parse5', 'entities', 'yauzl', 'pend', '@fontsource/ibm-plex-sans', '@fontsource/ibm-plex-sans-arabic']) {
+for (const id of reviewed) {
   const dir = 'node_modules/' + id;
   const entry = manifest(join(dir, 'package.json'));
   const license = read(join(dir, 'LICENSE'));

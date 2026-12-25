@@ -8,6 +8,8 @@
  *   A local too_large_local answer to a non-empty selection sends the hand-off once more with [] (Y12).
  * - fetchly:preview { videoId } from a top-level YouTube page in the full build. The worker constructs
  *   the watch address and skips page metadata, stream discovery and cookies.
+ * - fetchly:media selects a single browser-observed video in the sending document in Full.
+ *   The selector from the DOM is never used directly as a download address.
  * - The menu item fetchly-send: the same, built from the click's link, source and frame fields, plus the browser's
  *   cookies for that link (A5 C5); a local too_large_local answer then sends it once more without them (C7).
  * - fetchly:poll { requestId } from frame 0: one client.call per poll, answered with pending, done or stop; a poll that
@@ -24,8 +26,8 @@
  * This module reads the client result by its shape and imports nothing from ./client (E8d).
  */
 import { restrictedHost } from './edition';
-import { OUTCOMES, REQUEST_ID_RE, type Candidate, type Handoff, type WireCookie } from '../../../src/shared/protocol';
-import type { Click } from './candidateModel';
+import { excludedMediaPath, OUTCOMES, REQUEST_ID_RE, type Candidate, type Handoff, type WireCookie } from '../../../src/shared/protocol';
+import type { CAND_URL_MAX, Click } from './candidateModel';
 import { clickReply, isPreviewId, isPreviewPage, type ToastKey } from './contentModel';
 import { buildHandoff, toWireCookies, type HandoffSource, type MenuInfo } from './handoffInput';
 import { pick } from './strings';
@@ -68,7 +70,8 @@ const POLL_GAP_MS = 1000;
 
 type TabMessage = { type: 'fetchly:track'; requestId: string } | { type: 'fetchly:toast'; toast: ToastKey };
 type PollReply = { state: 'pending' } | { state: 'done'; outcome: string; message: string } | { state: 'stop'; toast: ToastKey } | { state: 'wait' };
-type Incoming = { kind: 'preview'; videoId: string } | { kind: 'handoff' } | { kind: 'poll'; requestId: string };
+type Incoming = { kind: 'preview'; videoId: string } | { kind: 'handoff' } | { kind: 'poll'; requestId: string }
+  | { kind: 'media'; mediaUrl: string };
 interface FromTab {
   tabId: number;
   frameId: number;
@@ -81,10 +84,27 @@ const hasExactKeys = (v: Record<string, unknown>, keys: readonly string[]): bool
   Object.keys(v).length === keys.length && keys.every((k) => Object.hasOwn(v, k));
 const toast = (key: ToastKey): TabMessage => ({ type: 'fetchly:toast', toast: key });
 
+// Keep the worker aligned with the cache limit without loading candidate code in Store.
+const MEDIA_SELECTOR_MAX: typeof CAND_URL_MAX = 4096;
+
+// Direct player choices require a DNS name. Keep local names and IP literals out of
+// this path even if a page made the browser request one of them as a video.
+function eligibleMedia(value: string): boolean {
+  if (!isWebUrl(value)) return false;
+  const url = new URL(value);
+  const host = url.hostname.replace(/\.+$/u, '');
+  return !excludedMediaPath(url.pathname) && !url.username && !url.password && host.includes('.') && !host.includes('..') &&
+    !host.startsWith('.') && !host.startsWith('[') && !/\.\d+$/u.test(host) &&
+    !/(?:^|\.)(?:localhost|local|internal|home\.arpa)$/u.test(host);
+}
+
 /** The message table: exact own keys. */
 function parseIncoming(m: unknown): Incoming | null {
   if (!isRecord(m)) return null;
   if (hasExactKeys(m, ['type']) && m['type'] === 'fetchly:handoff') return { kind: 'handoff' };
+  if (hasExactKeys(m, ['type', 'mediaUrl']) && m['type'] === 'fetchly:media' &&
+      typeof m['mediaUrl'] === 'string' && m['mediaUrl'].length <= 8192 &&
+      (m['mediaUrl'] === '' || isWebUrl(m['mediaUrl']))) return { kind: 'media', mediaUrl: m['mediaUrl'] };
   if (hasExactKeys(m, ['type', 'videoId']) && m['type'] === 'fetchly:preview' && isPreviewId(m['videoId'])) {
     return { kind: 'preview', videoId: m['videoId'] };
   }
@@ -270,6 +290,10 @@ export function registerHandoff(deps: HandoffDeps): HandoffProbe {
     }
     for (const [id, at] of lastHandoff) if (now - at >= HANDOFF_GAP_MS) lastHandoff.delete(id);
     lastHandoff.set(tabId, now);
+    // Playback cannot make an excluded source, blob selector or oversized URL eligible.
+    if (click?.mediaUrl !== undefined && (click.mediaUrl.length > MEDIA_SELECTOR_MAX || !eligibleMedia(click.mediaUrl))) {
+      return tell(tabId, toast('badLink'), click);
+    }
     const delivery = { tabId };
     pending.add(delivery);
     const deliver = (message: TabMessage) => pending.delete(delivery) ? tell(tabId, message, click) : undefined;
@@ -284,6 +308,15 @@ export function registerHandoff(deps: HandoffDeps): HandoffProbe {
       });
     return picked
       .then((candidates) => {
+        if (click?.mediaUrl !== undefined) {
+          // DOM input is a selector only. Use the browser-observed record for this exact document.
+          const match = candidates.find(item => item.url === click.mediaUrl);
+          if (!pending.has(delivery)) return null;
+          if (!match || !eligibleMedia(match.url)) return { ok: false, kind: 'unmatched_media' };
+          const target = buildHandoff({ source: 'button', tabUrl: match.url, tabTitle: null }, null);
+          if (!target.ok) return { ok: false, kind: 'unmatched_media' };
+          return send(target.handoff);
+        }
         const withList = candidates.length === 0 ? built : buildHandoff(source, nav.userAgent, candidates);
         const handoff = withList.ok ? withList.handoff : built.handoff;
         // C5: a menu hand-off carries the browser's cookies for its own link, read after the build and before the call.
@@ -294,7 +327,8 @@ export function registerHandoff(deps: HandoffDeps): HandoffProbe {
         return menuCookies(handoff.url).then((cookies) => send({ ...handoff, cookies }));
       })
       .then(
-        (result) => deliver(handoffMessage(result)),
+        (result) => deliver(isRecord(result) && result['kind'] === 'unmatched_media'
+          ? toast('mediaUnavailable') : handoffMessage(result)),
         // The real client never rejects; if it did, the catch-all.
         () => deliver(toast('mismatch')),
       );
@@ -320,7 +354,7 @@ export function registerHandoff(deps: HandoffDeps): HandoffProbe {
     if (incoming === null) return false;
     const from = senderTab(sender, runtime.id);
     if (from === null) return false;
-    if (incoming.kind === 'handoff' || incoming.kind === 'preview') {
+    if (incoming.kind !== 'poll') {
       const preview = incoming.kind === 'preview';
       if (preview && (deps.storeEdition || from.frameId !== 0 || !isPreviewPage(from.url) ||
           !isRecord(sender) || !isPreviewPage(sender['url']) || new URL(sender['url']).origin !== new URL(from.url).origin)) return false;
@@ -330,6 +364,11 @@ export function registerHandoff(deps: HandoffDeps): HandoffProbe {
       // A4b (DR12): sender.documentId is read here only, on the button path, as given; checked only by the selection and
       // never a reason to refuse. senderTab accepted `sender` as a record.
       const click: Click = { frameId: from.frameId, documentId: (sender as Record<string, unknown>)['documentId'], tabUrl: from.url };
+      if (incoming.kind === 'media') {
+        if (deps.storeEdition || typeof click.documentId !== 'string' || !click.documentId || click.documentId.length > 64 ||
+            from.frameId < 0 || isPreviewPage(from.url)) return false;
+        click.mediaUrl = incoming.mediaUrl;
+      }
       const tabUrl = preview ? 'https://www.youtube.com/watch?v=' + incoming.videoId : from.url;
       void handOff(from.tabId, { source: 'button', tabUrl, tabTitle: preview ? null : from.title }, click, preview).then((answer) => {
         try {

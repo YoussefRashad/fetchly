@@ -160,7 +160,9 @@ source extension survives Cancel. A lone `Clip.MP4` with no printed path yields 
   error is retryable. Without cookies its reason is the last `ERROR:` line, capped at 200 characters. On a cookie run,
   unmatched tool text becomes `SIGN_IN_HIDDEN` (`src/main/logins/safeReason.ts`).
 - yt-dlp retries itself (`--retries 3`). The queue then retries a retryable failure up to 3 times, after 5 s,
-  20 s and 60 s (`RETRY_DELAYS_MS`, `src/main/jobs/queue.ts`).
+  20 s and 60 s (`RETRY_DELAYS_MS`, `src/main/jobs/queue.ts`). When yt-dlp switches streams, the displayed byte
+  count can fall. Replaying bytes up to the previous peak does not replenish the
+  [automatic retries](../business-rules/job-lifecycle.md).
 - Retry and resume reuse the partial data: `--continue`, a fixed `baseName`, and the height probe is skipped once
   bytes have arrived. A stop keeps the partial files. This is resume from the same output name, not a proven
   idempotent operation against the site; a site change between attempts can still fail the job.

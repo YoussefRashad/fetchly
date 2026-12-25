@@ -10,7 +10,13 @@ export function writeAtomic(dir: string, path: string, data: string): void {
   const tmp = `${path}.tmp`;
   const fd = openSync(tmp, 'w');
   try {
-    writeSync(fd, data);
+    const bytes = Buffer.from(data, 'utf8');
+    let offset = 0;
+    while (offset < bytes.length) {
+      const written = writeSync(fd, bytes, offset, bytes.length - offset);
+      if (!(written > 0)) throw new Error('File write made no progress');
+      offset += written;
+    }
     fsyncSync(fd);
   } finally {
     closeSync(fd);

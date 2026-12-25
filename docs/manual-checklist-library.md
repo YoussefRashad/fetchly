@@ -44,7 +44,9 @@ node e2e/ui/pulse-atlas.mjs --case all
 npx vitest run --maxWorkers=2
 ```
 
-The opt-in batch check requires Windows, the built app and the three support tools installed in the real-test fixture under `.e2e-real/profile/bin`. Obtain real-app approval and hold the same exclusive lock for the entire run, including the restart. It serves 50 generated files over loopback, copies just the support binaries to a fresh profile, checks all hashes and reports peak connections. The scratch folder remains in `.e2e-real/` for inspection.
+The opt-in batch check requires Windows, the built app and the three support tools installed in the real-test fixture under `.e2e-real/profile/bin`. Obtain real-app approval and hold the same exclusive lock for the entire run, including the restart. It serves 50 generated files over loopback, copies just the support binaries to a fresh profile, checks all hashes and reports peak connections.
+
+The driver writes a separate `.e2e-real/library-batch-*.json` report with the stage, verified file count, peak connections and any error types. It removes its private profile, copied tools and downloads only after shutdown is confirmed. Append `--keep-scratch` to retain the entire scenario for inspection. An uncertain shutdown leaves scratch in place and fails the check.
 
 ```powershell
 node e2e/real/library-batch.mjs

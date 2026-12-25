@@ -32,6 +32,7 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm run lint
+      - run: node --test e2e/real/scratch.test.mjs e2e/real/experiment.test.mjs e2e/real/ownership.test.mjs
       - run: npm test
       - run: npm run build
       - run: npm run build:ext

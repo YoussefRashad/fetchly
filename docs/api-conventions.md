@@ -88,6 +88,16 @@ The full edition accepts `fetchly:preview { videoId }` from the top frame only. 
 share an allowed HTTPS YouTube origin. The exact 11-character ID is the only input besides the message type.
 The store edition rejects this message. Both ordinary clicks and previews share one per-tab throttle.
 
+For media grids and direct embedded videos, Full can send `fetchly:media { mediaUrl }` on a trusted
+click. The worker uses the value only to select an exact recent browser observation in the same tab,
+frame, document and navigation epoch. A match sends the observed URL via the existing handoff route
+without page metadata, cookies or other candidates. An eligible URL missing from the observations
+reports `mediaUnavailable` and sends nothing to the desktop. An unsupported selector (including a
+blob in a grid), excluded segment, subtitle or key path, excluded host or selector of 4097 to 8192 UTF-16 units returns `badLink` without
+reading candidates. For longer HTTP(S) sources the content script
+omits the exact-player control. Neither case falls back to the parent page. Store rejects the
+media message and retains a single page action.
+
 For ordinary actions a content script sends `fetchly:handoff {}` and `fetchly:poll { requestId }` to the
 worker, which answers a poll with `pending`, `done`, `stop` or `wait`; the worker sends `fetchly:track { requestId }`
 and `fetchly:toast { toast }` to frame 0 of the tab. Exact keys, senders and limits: `.ai/context/critical-modules.md`,
@@ -147,6 +157,7 @@ reaches the app through the worker's `fetchly:handoff`, `fetchly:preview` and `f
 - `checkUpdates()`, `downloadPortable()`, `updateComponents()` and `updateYtDlp()`
   require the current window's main frame and zero arguments. Main owns the
   release offer, asset URL, version, checksum and native folder selection.
+  The offer state `preview` carries only the version of a newer beta. It grants no download.
   A new check replaces any previous offer. A successful save consumes it.
   Each command returns a typed Result. A concurrent call fails with `updateBusy`.
   Unhandled update errors map to `updateFailed` without forwarding tool diagnostics.

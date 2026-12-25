@@ -4,7 +4,7 @@
  * entries a click sends (Y16), the age rules (section 8) and the exact stored shape (Y13). It reads no manifest, key or
  * licence: a candidate is classified by its content type, its path and its request type only.
  */
-import { CANDIDATE_KINDS, isContentType, reduceReferer, type Candidate } from '../../../src/shared/protocol';
+import { CANDIDATE_KINDS, excludedMediaPath, isContentType, reduceReferer, type Candidate } from '../../../src/shared/protocol';
 
 /** Y9: the longest stored candidate URL, in UTF-16 units (the wire allows 8192). */
 export const CAND_URL_MAX = 4096;
@@ -68,6 +68,8 @@ export interface Click {
   frameId: number;
   documentId?: unknown;
   tabUrl: string;
+  /** Exact selection for a media grid. Never broaden this to other frames or documents. */
+  mediaUrl?: string;
 }
 
 /**
@@ -79,8 +81,6 @@ export type Effect = 'none' | 'append' | 'fill' | 'other';
 const PRINTABLE_NO_SPACE = /^[\x21-\x7E]+$/u;
 const HLS_TYPES = ['application/vnd.apple.mpegurl', 'application/x-mpegurl', 'audio/mpegurl', 'audio/x-mpegurl'];
 const DASH_TYPE = 'application/dash+xml';
-/** Y5: segment, subtitle and key paths. */
-const EXCLUDED_SUFFIXES = ['.ts', '.m4s', '.m4f', '.cmfv', '.cmfa', '.aac', '.vtt', '.key'];
 /** Y5: segment and page types. */
 const EXCLUDED_TYPES = ['video/mp2t', 'video/iso.segment', 'text/html'];
 /** Y4: plain video file paths. */
@@ -123,7 +123,7 @@ export function isExcludedPath(raw: unknown): boolean {
   } catch {
     return false;
   }
-  return EXCLUDED_SUFFIXES.some((s) => path.endsWith(s));
+  return excludedMediaPath(path);
 }
 
 /**
@@ -187,7 +187,7 @@ export function classify(details: ResponseDetails, seen: { referer: string | nul
   const mime = rawType === undefined ? '' : (rawType.split(';')[0] ?? '').trim().toLowerCase();
 
   // Y5 first: segments, subtitles, keys, HTML, audio and MSE traffic are never candidates.
-  if (EXCLUDED_SUFFIXES.some((s) => path.endsWith(s))) return null;
+  if (excludedMediaPath(path)) return null;
   if (EXCLUDED_TYPES.includes(mime)) return null;
   if (mime.startsWith('audio/') && !HLS_TYPES.includes(mime)) return null;
   if (mime.startsWith('video/') && details.type !== 'media') return null;
@@ -408,8 +408,9 @@ export function select(record: CandidateRecord | null, click: Click, now: number
   const doc = click.documentId;
   const live = record.entries.filter((e) => isFresh(e.firstSeen, now) && e.epoch === record.epoch);
   const byFirstSeen = (list: StoredEntry[]): StoredEntry[] => list.toSorted((a, b) => a.firstSeen - b.firstSeen);
-  const chosen =
-    click.frameId !== 0
+  const chosen = click.mediaUrl !== undefined
+    ? live.filter(e => e.frameId === click.frameId && e.documentId === doc && e.url === click.mediaUrl)
+    : click.frameId !== 0
       ? byFirstSeen(live.filter((e) => e.documentId === doc))
       : [...byFirstSeen(live.filter((e) => e.frameId === 0 && e.documentId === doc)), ...byFirstSeen(live.filter((e) => e.frameId !== 0))];
   const fallback = reduceReferer(click.tabUrl);

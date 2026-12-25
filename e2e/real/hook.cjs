@@ -12,6 +12,8 @@
  */
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const electron = require('electron');
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { subscribe } = require('node:diagnostics_channel');
 
 const state = {
   calls: [],
@@ -19,8 +21,55 @@ const state = {
   trayMenu: null,
   trayTooltips: [],
   notifications: [],
+  strayFailureInjected: false,
 };
 globalThis.__e2e = state;
+
+// Check 32 only. Let the app clean up its previous writers. Simulate losing the
+// positive result once, without changing PATH, SystemRoot or other subprocesses.
+if (process.argv?.includes('--fetchly-e2e-fail-stray-check')) {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const childProcess = require('node:child_process');
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const { syncBuiltinESMExports } = require('node:module');
+  const original = childProcess.execFile;
+  childProcess.execFile = function (file, args, options, callback) {
+    if (!/[\\/]powershell\.exe$/iu.test(file) || args?.[2] !== '-Command' ||
+        !args[3]?.includes('Get-CimInstance Win32_Process') || !args[3].includes('Stop-Process') ||
+        typeof callback !== 'function') return original.apply(this, arguments);
+    return original.call(this, file, args, options, (error, ...output) => {
+      if (error || state.strayFailureInjected) return callback(error, ...output);
+      state.strayFailureInjected = true;
+      childProcess.execFile = original;
+      syncBuiltinESMExports();
+      callback(new Error('Synthetic stray check failure'));
+    });
+  };
+  syncBuiltinESMExports();
+}
+
+// Crash checks operate inside this Playwright session. Keep the native child handle
+// from spawn through exit. A later process reusing its PID cannot inherit this handle.
+const daemons = new Set();
+subscribe('child_process', ({ process: child }) => {
+  child.once('spawn', () => {
+    if (!child.spawnargs.includes('--enable-rpc')) return;
+    daemons.add(child);
+    child.once('exit', () => daemons.delete(child));
+  });
+});
+function daemon(exe) {
+  const active = [...daemons].filter(child => child.spawnfile.toLowerCase() === exe.toLowerCase() &&
+    child.exitCode === null && child.signalCode === null);
+  return active.length === 1 ? active[0] : null;
+}
+state.ownsDaemon = (exe, pid, ppid) => process.pid === ppid && Number.isInteger(pid) && daemon(exe)?.pid === pid;
+state.stopDaemon = exe => daemon(exe)?.kill() ?? false;
+state.crash = () => {
+  const pid = process.pid;
+  setTimeout(() => process.kill(process.pid, 'SIGKILL'), 50);
+  return pid;
+};
 
 const record = (name, args) => state.calls.push({ name, args, at: Date.now() });
 
