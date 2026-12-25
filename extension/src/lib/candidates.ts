@@ -183,10 +183,12 @@ export function registerCandidates(deps: CandidateDeps): void {
     }
     // Y6, Y7: only a considered request whose path Y5 does not exclude gets a map entry.
     if (!isConsideredRequest(d) || typeof d.requestId !== 'string' || isExcludedPath(d.url)) return;
-    // A redirect sends the same request again: the first hop's address is kept, the Referer is the last hop's.
+    // A redirect sends the same request again: the first hop's address is kept, the Referer is the last hop's. Only a
+    // media element shows its first address, so a script's polling with changing addresses adds no writes.
     const earlier = referers.get(d.requestId);
+    const firstUrl = d.type !== 'media' ? null : earlier === undefined ? firstUrlOf(d.url) : (earlier.firstUrl ?? null);
     referers.delete(d.requestId);
-    referers.set(d.requestId, { referer: refererOf(d.requestHeaders), firstUrl: earlier === undefined ? firstUrlOf(d.url) : (earlier.firstUrl ?? null) });
+    referers.set(d.requestId, { referer: refererOf(d.requestHeaders), firstUrl });
     for (const old of referers.keys()) {
       if (referers.size <= REFERER_MAP_MAX) break;
       referers.delete(old);

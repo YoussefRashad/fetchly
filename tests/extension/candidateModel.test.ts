@@ -468,14 +468,17 @@ describe('a redirected player keeps its first address', () => {
     expect(add(moved, { ...child, documentId: 'other' }, time + 2).entries[0]).not.toHaveProperty('firstUrls');
   });
 
-  it('keeps them when a manifest is replaced in place, without the address it now has', () => {
+  it('drops them when a manifest is replaced in place: another query can be another player\'s video', () => {
     const list = base + 'list.m3u8';
-    let record = add(null, { url: list + '?s=1', firstUrl: page });
-    record = add(record, { url: list + '?s=2', firstUrl: list + '?s=0' }, time + 1);
-    expect(record.entries).toStrictEqual([{ ...entry({ url: list + '?s=2' }), epoch: 0, firstSeen: time, firstUrls: [page, list + '?s=0'] }]);
-    record = add(record, { url: list + '?s=0' }, time + 2);
-    expect(record.entries[0]?.firstUrls).toEqual([page]);
-    expect(parseRecord(structuredClone(record))).toEqual(record);
+    const top = (mediaUrl: string) => ({ ...click, mediaUrl });
+    let record = add(null, { url: list + '?video=1', firstUrl: page });
+    record = add(record, { url: list + '?video=2', firstUrl: page + '2' }, time + 1);
+    expect(record.entries).toStrictEqual([{ ...entry({ url: list + '?video=2' }), epoch: 0, firstSeen: time, firstUrls: [page + '2'] }]);
+    expect(urls(record, top(page), time + 1)).toEqual([]);
+    expect(urls(record, top(page + '2'), time + 1)).toEqual([list + '?video=2']);
+    record = add(record, { url: list + '?video=2&sig=b', firstUrl: page + '2' }, time + 2);
+    expect(urls(record, top(page + '2'), time + 2)).toEqual([list + '?video=2&sig=b']);
+    expect(add(record, { url: list + '?video=3' }, time + 3).entries[0]).not.toHaveProperty('firstUrls');
   });
 
   it('loads records with and without first addresses, and refuses a malformed list', () => {

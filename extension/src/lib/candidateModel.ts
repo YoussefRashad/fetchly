@@ -45,7 +45,7 @@ export interface ResponseDetails {
 /** What the collector saw when the request was sent (Y7): its Referer, and the address it started from. */
 export interface SentRequest {
   referer: string | null;
-  /** The request's address before any redirect; null when it cannot be stored. */
+  /** A media element's request: its address before any redirect. Null for another request, or when it cannot be stored. */
   firstUrl?: string | null;
 }
 
@@ -90,7 +90,7 @@ export interface Click {
 
 /**
  * What a change did, for the recent set (Y10): `append` (a new entry and nothing else removed or moved), `fill` (a
- * Referer filled once), `other` (anything else that changed the record), `none` (nothing written).
+ * Referer filled once, or a first address added with none dropped), `other` (anything else that changed the record), `none` (nothing written).
  */
 export type Effect = 'none' | 'append' | 'fill' | 'other';
 
@@ -344,9 +344,10 @@ function addEntry(record: CandidateRecord | null, o: Observation, now: number): 
     if (same !== -1) {
       const stored = entries[same] as StoredEntry;
       const next = [...entries];
-      // The frame stays the stored one.
+      // The frame stays the stored one. The first addresses do not: another query can be another video, and a player
+      // must not select an address its own request did not lead to.
       next[same] = {
-        ...entryOf(o, record.epoch, isFresh(stored.firstSeen, now) ? stored.firstSeen : now, stored),
+        ...entryOf(o, record.epoch, isFresh(stored.firstSeen, now) ? stored.firstSeen : now),
         frameId: stored.frameId,
       };
       return { record: { ...record, writtenAt: now, entries: next }, effect: 'other' };
@@ -434,8 +435,8 @@ export function recentFor(record: CandidateRecord | null, o: Observation): numbe
 }
 
 /**
- * The one entry a player's address selects, among its own frame and document's: the entry with that URL, else the latest
- * one that address was redirected to (a server can answer the same address with a newly signed one each time). An http
+ * The one entry a player's address selects, among its own frame and document's: the entry with that URL, else, of
+ * those that address was redirected to, the one first seen last (a server can answer the same address with a newly signed one each time). An http
  * address with no entry is tried as https: the browser upgrades it before sending, and the player still shows http.
  */
 function forPlayer(own: readonly StoredEntry[], mediaUrl: string): StoredEntry[] {
