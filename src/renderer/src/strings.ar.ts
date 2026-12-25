@@ -344,6 +344,7 @@ export const AR: Strings = {
   settingsNav: { speed: 'السرعة والحدود', schedule: 'الجدولة', media: 'الفيديو والصوت', connection: 'تغيير الاتصال' },
   updates: {
     action: 'تحديث', checking: 'جارٍ الفحص…', updating: 'جارٍ التحديث…', saving: 'جارٍ الحفظ…', badge: 'تحديثات متاحة',
+    preview: (version: string) => `تتوفر نسخة تجريبية أحدث: \u2066${version}\u2069. نزّلها من GitHub.`, releases: 'فتح صفحة الإصدارات',
     current: 'لا توجد تحديثات متاحة.', updated: 'اكتمل التحديث.',
     unknown: 'تعذّر إكمال الفحص. حاول مرة أخرى لاحقًا.',
     partial: 'تم تطبيق التحديثات المتاحة. تعذّر إكمال بعض الفحوصات.',

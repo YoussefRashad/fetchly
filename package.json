@@ -1,6 +1,6 @@
 {
   "name": "fetchly",
-  "version": "0.1.0-beta.2",
+  "version": "0.1.0-beta.3",
   "private": true,
   "license": "MIT",
   "description": "Download manager for Windows: videos, playlists and direct files, with pause/resume that survives restarts",
@@ -37,7 +37,7 @@
     "@types/react-dom": "^19.3.0",
     "@types/yauzl": "^3.4.0",
     "@vitejs/plugin-react": "^6.3.0",
-    "electron": "^45.4.1",
+    "electron": "^45.8.2",
     "electron-builder": "^26.18.0",
     "electron-vite": "^6.0.0",
     "eslint": "^10.15.0",

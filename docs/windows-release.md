@@ -12,7 +12,7 @@ Fetchly ships as a Windows x64 Portable executable. This checkout only builds lo
 
 ## Unsigned public beta
 
-Use the [public beta notes](releases/v0.1.0-beta.2.md) and label the GitHub entry as a pre-release. Keep it out of the stable channel. The reviewed revision must include the app, extension and beta version changes. Do not point the tag at an earlier feature branch or at a checkout with uncommitted work.
+Use the [public beta notes](releases/v0.1.0-beta.3.md) and label the GitHub entry as a pre-release. Keep it out of the stable channel. The reviewed revision must include the app, extension and beta version changes. Do not point the tag at an earlier feature branch or at a checkout with uncommitted work.
 
 - Build the Portable and extension on the approved revision. Record the version and SHA-256 of the exact output. The unsigned preview needs explicit disclosure in both the release description and README.
 - Zip the 11 production files, including all four PNGs under `icons/`, with `manifest.json` at the root. Verify every GitHub member against `extension/dist`. Package the Chrome Web Store edition separately from `dist/chrome-store` and check its restricted permissions. Include the executable, optional extension ZIP and checksums. Never attach the working tree, test profiles or internal evidence.
