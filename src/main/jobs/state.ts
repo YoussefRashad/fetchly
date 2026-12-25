@@ -58,8 +58,8 @@ export function transition(job: Job, ev: JobEvent): Job {
       return { ...next, speed: 0, eta: null };
     case 'requeue':
       return { ...next, reason: null, speed: 0, eta: null };
+    // A person asked for both, so the automatic retries start over.
     case 'resume':
-      return { ...next, reason: null };
     case 'retry':
       return { ...next, reason: null, attempts: 0 };
     default:

@@ -27,6 +27,7 @@ import { ViewControls } from './components/ViewControls';
 import { defaults, effectiveReduced, type Presentation, type View } from './model/presentation';
 import { useSound } from './useSound';
 import { QueueFilters, Rail } from './components/Rail';
+import { RetryFailed } from './components/RetryFailed';
 import { clockText } from './model/settingsDraft';
 import { LanguageContext, WaitingUntilContext } from './components/languageContext';
 import { SettingsDialog } from './components/SettingsDialog';
@@ -597,7 +598,9 @@ export function App() {
           {...batch.urlProps}
         />
         </PlaylistGroups>
-        <QueueFilters filter={filter} counts={counts} onFilter={setFilter} />
+        <QueueFilters filter={filter} counts={counts} onFilter={setFilter}>
+          {filter === 'failed' && <RetryFailed jobs={snapshot.jobs} onError={setMessage} />}
+        </QueueFilters>
         </>}
         {!docked && dock.notice && (
           <div className="dock-feedback" role="status">

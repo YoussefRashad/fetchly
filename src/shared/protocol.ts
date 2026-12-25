@@ -172,6 +172,12 @@ export const CANDIDATES_MAX = 20;
 export const CONTENT_TYPE_MAX = 255;
 /** Every `Candidate.kind` (A4). */
 export const CANDIDATE_KINDS = ['file', 'hls', 'dash'] as const satisfies readonly Candidate['kind'][];
+
+/** Y5: segment, subtitle and key paths. */
+const EXCLUDED_SUFFIXES = ['.ts', '.m4s', '.m4f', '.cmfv', '.cmfa', '.aac', '.vtt', '.key'];
+export function excludedMediaPath(pathname: string): boolean {
+  return EXCLUDED_SUFFIXES.some(suffix => pathname.endsWith(suffix));
+}
 /** The `message` of a `no_video` result (A4, plan 4.5). */
 export const NO_VIDEO_MESSAGE = 'no downloadable video found on this page';
 

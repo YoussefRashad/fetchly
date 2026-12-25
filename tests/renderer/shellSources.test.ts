@@ -500,7 +500,7 @@ describe('components/Rail.tsx (beyond 6.8: 4.2)', () => {
 
   it('keeps filter selection separate from the top controls and Settings', () => {
     expect(propNames(SRC + 'components/Rail.tsx').sort()).toEqual(['children', 'inert', 'onOpenSettings', 'settingsDisabled', 'updateAvailable']);
-    expect(code(SRC + 'components/Rail.tsx')).toContain('QueueFilters({ filter, counts, onFilter }: FilterProps)');
+    expect(code(SRC + 'components/Rail.tsx')).toContain('QueueFilters({ children, filter, counts, onFilter }: FilterProps)');
   });
 
   it('hides the visible count badge from assistive technology (section 7) and gives the exact count as a sr-only description', () => {

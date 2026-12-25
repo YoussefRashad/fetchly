@@ -1,10 +1,11 @@
-// Run under the suite lock after npm run build:ext. No extension install, network, worker or app.
+// Run under the suite lock after building both editions. No extension install, network, worker or app.
 import assert from 'node:assert/strict';
 import console from 'node:console';
 import { fileURLToPath, URL } from 'node:url';
 import { chromium } from 'playwright-core';
 
 const bundle = fileURLToPath(new URL('../../extension/dist/content.js', import.meta.url));
+const storeBundle = fileURLToPath(new URL('../../dist/chrome-store/content.js', import.meta.url));
 const browser = await chromium.launch({
   channel: 'chrome', headless: true,
   args: ['--disable-background-networking', '--host-resolver-rules=MAP * ~NOTFOUND', '--disable-quic'],
@@ -63,7 +64,7 @@ async function exercise(dir, preview) {
       }, { selector, x, y, tolerance });
     };
     const startX = dir === 'rtl' ? 150 : 750;
-    const startY = preview ? 290 : 120;
+    const startY = preview ? 290 : 60;
     async function openFixture() {
       await page.goto(url);
       await page.addScriptTag({ path: bundle });
@@ -130,11 +131,90 @@ async function exercise(dir, preview) {
   }
 }
 
+async function checkGrid(store, hidden = '') {
+  const context = await browser.newContext({ offline: true, viewport: { width: 980, height: 640 } });
+  try {
+    const page = await context.newPage();
+    page.setDefaultTimeout(3000);
+    const url = 'https://player.invalid/grid';
+    await page.route(url, route => route.fulfill({ contentType: 'text/html', body:
+      '<!doctype html><style>body{display:flex;margin:80px 0;gap:10px}video{width:470px;height:280px}</style>' +
+      '<video></video><video></video>' }));
+    await page.addInitScript(installStub, 'en');
+    await page.goto(url);
+    await page.evaluate(() => {
+      globalThis.document.querySelectorAll('video').forEach((el, i) =>
+        Object.defineProperty(el, 'currentSrc', { configurable: true, value: 'https://player.invalid/' + i + '.mp4' }));
+    });
+    if (hidden) {
+      await page.evaluate(mode => {
+        const second = globalThis.document.querySelectorAll('video')[1];
+        second.style.cssText = 'position:absolute;left:0;top:' + (mode === 'covered' ? 80 : 1280) + 'px';
+      }, hidden);
+    }
+    await page.addScriptTag({ path: store ? storeBundle : bundle });
+    const marks = page.locator('html > div');
+    if (hidden) {
+      await page.evaluate(() => new Promise(done => globalThis.requestAnimationFrame(() => globalThis.requestAnimationFrame(() => done()))));
+      assert.equal(await marks.count(), hidden === 'covered' ? 0 : 1);
+      const stale = hidden === 'offscreen' ? await marks.first().elementHandle() : null;
+      await page.evaluate(() => {
+        globalThis.document.querySelector('video').remove();
+        globalThis.document.querySelector('video').removeAttribute('style');
+      });
+      if (stale) await page.waitForFunction(el => !el.isConnected, stale);
+      if (hidden === 'offscreen') {
+        // A reload can empty the source between the old and new time fragments.
+        await marks.first().waitFor();
+        for (const fragment of ['#t=1', '', '#t=9']) {
+          await page.evaluate(async seek => {
+            const video = globalThis.document.querySelector('video');
+            Object.defineProperty(video, 'currentSrc', {
+              configurable: true, value: seek ? 'https://player.invalid/1.mp4' + seek : '',
+            });
+            globalThis.dispatchEvent(new globalThis.Event('resize'));
+            await new Promise(done => globalThis.requestAnimationFrame(() => globalThis.requestAnimationFrame(() => done())));
+          }, fragment);
+        }
+      }
+    }
+    await marks.first().waitFor();
+    assert.equal(await marks.count(), store || hidden ? 1 : 2);
+    if (!store && !hidden) {
+      const old = await marks.first().boundingBox();
+      assert.ok(old);
+      // A layout change during the trusted press must not send the player that moved away.
+      await page.evaluate(() => globalThis.addEventListener('pointerdown', () => {
+        globalThis.document.querySelector('video').style.order = '1';
+      }, { once: true, capture: true }));
+      await page.mouse.click(old.x + old.width / 2, old.y + old.height / 2);
+      assert.deepEqual(await page.evaluate(() => globalThis.sent), []);
+      await page.waitForFunction(() => {
+        const hosts = globalThis.document.querySelectorAll('html > div');
+        return hosts.length === 2 && hosts[0].getBoundingClientRect().left > hosts[1].getBoundingClientRect().left;
+      });
+    }
+    const box = await marks.last().boundingBox();
+    assert.ok(box && box.y + box.height < 80);
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+    assert.deepEqual(await page.evaluate(() => globalThis.sent), [store
+      ? { type: 'fetchly:handoff' }
+      : { type: 'fetchly:media', mediaUrl: 'https://player.invalid/1.mp4' }]);
+    console.log('PASS two-player grid', hidden, store ? 'Store page action' : 'Full exact selection');
+  } finally {
+    await context.close();
+  }
+}
+
 try {
   for (const dir of ['ltr', 'rtl']) {
     await exercise(dir, false);
     await exercise(dir, true);
   }
+  await checkGrid(false);
+  await checkGrid(false, 'covered');
+  await checkGrid(false, 'offscreen');
+  await checkGrid(true);
 } finally {
   await browser.close();
 }

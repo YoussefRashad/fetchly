@@ -9,7 +9,7 @@ import { makeSettings } from '../helpers';
 /** Runs a stored job through the real queue, with an in-memory save and the engine under test. */
 export function engineQueue(dir: string, job: Job, engines: Partial<Pick<QueueDeps, 'media' | 'file'>>) {
   const store = new Store(dir, dir);
-  vi.spyOn(store, 'saveSnapshot').mockImplementation(() => undefined);
+  const saveSnapshot = vi.spyOn(store, 'saveSnapshot').mockImplementation(() => undefined);
   const unused = {
     on: vi.fn(), start: vi.fn(), stop: vi.fn(), discard: vi.fn(), setRateLimit: vi.fn(),
   };
@@ -18,7 +18,7 @@ export function engineQueue(dir: string, job: Job, engines: Partial<Pick<QueueDe
     store, media: unused, file: unused, ...engines, initial: { jobs: [job], groups: [] },
     straysCleared: true, settings: makeSettings(), extrasFor: composeExtras(noSignIn), markDownloaded: mark,
   });
-  return { queue, mark };
+  return { queue, mark, saveSnapshot };
 }
 
 /** The first unconfirmed stop keeps the row. A later confirmed stop may remove it without touching its folder. */

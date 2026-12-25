@@ -1,6 +1,6 @@
 // A1 Task 2: src/main/atomicFile.ts, the body of Store.writeAtomic moved unchanged (still <path>.tmp).
 // tests/jobs/store.test.ts is NOT edited: it must keep passing against the moved code.
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync, writeSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -8,6 +8,11 @@ import { writeAtomic } from '../src/main/atomicFile';
 import { Store } from '../src/main/jobs/store';
 import type { Settings, Snapshot } from '../src/shared/types';
 import { makeSettings } from './helpers';
+
+vi.mock('node:fs', async importOriginal => {
+  const fs = await importOriginal<typeof import('node:fs')>();
+  return { ...fs, writeSync: vi.fn(fs.writeSync) };
+});
 
 // A wrapper that keeps the real behaviour, so the direct tests below run the real code and the Store
 // tests can see what the Store calls.
@@ -23,10 +28,32 @@ beforeEach(() => {
   vi.mocked(writeAtomic).mockClear();
 });
 afterEach(() => {
+  vi.mocked(writeSync).mockReset();
   rmSync(dir, { recursive: true, force: true });
 });
 
 describe('writeAtomic(dir, path, data)', () => {
+  it('finishes short writes even across a UTF-8 character', async () => {
+    const path = join(dir, 'a.json');
+    const data = '✓ متصفح';
+    const fs = await vi.importActual<typeof import('node:fs')>('node:fs');
+    const short = (fd: number, bytes: Buffer, offset: number, length: number) =>
+      fs.writeSync(fd, bytes, offset, Math.min(2, length));
+    vi.mocked(writeSync).mockImplementation(short as typeof writeSync);
+    writeAtomic(dir, path, data);
+    expect(readFileSync(path)).toEqual(Buffer.from(data));
+    expect(writeSync).toHaveBeenCalledTimes(Math.ceil(Buffer.byteLength(data) / 2));
+  });
+
+  it('rejects a zero-byte write without replacing the existing file', () => {
+    const path = join(dir, 'a.json');
+    writeFileSync(path, 'previous');
+    vi.mocked(writeSync).mockReturnValueOnce(0);
+    expect(() => writeAtomic(dir, path, 'replacement')).toThrow();
+    expect(readFileSync(path, 'utf8')).toBe('previous');
+    expect(writeSync).toHaveBeenCalledTimes(1);
+  });
+
   it('writes the data and leaves no .tmp behind', () => {
     const path = join(dir, 'a.json');
     writeAtomic(dir, path, '{"a":1}');

@@ -1,4 +1,4 @@
-import { lstatSync } from 'node:fs';
+import { existsSync, lstatSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { MEDIA_HEIGHTS, type MediaFailure, type MediaReply, type MediaRequest, type PageItem } from '../shared/mediaTasks';
 import type { Job, Settings } from '../shared/types';
@@ -179,7 +179,12 @@ export function createMediaTasks(deps: MediaTaskDeps) {
         signal.throwIfAborted();
         if (!target) return fail('cancelled');
         if (!deps.canStart()) return fail('scheduled');
-        if (!safe(target) || makeDownloadDir(target, deps.tmpDir) !== 'made' || !safe(target)) return fail('folder');
+        if (!safe(target)) return fail('folder');
+        // Recursive creation must not turn a queued output into an intermediate directory.
+        for (let part = target; !existsSync(part); part = dirname(part)) {
+          if (runtime.reservesPath?.(part) || dirname(part) === part) return fail('folder');
+        }
+        if (makeDownloadDir(target, deps.tmpDir) !== 'made' || !safe(target)) return fail('folder');
         dir = target;
       } else {
         if (!input) return fail('sourceChanged');

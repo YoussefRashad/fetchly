@@ -1,6 +1,6 @@
 # Fetchly privacy policy for the Chrome Web Store edition
 
-This policy covers the Fetchly Chrome Web Store package, version 0.1.0.2. The unpacked GitHub edition has separate permissions and behavior described in the [project documentation](https://github.com/YoussefRashad/fetchly#the-extension-chrome-and-edge).
+This policy covers the Fetchly Chrome Web Store package, version 0.1.0.3. The unpacked GitHub edition has separate permissions and behavior described in the [project documentation](https://github.com/YoussefRashad/fetchly#the-extension-chrome-and-edge).
 
 ## What the extension does
 

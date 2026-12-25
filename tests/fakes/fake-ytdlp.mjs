@@ -8,16 +8,23 @@
 // The first and the third write `{"self": <pid>, "child": <pid>}` to the file named by FAKE_YTDLP_PIDFILE once the
 // child runs. Every process these scenarios start ends itself after two minutes, so a spec that dies leaks nothing.
 import { spawn } from 'node:child_process';
-import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, win32 } from 'node:path';
 
 const LEAK_GUARD_MS = 120000;
 const FLOOD_CHUNK = 'x'.repeat(16 * 1024);
 
+/** The harness can release even a detached child without signalling a numeric PID. */
+function waitForTeardown() {
+  const stop = process.env.FAKE_YTDLP_PIDFILE + '.stop';
+  setInterval(() => { if (existsSync(stop)) process.exit(0); }, 50);
+  setTimeout(() => process.exit(0), LEAK_GUARD_MS);
+}
+
 /** Starts a child that inherits stdout (so the reader's pipe stays open while it lives) and records both pids. */
 function holdStdoutWithChild() {
-  const child = spawn(process.execPath, ['-e', `setInterval(() => {}, 1000); setTimeout(() => process.exit(0), ${LEAK_GUARD_MS});`], {
-    stdio: ['ignore', 'inherit', 'inherit'],
+  const child = spawn(process.execPath, [process.argv[1], '--hold-stdout'], {
+    stdio: ['ignore', 'inherit', 'inherit', 3],
     windowsHide: true,
     // Node puts a child in a job object that ends it when this process ends (Windows). Detached leaves that job, so the
     // child lives on as yt-dlp's ffmpeg or Python child does: only a kill of the tree, not of this pid, ends it.
@@ -185,8 +192,7 @@ function download(name) {
     case 'probe-tree-hang':
       // A process with a child, as yt-dlp has ffmpeg: both hold stdout and neither ends alone.
       holdStdoutWithChild();
-      setInterval(() => {}, 1000);
-      setTimeout(() => process.exit(0), LEAK_GUARD_MS);
+      waitForTeardown();
       break;
     case 'probe-flood':
       // Never stops writing, whatever the reader does: only the reader ending the process stops it.
@@ -204,5 +210,6 @@ function download(name) {
   }
 }
 
-if (args.includes('-J') && args.includes('--no-playlist')) heightProbe(process.env.FAKE_YTDLP_HEIGHTS ?? 'none');
+if (args[0] === '--hold-stdout') waitForTeardown();
+else if (args.includes('-J') && args.includes('--no-playlist')) heightProbe(process.env.FAKE_YTDLP_HEIGHTS ?? 'none');
 else download(scenario);

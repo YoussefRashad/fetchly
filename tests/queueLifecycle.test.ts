@@ -1,5 +1,5 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { testScratch } from './testScratch';
 import { join, resolve } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { FOLDER_NOT_FIXED } from '../src/main/extras';
@@ -120,8 +120,8 @@ let downloads: string;
 beforeEach(() => {
   calls = [];
   stops = [];
-  dataDir = mkdtempSync(join(tmpdir(), 'fetchly-life-data-'));
-  downloads = mkdtempSync(join(tmpdir(), 'fetchly-life-dl-'));
+  dataDir = testScratch('life-data');
+  downloads = testScratch('life-dl');
 });
 
 /** A queued video, valid for the stored list. */
@@ -210,7 +210,39 @@ const saved = (store: Store): Snapshot => store.load().snapshot;
 const starts = (): string[] => calls.filter((c) => c.startsWith('start:'));
 
 describe('queueLifecycle with a real Queue and Store (F2)', () => {
-  it('preserves a closed start window across engine replacement and never auto-resumes paused rows', async () => {
+  it('holds a stale queued snapshot after a failed probing write and an inconclusive process check', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout'] });
+    try {
+      const first = run([queuedJob()]);
+      first.store.failing = true;
+      await first.host.start();
+      expect(starts()).toEqual(['start:v1']);
+      expect(first.saveStates.at(-1)).toContain('disk full');
+      const disk = saved(first.store);
+      expect(disk.jobs[0]?.state).toBe('queued');
+
+      // Simulate a crash before the retry, with the first writer still unaccounted for.
+      const next = run(disk.jobs, { autoResumeOnStart: true });
+      next.control.strays = false;
+      await next.host.start();
+      await flush();
+      const q = next.host.queue()!;
+      expect(starts()).toEqual(['start:v1']);
+      expect(q.snapshot().jobs[0]).toMatchObject({ state: 'paused', interrupted: true });
+      expect(saved(next.store).jobs[0]).toMatchObject({ state: 'paused', interrupted: true });
+      expect(await q.job('v1', 'resume')).toMatchObject({ ok: false, code: 'cutOff' });
+      expect(await q.job('v1', 'cancel')).toMatchObject({ ok: false, code: 'cutOff' });
+      q.setSettings(makeSettings());
+      q.confirmStraysGone();
+      expect(starts()).toEqual(['start:v1']);
+      await Promise.all([q.job('v1', 'resume'), q.job('v1', 'resume')]);
+      expect(starts()).toEqual(['start:v1', 'start:v1']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([false, true])('preserves a closed start window across engine replacement with straysCleared=%s', async cleared => {
     vi.useFakeTimers({ toFake: ['Date'] });
     try {
       vi.setSystemTime(new Date(2026, 0, 12, 21, 59));
@@ -219,21 +251,27 @@ describe('queueLifecycle with a real Queue and Store (F2)', () => {
         { ...queuedJob('manual'), state: 'paused' },
         { ...queuedJob('cut-off'), state: 'paused', interrupted: true },
       ], { startWindow: { startMinute: 1320, endMinute: 360 }, autoResumeOnStart: true });
-      r.control.strays = false;
+      r.control.strays = cleared;
       r.control.trayFailures = 1;
       await r.host.start();
       expect(r.host.queue()).toBeNull();
       await r.host.retry();
       await flush();
       expect(starts()).toEqual([]);
-      expect(saved(r.store).jobs.map(j => j.state)).toEqual(['queued', 'paused', 'paused']);
+      expect(saved(r.store).jobs.map(j => j.state)).toEqual([cleared ? 'queued' : 'paused', 'paused', 'paused']);
       const queue = r.host.queue()!;
       vi.setSystemTime(new Date(2026, 0, 12, 22, 0));
       r.queues[0]!.refreshSchedule();
       expect(starts()).toEqual([]);
       queue.refreshSchedule();
+      if (!cleared) {
+        expect(starts()).toEqual([]);
+        expect(await queue.job('waiting', 'resume')).toMatchObject({ ok: false, code: 'cutOff' });
+        expect(await queue.job('cut-off', 'resume')).toMatchObject({ ok: false, code: 'cutOff' });
+        queue.confirmStraysGone();
+        await queue.job('waiting', 'resume');
+      }
       expect(starts()).toEqual(['start:waiting']);
-      expect(await queue.job('cut-off', 'resume')).toMatchObject({ ok: false, code: 'cutOff' });
       expect(queue.snapshot().jobs.map(j => j.state)).toEqual(['probing', 'paused', 'paused']);
     } finally {
       vi.useRealTimers();

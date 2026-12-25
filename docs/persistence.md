@@ -80,6 +80,10 @@ A failed `pairing.json` write keeps the change in memory and retries on the next
   Older files load unchanged. Older builds drop this optional field on save.
   To roll back, use the earlier build. Only the recorded media size is lost.
 - A job saved in an active state (`probing`, `downloading`, `merging`) loads as `paused` with `interrupted: true`.
+- If startup cannot confirm the old writers stopped, the queue also holds restored `queued` rows
+  as interrupted. An admission save may have failed after the queued snapshot. Durable reservations
+  remain relevant across failed cancels and replacements. See [queue rules](business-rules/job-lifecycle.md#queue-rules).
+  The JSON version and keys are unchanged. Atomic saves finish every UTF-8 byte before flushing and renaming.
 - A3 (M1) added three `Job` fields: `referer`, `userAgent` and `oneShotLogin`. An absent key loads as `null`, `null` and
   `false`. A Referer or User-Agent that is not valid loads as `null`. A non-boolean `oneShotLogin` makes the file
   invalid, so it is set aside. `version` stays 1, and an older build loads the file and drops the three keys on its next

@@ -27,24 +27,37 @@ Fetchly sends `split=1` and `max-connection-per-server=1` for that job. This avo
 parallel full-body requests to servers that ignored the range. Other transfers retain their
 own limits. The number of simultaneous files is a separate queue setting.
 
-`aria2.addUri` receives `win32.resolve(job.dir)` as `dir` and the stored file name as `out`
-(`src/main/engines/file.ts`). Resolving first keeps aria2 from creating a folder that a later `..` removes.
-The start check rejects `${` in the folder before aria2 can substitute it. The call adds `referer` and
-`user-agent` when sendable. The `header` option is never set, and no cookies are sent.
+For resumable downloads, `aria2.addUri` receives `win32.resolve(job.dir)` as `dir` and the stored file name
+as `out`. Resolving first keeps aria2 from creating a folder that a later `..` removes. The start check rejects
+`${` in the folder and output name before aria2 can substitute it. The call adds `referer` and `user-agent` when
+sendable. The `header` option is never set, and no cookies are sent.
+
+Non-resumable jobs also send `always-resume=false`. Each attempt reserves a new directory named
+`.fetchly-<random>` under the resolved destination and an empty `payload.part` with exclusive creation.
+These become `dir` and `out`. Fetchly records their volume IDs, file IDs and creation times before calling
+aria2. This also covers a probe with a known length followed by a GET without a length. A pre-existing final
+payload or `.aria2` file, including an older version's partial, gives "file already exists". Move the pair
+aside before retrying. A volume without hard links fails the preflight with "cannot write to folder".
 
 Only plain HTTP(S): `--follow-torrent=false --follow-metalink=false`, DHT, DHT6, local peer discovery and peer
 exchange off, `--seed-time=0`. A link to a `.torrent` or metalink is saved as a file, never followed.
 
-A `complete` result triggers a check in the resolved folder passed to `addUri`. Fetchly requires a listed
-regular file by `lstat`, preferring the exact name. A case variant requires matching nonzero volume and file IDs
-for both regular files. The listed spelling is marked. Failed proof ends the job with `finished without a file`
-and no retry or mark. RPC result cleanup still runs. This check occurs after the download. See `TODO.md`
-for the separate restored-name risk before Resume.
+A `complete` result requires a listed regular file in the directory passed to `addUri`. A resumable transfer
+prefers the exact name. A case variant requires matching nonzero volume and file IDs for both regular files.
+
+For a staged transfer the directory and payload must still have their original identities. Positive completion
+counters must match the actual size. A chunked response can report both counters as zero. Fetchly checks for
+a conflicting final control file, creates a hard link to the requested name without overwriting any existing
+entry, and verifies the linked file before removing its private copy. A conflict, a failed link or a failed
+identity or size check preserves the staged data and ends the attempt without automatic retry. The queue
+marks only a verified completion with the download's source URL.
 
 ## Errors, retries and restart
 
-- Fetchly checks that the `addUri` response is JSON-RPC 2.0 with the matching request ID and exactly one
-  result or error. A usable GID has 16 hexadecimal digits and is nonzero. An explicit valid RPC refusal
+- For `addUri`, `remove` and `tellStatus`, Fetchly checks JSON-RPC 2.0, the matching request ID and
+  exactly one result or error. A removal must return the requested GID. A status must carry that GID
+  and string fields. Ambiguous replies cannot authorize cleanup or publication.
+  A usable GID has 16 hexadecimal digits and is nonzero. An explicit valid RPC refusal
   follows the existing retry policy. For known transfers, a fixed set of error codes is final.
   Retryable failures wait 5 s, 20 s and 60 s for up to three retries.
 - If the add reply is lost or ambiguous, the daemon may already be writing. The job holds its name
@@ -52,19 +65,30 @@ for the separate restored-name risk before Resume.
   no second add, status query or rate change. Pause and Cancel cannot confirm a stop while the daemon
   is alive. Both files remain in place. Quitting leaves the job interrupted if the stop is unconfirmed.
   This state can last until the daemon exits. Confirmed exit permits a pending stop or a retry.
-- Retries resume from the `.aria2` control file next to the download. A late aria2 answer never releases a job
-  that was restarted, and a job is never added to aria2 twice.
+- Resumable jobs continue from the `.aria2` control file next to the download. Non-resumable attempts start
+  from zero in a fresh directory. A confirmed failure or removal allows cleanup of the matching stage.
+  A locked control file keeps the payload too. Stop retries locked cleanup for up to half a second, then
+  another start or Cancel can retry it. Cleanup never recursively removes directories.
+- A daemon exit or lost result can leave an already complete payload in a stage. Fetchly preserves it when
+  completion is uncertain. This also applies after an app crash. Inspect `.fetchly-<random>/payload.part`
+  in the destination before manual recovery. A late answer from an old attempt cannot publish or remove
+  another attempt's files.
 - No automatic daemon restart. When aria2 fails, the `engine` banner offers a retry, which runs
   `EngineHost.retry()` (single-flight); `FileEngine.attach` releases the tracked jobs with a retryable error.
 
 ## Stop
 
-Pause runs `forcePause`, then `remove`; partial files are kept. At quit the daemon gets `aria2.shutdown`, then
-`child.kill()`, inside the 5 s quit budget. On cancel, `discard` waits for the stop and skips all folder reads and
-deletions if the stored folder fails `isFixedDir`. Otherwise one listing serves both names. Only a verified
-regular `.aria2` control file permits cleanup. Fetchly attempts to remove it first and checks the payload
-independently by the same rules as completion. An unlisted short alias cannot authorize either deletion.
-A listing or removal failure after a confirmed stop does not fail Cancel.
+Pause runs `forcePause`, then `remove`. A refused removal of a staged transfer can mean completion won
+the race. Fetchly requests the final status and resumes monitoring if the outcome is still unknown. A proven
+completion wins over a simultaneous Pause or Cancel. During Quit the queue still marks and saves such a
+completion, even after it has saved the interrupted snapshot. The daemon receives `aria2.shutdown`, then
+`child.kill()`, within the 5 s quit budget.
+
+Cancel waits for a confirmed stop. Non-resumable cleanup never deletes either final name. Resumable cleanup
+skips all folder reads and deletions if the stored folder fails `isFixedDir`. Otherwise one listing serves
+both names. Only a verified regular `.aria2` control file permits cleanup. Fetchly attempts to remove it first
+and checks the payload independently by the same rules as completion. An unlisted short alias cannot authorize
+either deletion. A listing or removal failure after a confirmed stop does not fail Cancel.
 
 ## Logging
 

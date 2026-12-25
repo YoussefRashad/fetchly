@@ -2,7 +2,7 @@ import { ChecksumMismatch, InstallVerificationError } from '../src/main/binaries
 import { ERROR_TEXT } from '../src/shared/errors';
 import { cookie } from './logins/fixtures';
 import { existsSync, lstatSync, statSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync, writeSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { testScratch } from './testScratch';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { toolReason } from '../src/main/appReason';
@@ -148,7 +148,7 @@ const request = (over: Partial<AddRequest> = {}): AddRequest => ({
 });
 
 beforeEach(() => {
-  dir = mkdtempSync(join(tmpdir(), 'fetchly-ipc-'));
+  dir = testScratch('ipc');
   ipcServer = makeIpcServerFixture();
   added = [];
   verbs = [];
@@ -175,7 +175,6 @@ beforeEach(() => {
 });
 
 describe('Smart Folder and Scheduler settings', () => {
-  afterEach(() => rmSync(dir, { recursive: true, force: true }));
   const daily = { startMinute: 1380, endMinute: 240 };
   const speed = { ...daily, capKbps: 2048 };
   const rule = (target: string) => ({ enabled: true, kind: 'extension' as const, value: 'zip', dir: target });
@@ -288,7 +287,6 @@ describe('Smart Folder write access', () => {
   afterEach(() => {
     vi.mocked(openSync).mockReset();
     vi.mocked(writeSync).mockReset();
-    rmSync(dir, { recursive: true, force: true });
   });
   const host = () => ({ enabled: true, kind: 'host' as const, value: 'example.com', dir });
   const suggested = { mode: 'suggested', confirmed: true } as const;
@@ -355,7 +353,6 @@ describe('Smart Folder write access', () => {
 describe('Smart Folders at Add', () => {
   afterEach(() => {
     vi.mocked(readdirSync).mockReset();
-    rmSync(dir, { recursive: true, force: true });
   });
   const suggested = { mode: 'suggested', confirmed: true } as const;
   const choose = { ok: false, code: 'chooseFolder' };
@@ -1303,10 +1300,7 @@ describe('what add accepts loads again from disk', () => {
   let dataDir: string;
 
   beforeEach(() => {
-    dataDir = mkdtempSync(join(tmpdir(), 'fetchly-ipc-data-'));
-  });
-  afterEach(() => {
-    rmSync(dataDir, { recursive: true, force: true });
+    dataDir = testScratch('ipc-data');
   });
 
   const hostile = `CON ${'x'.repeat(500)}. `;
@@ -1381,10 +1375,7 @@ describe('add refuses an array with a hole and leaves the real queue and its fil
   let dataDir: string;
 
   beforeEach(() => {
-    dataDir = mkdtempSync(join(tmpdir(), 'fetchly-ipc-data-'));
-  });
-  afterEach(() => {
-    rmSync(dataDir, { recursive: true, force: true });
+    dataDir = testScratch('ipc-data');
   });
 
   const CASES: [string, () => AddRequest, unknown][] = [
@@ -1795,8 +1786,10 @@ function withExtra(base: Record<string, unknown>, make: (q: Record<string, unkno
 const QUALITY_ROWS = KINDS.flatMap(([kind, base, declared]) => EXTRAS.map(([extra, make]) => [kind, extra, base, make, declared] as const));
 
 describe('job and group results (9.3)', () => {
-  const JOB_VERBS_ALL: JobVerb[] = ['pause', 'resume', 'cancel', 'retry', 'remove', 'removeWithFile'];
-  const GROUP_VERBS_ALL: GroupVerb[] = ['pause', 'resume', 'cancel'];
+  const groupCases = { pause: true, resume: true, cancel: true, retry: true } satisfies Record<GroupVerb, true>;
+  const jobCases = { ...groupCases, remove: true, removeWithFile: true } satisfies Record<JobVerb, true>;
+  const GROUP_VERBS_ALL = Object.keys(groupCases) as GroupVerb[];
+  const JOB_VERBS_ALL = Object.keys(jobCases) as JobVerb[];
 
   it('passes on why a verb failed', async () => {
     verbResult = { ok: false, error: 'x' };
@@ -2172,10 +2165,7 @@ describe('with the real handlers, Queue and Store (C1, C2, C3)', () => {
   let realData: string;
 
   beforeEach(() => {
-    realData = mkdtempSync(join(tmpdir(), 'fetchly-ipc-real-'));
-  });
-  afterEach(() => {
-    rmSync(realData, { recursive: true, force: true });
+    realData = testScratch('ipc-real');
   });
 
   function real(over: Partial<HandlerDeps> = {}) {
@@ -2711,10 +2701,7 @@ describe('a pasted-link add passes referer null, userAgent null and oneShotLogin
     let dataDir: string;
 
     beforeEach(() => {
-      dataDir = mkdtempSync(join(tmpdir(), 'fetchly-ipc-m1-'));
-    });
-    afterEach(() => {
-      rmSync(dataDir, { recursive: true, force: true });
+      dataDir = testScratch('ipc-m1');
     });
 
     it('stores null, null and false on a video, a file and every playlist item, and the saved file loads again', async () => {
@@ -2952,7 +2939,6 @@ describe('add with a handoffId (A3, M2)', () => {
   const withId = (handoffId: unknown, over: Partial<AddRequest> = {}): AddRequest => ({ ...request(over), handoffId }) as AddRequest;
 
   describe('A5-09 reserved download folder', () => {
-    afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
     function junctionTo(name: string) {
       // A junction must name the long path: os.tmpdir() can be an 8.3 short path (CI runners too), and a junction to a

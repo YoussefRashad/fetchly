@@ -1,8 +1,9 @@
-import { renameSync, existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { renameSync, existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { testScratch } from '../testScratch';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_SETTINGS, normalizeSettings, Store } from '../../src/main/jobs/store';
+import * as stateMachine from '../../src/main/jobs/state';
 import { normalizeSettings as normalizeSettingsOfValidate } from '../../src/main/jobs/validate';
 import type { Group } from '../../src/shared/types';
 import { makeA3Job, makeJob, makeSettings, unfixedFolders } from '../helpers';
@@ -11,7 +12,7 @@ let dir: string;
 const DOWNLOADS = 'C:\\Users\\me\\Downloads';
 
 beforeEach(() => {
-  dir = mkdtempSync(join(tmpdir(), 'fetchly-store-'));
+  dir = testScratch('store');
 });
 
 const group: Group = { id: 'g1', title: 'Course', url: 'https://example.com/list', dir: 'D:\\Dl\\Course', createdAt: 1 };
@@ -140,9 +141,16 @@ describe('Store', () => {
 
   it.each(['probing', 'downloading', 'merging'] as const)('loads a job saved as %s as paused and cut off', (state) => {
     const store = new Store(dir, DOWNLOADS);
-    store.saveSnapshot({ jobs: [makeJob({ state, speed: 900, eta: 12, bytesDone: 50 })], groups: [] });
-    const [job] = store.load().snapshot.jobs;
-    expect(job).toMatchObject({ state: 'paused', speed: 0, eta: null, bytesDone: 50, interrupted: true });
+    const running = makeJob({ state, speed: 900, eta: 12, bytesDone: 50 });
+    store.saveSnapshot({ jobs: [running], groups: [] });
+    const transition = vi.spyOn(stateMachine, 'transition');
+    try {
+      const [job] = store.load().snapshot.jobs;
+      expect(transition).toHaveBeenCalledWith(running, { type: 'interrupt' });
+      expect(job).toMatchObject({ state: 'paused', speed: 0, eta: null, bytesDone: 50, interrupted: true });
+    } finally {
+      transition.mockRestore();
+    }
   });
 
   it('keeps interrupted on a paused job across a load', () => {

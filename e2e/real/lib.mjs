@@ -1,30 +1,65 @@
 // Shared helpers for the real-app checks. Every path derives from the repository root or an
 // env var; nothing here touches the owner's real profile (%APPDATA%\fetchly).
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { execFile } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { join, relative, resolve, sep } from 'node:path';
+import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { _electron } from 'playwright-core';
+import { processQuery, profileProcesses } from './ownership.mjs';
+import { withScratch } from './scratch.mjs';
 
 export const ROOT = resolve(import.meta.dirname, '..', '..');
 export const E2E_DIR = process.env.FETCHLY_E2E_DIR ? resolve(process.env.FETCHLY_E2E_DIR) : join(ROOT, '.e2e-real');
 export const PROFILE = join(E2E_DIR, 'profile');
 export const BIN = join(PROFILE, 'bin');
 export const DOWNLOADS = join(E2E_DIR, 'downloads');
+const runDownloads = new AsyncLocalStorage();
+
+// Restarts share downloads within a run. A timed-out continuation must never fall back to the shared folder.
+export function withRunDownloads(run, idle, options) {
+  return withScratch(E2E_DIR, 'downloads', root => runDownloads.run(root, run), idle, options);
+}
+
+export function fixtureClip(name) {
+  const root = runDownloads.getStore();
+  if (!root) throw new Error('A fixture requires an active attempt');
+  if (name !== 'names-ar.mp4' && name !== 'clip.webm') throw new Error('Unknown fixture');
+  return join(root, name);
+}
+
+export async function profileBusy() {
+  const { apps, tools } = await inventory();
+  if (apps.length || LIVE.size) return 'app';
+  return tools.length ? 'tools' : null;
+}
+
+export async function scratchIdle() {
+  return (await profileBusy()) === null;
+}
 export const ELECTRON = process.env.FETCHLY_E2E_ELECTRON ?? join(ROOT, 'node_modules', 'electron', 'dist', 'electron.exe');
 export const HOOK = join(import.meta.dirname, 'hook.cjs');
 
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-/** A path as it may appear in results: relative to the repository, with forward slashes. */
-export function rel(p) {
-  if (typeof p !== 'string') return p;
-  const r = relative(ROOT, p);
-  return r.startsWith('..') ? p : r.split(sep).join('/');
+function inside(base, path) {
+  const r = relative(base, path);
+  return isAbsolute(r) || r === '..' || r.startsWith('..' + sep) ? null : r.split(sep).join('/');
 }
 
-/** Replaces every absolute path under the repository in a text with its relative form. */
+/** Keep repository-relative names and give external test runs a portable label. */
+export function rel(p) {
+  if (typeof p !== 'string') return p;
+  const scratchPath = inside(E2E_DIR, p);
+  if (scratchPath !== null) return scratchPath ? '.e2e-real/' + scratchPath : '.e2e-real';
+  return inside(ROOT, p) ?? p;
+}
+
+/** The tool may render the same scratch path with either separator. */
 export function scrub(text) {
   let out = String(text);
+  for (const slash of new Set([sep, '/'])) {
+    out = out.replaceAll(E2E_DIR.split(sep).join(slash) + slash, '.e2e-real/');
+  }
   for (const base of [ROOT, ROOT.split(sep).join('/')]) out = out.split(base + (base.includes('/') ? '/' : sep)).join('');
   return out;
 }
@@ -39,10 +74,36 @@ export const DEFAULT_SETTINGS = {
   subtitleLangs: [],
 };
 
-/** Writes settings.json into the scratch profile; downloadDir defaults to .e2e-real/downloads/<dir>. */
+// A quiet profile may still belong to someone else. Only claim a directory we created.
+export function ensureTestProfile() {
+  mkdirSync(E2E_DIR, { recursive: true });
+  let created = false;
+  try {
+    mkdirSync(PROFILE);
+    created = true;
+  } catch (error) {
+    if (error.code !== 'EEXIST') throw error;
+  }
+  const marker = join(PROFILE, '.fetchly-test-profile');
+  const stat = lstatSync(PROFILE, { bigint: true });
+  const id = ['fetchly-e2e-v1', stat.dev, stat.ino, stat.birthtimeNs].join(':');
+  if (stat.isDirectory() && stat.dev && stat.ino) {
+    if (created) writeFileSync(marker, id, { flag: 'wx' });
+    const info = lstatSync(marker, { throwIfNoEntry: false });
+    if (info?.isFile() && info.size === id.length && readFileSync(marker, 'utf8') === id) return;
+  }
+  throw new Error('Refusing an unowned test profile. Use a fresh FETCHLY_E2E_DIR.');
+}
+
+export function resetProfile() {
+  ensureTestProfile();
+  rmSync(PROFILE, { recursive: true });
+}
+
+/** Writes settings.json into the scratch profile; downloadDir is relative to the active run folder. */
 export function seedSettings(dir, overrides = {}) {
-  mkdirSync(PROFILE, { recursive: true });
-  const downloadDir = join(DOWNLOADS, dir);
+  ensureTestProfile();
+  const downloadDir = join(runDownloads.getStore() ?? DOWNLOADS, dir);
   mkdirSync(downloadDir, { recursive: true });
   const settings = { downloadDir, ...DEFAULT_SETTINGS, ...overrides };
   writeFileSync(join(PROFILE, 'settings.json'), JSON.stringify(settings, null, 2));
@@ -51,14 +112,17 @@ export function seedSettings(dir, overrides = {}) {
 
 /** Empties the download list of the scratch profile (jobs.json only). */
 export function clearJobs() {
+  ensureTestProfile();
   for (const f of ['jobs.json', 'jobs.json.tmp']) rmSync(join(PROFILE, f), { force: true });
 }
 
 /** A fresh, empty download folder for one check. */
 export function freshDownloadDir(dir) {
-  const p = join(DOWNLOADS, dir);
-  rmSync(p, { recursive: true, force: true });
-  mkdirSync(p, { recursive: true });
+  if (!/^[a-z0-9-]+$/iu.test(dir)) throw new Error('Invalid download label');
+  const parent = runDownloads.getStore() ?? DOWNLOADS;
+  mkdirSync(parent, { recursive: true });
+  const p = join(parent, dir);
+  mkdirSync(p); // Each attempt has a new root. Never erase an existing check directory.
   return p;
 }
 
@@ -70,12 +134,12 @@ export function toolsInstalled() {
  * Starts the built app on the scratch profile. Returns { app, page, pid, close }.
  * `confirm` answers window.confirm in the window (true = OK).
  */
-export async function launch({ confirm = true, env = undefined } = {}) {
+export async function launch({ confirm = true, env = undefined, failStrayCheck = false } = {}) {
   if (!existsSync(join(ROOT, 'out', 'main', 'index.js'))) throw new Error('out/ is missing: run npm run build first');
-  mkdirSync(PROFILE, { recursive: true });
+  ensureTestProfile();
   const app = await _electron.launch({
     executablePath: ELECTRON,
-    args: ['-r', HOOK, ROOT, `--user-data-dir=${PROFILE}`],
+    args: ['-r', HOOK, ROOT, `--user-data-dir=${PROFILE}`, ...(failStrayCheck ? ['--fetchly-e2e-fail-stray-check'] : [])],
     cwd: ROOT,
     timeout: 30000,
     ...(env ? { env } : {}),
@@ -83,15 +147,16 @@ export async function launch({ confirm = true, env = undefined } = {}) {
   const proc = app.process();
   const pid = proc.pid;
   const exited = new Promise((r) => proc.once('exit', (code) => r(code)));
+  const ctx = { app, pid, proc, exited, confirmAnswer: confirm, dialogs: [] };
+  LIVE.add(ctx);
+  void exited.then(() => LIVE.delete(ctx));
   const page = await app.firstWindow();
-  const ctx = { app, page, pid, proc, exited, confirmAnswer: confirm, dialogs: [] };
+  ctx.page = page;
   page.on('dialog', (d) => {
     ctx.dialogs.push({ type: d.type(), message: d.message(), answer: ctx.confirmAnswer });
     void (ctx.confirmAnswer ? d.accept() : d.dismiss()).catch(() => undefined);
   });
   ctx.close = () => quitApp(ctx);
-  LIVE.add(ctx);
-  void ctx.exited.then(() => LIVE.delete(ctx));
   return ctx;
 }
 
@@ -100,101 +165,57 @@ const LIVE = new Set();
 /** Quits every app this run started that is still running (the runner calls it after each check). */
 export async function closeAll() {
   for (const ctx of [...LIVE]) await quitApp(ctx).catch(() => undefined);
-  LIVE.clear();
 }
 
 /** The app's own quit path (the tray's Quit runs app.quit()), then waits for the process to end. */
 export async function quitApp(ctx, timeoutMs = 20000) {
-  if (ctx.proc.exitCode !== null && (await appProcesses()).length === 0) return true;
+  if (!LIVE.has(ctx)) return true;
   await ctx.app.evaluate(({ app }) => setTimeout(() => app.quit(), 0)).catch(() => undefined);
   const done = await Promise.race([ctx.exited.then(() => true), sleep(timeoutMs).then(() => false)]);
-  if (!done) {
-    // Our own Electron processes, by PID only.
-    for (const p of await appProcesses()) killPid(p.pid);
-    killPid(ctx.pid);
-    await Promise.race([ctx.exited, sleep(5000)]);
-  }
+  if (!done && LIVE.has(ctx)) await killApp(ctx);
   return done;
 }
 
-const ELECTRON_DIR = resolve(ELECTRON, '..');
-
-/**
- * Electron processes of this run: started from the repository's electron and with the scratch
- * profile on their command line. The process Playwright starts is a launcher; the app's real
- * main process (no --type=) is its child, and the GPU, utility and renderer processes are the
- * main's children.
- */
-export async function appProcesses() {
-  const needle = `--user-data-dir=${PROFILE}`.toLowerCase();
-  return (await processesUnder(ELECTRON_DIR)).filter((p) => p.name.toLowerCase() === 'electron.exe' && p.cmd.toLowerCase().includes(needle));
-}
-
-/** The app's real main process: an electron.exe of this run without --type= whose parent is the launcher. */
-export async function realMainPid(ctx) {
-  const mine = await appProcesses();
-  const main = mine.find((p) => p.ppid === ctx.pid && !/--type=/u.test(p.cmd)) ?? mine.find((p) => p.pid === ctx.pid && !/--type=/u.test(p.cmd));
-  return main ? main.pid : null;
-}
-
-/**
- * Ends the app's real main process by its PID, like "End task" in Task Manager, then the
- * launcher, and waits until no Electron process of this run is left. Never falls back to
- * Playwright's close: that is a clean quit, which saves the list as paused.
- */
+/** End only the connected Electron main, like "End task". The launcher exits with it.
+ * If the connection is lost, leave ambiguous processes and their scratch alone. */
 export async function killApp(ctx) {
+  if (!LIVE.has(ctx)) throw new Error('No live app handle');
   const t0 = Date.now();
-  const main = await realMainPid(ctx);
-  if (main === null) throw new Error(`no Electron main process found under launcher ${ctx.pid}`);
-  killPid(main);
-  killPid(ctx.pid);
-  const gone = await waitFor(async () => (await appProcesses()).length === 0, { timeout: 15000, interval: 300, what: 'the app processes to end' }).catch(() => false);
-  if (!gone) throw new Error(`Electron processes of this run still running 15 s after ending main ${main}`);
-  await Promise.race([ctx.exited, sleep(5000)]);
+  const main = await ctx.app.evaluate(() => globalThis.__e2e.crash());
+  const exited = await Promise.race([ctx.exited.then(() => true), sleep(15000).then(() => false)]);
+  if (!exited) throw new Error('Electron launcher still running after ending main');
+  await waitFor(async () => (await appProcesses()).length === 0, { timeout: 15000, interval: 300, what: 'the app processes to end' });
   return { code: `main ${main} ended`, ms: Date.now() - t0 };
 }
 
-/** Ends every Electron process of this run that is still running (by PID; the runner calls it after each check). */
-export async function killLeftoverApps() {
-  const left = await appProcesses();
-  for (const p of left.filter((x) => !/--type=/u.test(x.cmd))) killPid(p.pid);
-  await sleep(2000);
-  for (const p of await appProcesses()) killPid(p.pid);
-  return left;
-}
-
-/** Ends one process by PID (never by name). */
-export function killPid(pid) {
-  try {
-    process.kill(pid);
-    return true;
-  } catch {
-    return false;
+/** End only the daemon spawned by the connected app, through its original child handle. */
+export async function killDaemon(ctx) {
+  if (!LIVE.has(ctx) || !(await ctx.app.evaluate((_electron, exe) => globalThis.__e2e.stopDaemon(exe), join(BIN, 'aria2c.exe')))) {
+    throw new Error('No unique live daemon handle for this app');
   }
 }
 
-function powershell(command) {
+function powershell(command, env = process.env) {
   return new Promise((res, rej) => {
-    execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', command], { windowsHide: true, timeout: 30000, maxBuffer: 8 * 1024 * 1024 }, (err, stdout) =>
-      err ? rej(err) : res(stdout),
+    execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', command], { env, windowsHide: true, timeout: 30000, maxBuffer: 8 * 1024 * 1024 }, (err, stdout) =>
+      err ? rej(new Error('Process query failed')) : res(stdout),
     );
   });
 }
 
-/**
- * Processes whose executable sits under `dir` (case-insensitive prefix match on ExecutablePath).
- * `cmd` (the command line) is for in-process checks only; never print it whole (aria2's holds its RPC secret).
- */
-export async function processesUnder(dir) {
-  const prefix = dir.replace(/[\\/]+$/u, '') + '\\';
-  const out = await powershell(
-    `Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath } | Select-Object ProcessId,ParentProcessId,Name,ExecutablePath,CommandLine | ConvertTo-Json -Compress`,
-  );
-  const list = out.trim() === '' ? [] : [JSON.parse(out)].flat();
-  return list
-    .filter((p) => p.ExecutablePath.toLowerCase().startsWith(prefix.toLowerCase()))
-    .map((p) => ({ pid: p.ProcessId, ppid: p.ParentProcessId, name: p.Name, path: rel(p.ExecutablePath), cmd: p.CommandLine ?? '' }));
+async function inventory() {
+  const out = await powershell(processQuery, {
+    ...process.env, FETCHLY_CHECK_BIN: BIN + sep, FETCHLY_CHECK_EXE: basename(ELECTRON), FETCHLY_CHECK_PROFILE: PROFILE,
+  });
+  try {
+    return profileProcesses([JSON.parse(out)].flat(), process.pid, ELECTRON, PROFILE);
+  } catch {
+    throw new Error('Incomplete or ambiguous process inventory');
+  }
 }
+
+export const appProcesses = async () => (await inventory()).apps;
+export const toolProcesses = async () => (await inventory()).tools;
 
 /** Listening TCP ports and UDP endpoints owned by a PID. */
 export async function portsOf(pid) {
@@ -230,23 +251,6 @@ export async function bannersShown(page) {
 
 /** The temporary message banner (role=status), or null. */
 export const messageShown = (page) => page.evaluate(() => document.querySelector('p.banner[role=status] span')?.textContent ?? null);
-
-/** yt-dlp / ffmpeg / aria2c started from the scratch profile's tool folder. */
-export const toolProcesses = () => processesUnder(BIN);
-
-/** Ends a tool process of this run: only a PID whose executable is under the scratch bin folder. */
-export async function killToolPid(pid) {
-  const mine = await toolProcesses();
-  if (!mine.some((p) => p.pid === pid)) throw new Error(`refusing to kill PID ${pid}: not a tool from ${rel(BIN)}`);
-  return killPid(pid);
-}
-
-/** Ends every leftover tool process of this run (by PID, only from the scratch bin folder). */
-export async function killLeftoverTools() {
-  const left = await toolProcesses();
-  for (const p of left) killPid(p.pid);
-  return left;
-}
 
 /**
  * Calls the running aria2 daemon of this run over its JSON-RPC. The port and the per-run

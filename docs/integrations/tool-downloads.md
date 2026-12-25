@@ -64,9 +64,12 @@ A candidate found by the metadata check can turn out to be the installed build. 
 ## Windows Portable release contract
 
 `src/main/portableUpdates.ts` reads the latest stable release of `YoussefRashad/fetchly` on GitHub.
-Stable builds use numeric `X.Y.Z` and a matching `vX.Y.Z` or `X.Y.Z` tag. A locally installed `X.Y.Z-beta.N` can upgrade to the matching stable core or a higher version. Remote pre-releases are never offered. A newer release must contain one uploaded
+Stable builds use numeric `X.Y.Z` and a matching `vX.Y.Z` or `X.Y.Z` tag. A locally installed `X.Y.Z-beta.N` can upgrade to the matching stable core or a higher version. A newer stable release must contain one uploaded
 `Fetchly-X.Y.Z-portable-x64.exe` with a matching release URL, SHA-256 digest and size up to 512 MiB.
-After a 404 from the latest endpoint, an empty public list or a single public pre-release in the one-item response means no stable release is available. Unexpected or inconsistent metadata stays unverified.
+
+Beta 1 and Beta 2 users must check GitHub Releases manually for previews. Starting with Beta 3, an installed beta can announce a newer public beta and link to the releases page when no eligible stable release is available. Stable installations never announce previews. Fetchly never downloads or saves a pre-release.
+
+After a 404 from `/latest`, Fetchly checks up to ten public releases. An empty list or one containing only pre-releases confirms that no stable release is available. A beta ahead of the latest stable build also checks this list. The result is unknown if the list exceeds ten entries, contains malformed metadata, shows any stable release after a 404 or shows a stable release newer than the one reported by `/latest`. Only a verified release from `/latest` can enable a save.
 
 After native folder selection, the download has three minutes to complete. Fetchly checks size and digest,
 marks the file as downloaded from the Internet and creates the final name via a hard link without overwriting.

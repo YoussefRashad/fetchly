@@ -1,30 +1,31 @@
 // The checks of docs/manual-checklist-phase1.md that can be driven against the real app.
 // Each run() returns { status: 'pass' | 'fail', evidence } or throws (counted as fail).
 import { spawn } from 'node:child_process';
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
 import {
   BIN,
-  E2E_DIR,
   ELECTRON,
   PROFILE,
   ROOT,
   addUrl,
+  appProcesses,
   appStatus,
   aria2Rpc,
   bannersShown,
   clearJobs,
+  resetProfile,
   clickButton,
   confirmAdd,
   decodes,
+  fixtureClip,
   freshDownloadDir,
   hookState,
   jobButton,
   jobs,
   killApp,
-  killPid,
-  killToolPid,
+  killDaemon,
   launch,
   listFiles,
   localServer,
@@ -34,7 +35,7 @@ import {
   openSettings,
   pct,
   portsOf,
-  processesUnder,
+  profileBusy,
   readJson,
   rel,
   rowOf,
@@ -153,9 +154,7 @@ const base = {
   'names-ar': {
     title: 'Arabic file names and download marks on NTFS (local fixture)',
     async run() {
-      const serveDir = join(E2E_DIR, 'serve');
-      mkdirSync(serveDir, { recursive: true });
-      const clip = join(serveDir, 'names-ar.mp4');
+      const clip = fixtureClip('names-ar.mp4');
       await makeClip(clip, ['-f', 'lavfi', '-i', 'testsrc2=size=320x180:rate=15',
         '-f', 'lavfi', '-i', 'anullsrc=r=44100:cl=stereo', '-t', '2', '-c:v', 'libx264',
         '-preset', 'ultrafast', '-c:a', 'aac']);
@@ -166,7 +165,8 @@ const base = {
     title: 'clean profile + Install',
     timeoutMs: 20 * 60000,
     async run() {
-      rmSync(PROFILE, { recursive: true, force: true });
+      if (await profileBusy()) throw new Error('Cannot reset a busy scratch profile');
+      resetProfile();
       seedSettings('c1');
       const ctx = await launch();
       const { page } = ctx;
@@ -319,7 +319,7 @@ const base = {
       const hidden = await ctx.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isVisible());
       const second = spawn(ELECTRON, [ROOT, `--user-data-dir=${PROFILE}`], { cwd: ROOT, stdio: 'ignore', windowsHide: true });
       const code = await Promise.race([new Promise((r) => second.once('exit', (c) => r(c))), sleep(20000).then(() => 'still running')]);
-      if (code === 'still running') killPid(second.pid);
+      if (code === 'still running') second.kill();
       const after = await waitFor(
         () => ctx.app.evaluate(({ BrowserWindow }) => {
           const w = BrowserWindow.getAllWindows();
@@ -507,7 +507,7 @@ Object.assign(base, {
       await jobButton(ctx2.page, back, 'Resume');
       const low = await progressAfterResume(ctx2.page, job.id);
       const ok = oldLeft.length === 0 && low !== null && pausedPct !== null && low >= pausedPct - 2;
-      const ev = `at ${pct(at)}% killed the Electron main by PID (tools running: ${toolsBefore.map((p) => p.name).join(', ')}); left running after the kill: ${orphans.map((p) => p.name).join(', ') || 'none'}; after start: job "${back.state}" at ${pausedPct}% (interrupted=${back.interrupted}), old tool processes still running: ${oldLeft.length}; after Resume the lowest share was ${low}%`;
+      const ev = `at ${pct(at)}% ended the connected Electron main (tools running: ${toolsBefore.map((p) => p.name).join(', ')}); left running after the kill: ${orphans.map((p) => p.name).join(', ') || 'none'}; after start: job "${back.state}" at ${pausedPct}% (interrupted=${back.interrupted}), old tool processes still running: ${oldLeft.length}; after Resume the lowest share was ${low}%`;
       return ok ? pass(ev) : fail(ev);
     },
   },
@@ -625,6 +625,26 @@ async function selectEntries(page, indexes) {
 const bannerButton = (page, id) => page.locator(`p.banner-${id} button`);
 const hasBanner = async (page, id) => (await bannersShown(page)).some((b) => b.id === id);
 
+// A ready app must have exactly one tool before Resume: its own current daemon.
+// Never infer an old writer's absence from its name, a prior PID list or a timer.
+async function requireNoPreviousWriter(ctx, inspect = toolProcesses) {
+  const tools = await inspect();
+  const [tool] = tools;
+  if (tools.length !== 1 || tool.name.toLowerCase() !== 'aria2c.exe' ||
+      !(await ctx.app.evaluate((_electron, { exe, pid, ppid }) => globalThis.__e2e.ownsDaemon(exe, pid, ppid),
+        { exe: join(BIN, 'aria2c.exe'), pid: tool.pid, ppid: tool.ppid }))) {
+    throw new Error('Previous writer shutdown not verified');
+  }
+}
+
+export async function confirmAfterCutOff(ctx, jobId, inspect = toolProcesses) {
+  await requireNoPreviousWriter(ctx, inspect);
+  const refused = await ctx.page.evaluate(id => window.fetchly.job(id, 'resume'), jobId);
+  if (refused.ok !== false || refused.code !== 'cutOff') throw new Error('Expected a cut-off refusal over IPC');
+  await requireNoPreviousWriter(ctx, inspect);
+  await bannerButton(ctx.page, 'cutOff').click();
+}
+
 /** Bytes per second over `ms`, from the jobs' own byte counts (per job and in total). */
 async function rate(page, ids, ms) {
   const a = await jobs(page);
@@ -695,15 +715,15 @@ Object.assign(base, {
   29: {
     title: 'end aria2c during a file download, Retry',
     async run() {
-      const { page } = await open('c29', { speedLimitKbps: 3000 });
+      const ctx = await open('c29', { speedLimitKbps: 3000 });
+      const { page } = ctx;
       const file = await addOne(page, URLS.largeFile);
       const video = await addOne(page, URLS.longVideo, 'max:720');
       await waitFor(async () => (await jobs(page)).filter((j) => j.state === 'downloading' && j.bytesDone > 0).length === 2, { timeout: 120000, what: 'both downloading' });
       // Far enough in that a restart from 0 (at most 3 MB/s here) is told apart from a continuation.
       await waitJob(page, (j) => j.id === file.id && j.bytesDone >= 20 * 1048576, { timeout: 120000, what: 'the file at 20 MB' });
       const fileBefore = (await jobs(page)).find((j) => j.id === file.id);
-      const [aria] = await toolsBy('aria2c.exe');
-      await killToolPid(aria.pid);
+      await killDaemon(ctx);
       await waitFor(() => hasBanner(page, 'engine'), { timeout: 30000, what: 'the engine banner' });
       const banner = (await bannersShown(page)).find((b) => b.id === 'engine').text;
       const vr = await rate(page, [video.id], 5000);
@@ -727,7 +747,7 @@ Object.assign(base, {
       const last = (await jobs(page)).find((x) => x.id === file.id);
       const continued = f !== null && last.bytesDone >= fileBefore.bytesDone * 0.9;
       const ok = bannerGone && (vr.per[video.id] ?? 0) > 0 && continued;
-      const ev = `file at ${mb(fileBefore.bytesDone)} and a video running (3000 KB/s limit); ended aria2c by PID; banner: "${banner}"; video kept going at ${kbs(vr.per[video.id])}; file job during the outage: ${fileDuring.state}${fileDuring.reason ? ` (${fileDuring.reason})` : ''}; banner Retry -> banner ${bannerGone ? 'gone' : 'still shown'}; file job then ${stateAfterBannerRetry}; ${verb ? `pressed its own ${verb}` : 'no button needed (it retries by itself)'}; once running again it reported: ${samples.filter((s, i) => s !== samples[i - 1]).join(' -> ') || 'nothing'}; 4 s later ${mb(last.bytesDone)} (${continued ? 'continued' : 'not continued'} from ${mb(fileBefore.bytesDone)})`;
+      const ev = `file at ${mb(fileBefore.bytesDone)} and a video running (3000 KB/s limit); ended aria2c through its child handle; banner: "${banner}"; video kept going at ${kbs(vr.per[video.id])}; file job during the outage: ${fileDuring.state}${fileDuring.reason ? ` (${fileDuring.reason})` : ''}; banner Retry -> banner ${bannerGone ? 'gone' : 'still shown'}; file job then ${stateAfterBannerRetry}; ${verb ? `pressed its own ${verb}` : 'no button needed (it retries by itself)'}; once running again it reported: ${samples.filter((s, i) => s !== samples[i - 1]).join(' -> ') || 'nothing'}; 4 s later ${mb(last.bytesDone)} (${continued ? 'continued' : 'not continued'} from ${mb(fileBefore.bytesDone)})`;
       return ok ? pass(ev) : fail(ev);
     },
   },
@@ -736,9 +756,9 @@ Object.assign(base, {
     title: 'aria2c ended and not restarted: queued file downloads',
     timeoutMs: 12 * 60000,
     async run() {
-      const { page } = await open('c30');
-      const [aria] = await toolsBy('aria2c.exe');
-      await killToolPid(aria.pid);
+      const ctx = await open('c30');
+      const { page } = ctx;
+      await killDaemon(ctx);
       await waitFor(() => hasBanner(page, 'engine'), { timeout: 30000, what: 'the engine banner' });
       const job = await addOne(page, URLS.trailerFile);
       const t0 = Date.now();
@@ -759,7 +779,7 @@ Object.assign(base, {
       if (afterBanner.state === 'failed') await jobButton(page, afterBanner, 'Retry');
       const final = await waitJob(page, ended(job.id), { timeout: 5 * 60000, what: 'the retried download' }).catch(() => null);
       const ok = end.state === 'failed' && bannerGone && afterBanner.state === 'failed' && final?.state === 'done';
-      const ev = `aria2c ended by PID, banner shown; a file added then went through: ${[...states].join(' -> ')}; ended "${end.state}" after ${failSec}s; banner Retry -> banner ${bannerGone ? 'gone' : 'still shown'}; the job stayed "${afterBanner.state}"; after its own Retry: ${final ? final.state : 'did not end'}`;
+      const ev = `aria2c ended through its child handle, banner shown; a file added then went through: ${[...states].join(' -> ')}; ended "${end.state}" after ${failSec}s; banner Retry -> banner ${bannerGone ? 'gone' : 'still shown'}; the job stayed "${afterBanner.state}"; after its own Retry: ${final ? final.state : 'did not end'}`;
       return ok ? pass(ev) : fail(ev);
     },
   },
@@ -826,44 +846,46 @@ Object.assign(base, {
     async run() {
       const ctx = await open('c32');
       const job = await addOne(ctx.page, URLS.longVideo, 'max:720');
-      await untilPct(ctx.page, job.id, 5);
+      const first = await untilPct(ctx.page, job.id, 5);
+      if (first.state !== 'downloading') return fail('First download ended before the crash');
       await killApp(ctx);
-      // First run: a normal start.
-      const ctx2 = await open('c32', {}, { keepJobs: true, freshDir: false });
-      const j2 = (await jobs(ctx2.page)).find((j) => j.id === job.id);
-      const old = (await toolProcesses()).filter((p) => p.name !== 'aria2c.exe');
+      // Restart on exactly the same saved queue and settings.
+      const ctx2 = await launch();
+      await waitForShell(ctx2.page);
+      await waitReady(ctx2.page);
+      const j2 = (await jobs(ctx2.page)).find(j => j.id === job.id);
+      if (j2?.state !== 'paused' || j2.interrupted) return fail('Normal restart did not release the paused job');
+      await requireNoPreviousWriter(ctx2);
       await jobButton(ctx2.page, j2, 'Resume');
-      const firstOk = (await progressAfterResume(ctx2.page, job.id)) !== null;
+      if ((await progressAfterResume(ctx2.page, job.id)) === null) return fail('Normal restart did not resume');
       const beforeKill2 = await untilPct(ctx2.page, job.id, (pct(j2) ?? 0) + 2);
+      if (beforeKill2.state !== 'downloading') return fail('Second download ended before the crash');
       await sleep(6000); // past the app's 5 s progress save
-      const savedRunning = readJson(join(PROFILE, 'jobs.json'), { jobs: [] }).jobs?.find((j) => j.id === job.id);
-      const windowRunning = (await jobs(ctx2.page)).find((j) => j.id === job.id);
-      const kill2 = await killApp(ctx2);
-      const toolsAfterKill2 = await toolProcesses();
-      await sleep(3000);
-      const saved3s = readJson(join(PROFILE, 'jobs.json'), { jobs: [] }).jobs?.find((j) => j.id === job.id);
-      const saved = readJson(join(PROFILE, 'jobs.json'), { jobs: [] }).jobs?.find((j) => j.id === job.id);
-      // Second run: PATH without PowerShell, so the leftover-process check cannot run (the app's own environment only).
-      const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => k.toLowerCase() !== 'path'));
-      env.PATH = join(ROOT, 'node_modules', 'electron', 'dist');
-      seedSettings('c32');
-      const ctx3 = await launch({ env });
+      const saved = readJson(join(PROFILE, 'jobs.json'), { jobs: [] }).jobs?.find(j => j.id === job.id);
+      const current = (await jobs(ctx2.page)).find(j => j.id === job.id);
+      if (saved?.state !== 'downloading' || current?.state !== 'downloading') return fail('No active saved download before the second crash');
+      await killApp(ctx2);
+
+      // The test hook reports one successful sweep as a failure. Require proof
+      // that the fault actually fired before exercising the confirmation path.
+      const ctx3 = await launch({ failStrayCheck: true });
       await waitForShell(ctx3.page);
-      await waitFor(async () => ['ready', 'error'].includes((await appStatus(ctx3.page)).engine.state), { timeout: 90000, what: 'the engine start' });
-      await waitFor(() => hasBanner(ctx3.page, 'cutOff'), { timeout: 30000, what: 'the cut-off banner' }).catch(() => undefined);
-      const cut = (await bannersShown(ctx3.page)).find((b) => b.id === 'cutOff');
-      const j3 = (await jobs(ctx3.page)).find((j) => j.id === job.id);
-      const resumeButton = await rowOf(ctx3.page, j3).getByRole('button', { name: 'Resume', exact: true }).count();
-      const refused = await ctx3.page.evaluate((id) => window.fetchly.job(id, 'resume'), job.id);
-      if (cut) await bannerButton(ctx3.page, 'cutOff').click();
-      await sleep(1500);
-      const j3b = (await jobs(ctx3.page)).find((j) => j.id === job.id);
-      const resumeAfter = await rowOf(ctx3.page, j3b).getByRole('button', { name: 'Resume', exact: true }).count();
-      if (resumeAfter) await jobButton(ctx3.page, j3b, 'Resume');
-      const secondProgress = resumeAfter ? await progressAfterResume(ctx3.page, job.id) : null;
-      const ok = old.length === 0 && firstOk && cut !== undefined && j3.interrupted && resumeButton === 0 && !refused.ok && resumeAfter === 1 && secondProgress !== null;
-      const ev = `first run: after the kill and a normal start, old yt-dlp/ffmpeg left: ${old.length}; Resume ${firstOk ? 'continued' : 'did not continue'}. Second run (6 s after ${beforeKill2.state} ${pct(beforeKill2)}% the window showed "${windowRunning?.state}" ${pct(windowRunning ?? {})}% while jobs.json held "${savedRunning?.state}" ${savedRunning ? pct(savedRunning) : '?'}%; killed then (main ended with code ${kill2.code} after ${kill2.ms} ms; tools still running right after: ${toolsAfterKill2.map((p) => p.name).join(', ') || 'none'}); jobs.json after the kill held "${saved?.state}", 3 s later "${saved3s?.state}"; started with PowerShell off PATH): cut-off banner ${cut ? 'shown' : 'not shown'}; job interrupted=${j3.interrupted}; Resume button shown: ${resumeButton > 0}; resume over IPC -> ${refused.ok ? 'accepted' : `refused: "${refused.error}"`}; "They are gone" (window.confirm answered OK by the stub) -> Resume button ${resumeAfter ? 'back' : 'still missing'}${resumeAfter ? `, resumed at ${secondProgress}%` : ''}`;
-      return ok ? pass(ev) : fail(ev);
+      await waitReady(ctx3.page);
+      if (!(await ctx3.app.evaluate(() => globalThis.__e2e.strayFailureInjected))) return fail('Stray check fault did not fire');
+      await waitFor(() => hasBanner(ctx3.page, 'cutOff'), { timeout: 30000, what: 'the cut-off banner' });
+      const j3 = (await jobs(ctx3.page)).find(j => j.id === job.id);
+      if (j3?.state !== 'paused' || !j3.interrupted) return fail('Cut-off job was not held');
+      const resumeButton = rowOf(ctx3.page, j3).getByRole('button', { name: 'Resume', exact: true });
+      if (await resumeButton.count()) return fail('Resume visible before cut-off confirmation');
+      await confirmAfterCutOff(ctx3, job.id);
+      const released = await waitJob(ctx3.page, j => j.id === job.id && !j.interrupted && j.state === 'paused',
+        { timeout: 15000, what: 'confirmation to release the paused job' });
+      await resumeButton.waitFor({ state: 'visible', timeout: 15000 });
+      await requireNoPreviousWriter(ctx3);
+      await jobButton(ctx3.page, released, 'Resume');
+      const secondProgress = await progressAfterResume(ctx3.page, job.id);
+      if (secondProgress === null) return fail('No progress after confirmation');
+      return pass(`Normal restart cleared previous writers and resumed. Injected a lost cleanup result at ${pct(current)}%. Cut-off banner shown, Resume hidden and IPC refused with cutOff. Fresh inventory confirmed only the current daemon before "They are gone". Resume continued at ${secondProgress}%.`);
     },
   },
 
@@ -1239,7 +1261,7 @@ Object.assign(base, {
       const code = await quitByTray(ctx);
       await sleep(1500);
       const leftTools = await toolProcesses();
-      const leftElectron = await processesUnder(join(ROOT, 'node_modules', 'electron', 'dist'));
+      const leftElectron = await appProcesses();
       // Part two: Quit while "finishing…".
       const ctx2 = await open('c20b');
       const job = await addOne(ctx2.page, URLS.longVideo, 'max:720');
@@ -1472,9 +1494,7 @@ Object.assign(base, {
   26: {
     title: '"Always save as mp4" with a webm-only source (local page)',
     async run() {
-      const serveDir = join(E2E_DIR, 'serve');
-      mkdirSync(serveDir, { recursive: true });
-      const clip = join(serveDir, 'clip.webm');
+      const clip = fixtureClip('clip.webm');
       // A clip made here (test pattern + tone), VP9/Opus in webm: no mp4 exists at the source.
       await makeClip(clip, ['-f', 'lavfi', '-i', 'testsrc=size=640x360:rate=25', '-f', 'lavfi', '-i', 'sine=frequency=440', '-t', '8', '-c:v', 'libvpx-vp9', '-b:v', '300k', '-c:a', 'libopus', '-shortest']);
       const srcInfo = await mediaInfo(clip);
@@ -1596,8 +1616,8 @@ for (const id of ALL_IDS) {
   else CHECKS[id] = { notRun: 'not automated by this driver yet' };
 }
 
-/** Order for `all`: cheap checks first, then by cost. */
+/** Order for `all`: install on a clean profile first, then cheap checks before expensive ones. */
 export const ORDER = [
-  '2', '13', '15', '12', '45', '48', '24', '1', '3', '5', '11', '8', '9', '10', '21', '22', '23', '33', '34', '29', '28a', '28b', '30', '32', '18', '17', '6', '16', '37', '4', '39', '25', '27', '35', '44', '46', '47', '19', '40', '36', '26', 'names-ar', '7', '20',
+  '1', '2', '13', '15', '12', '45', '48', '24', '3', '5', '11', '8', '9', '10', '21', '22', '23', '33', '34', '29', '28a', '28b', '30', '32', '18', '17', '6', '16', '37', '4', '39', '25', '27', '35', '44', '46', '47', '19', '40', '36', '26', 'names-ar', '7', '20',
   '14', '31', '38', '41', '42', '43',
 ];

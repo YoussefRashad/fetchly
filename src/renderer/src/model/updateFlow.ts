@@ -2,7 +2,7 @@ import type { FetchlyApi, MaintenanceResult, PortableResult } from '../../../sha
 
 export type UpdatePhase = 'checking' | 'updating' | 'saving';
 type Message = MaintenanceResult | PortableResult | 'unknown' | 'partial';
-export interface UpdateOutcome { available: boolean; messages: Message[] }
+export interface UpdateOutcome { available: boolean; messages: Message[]; preview?: string }
 type Api = Pick<FetchlyApi, 'checkUpdates' | 'downloadPortable' | 'updateComponents'>;
 
 /** One user gesture. Each offer is consumed at most once, even on a lost reply. */
@@ -35,6 +35,7 @@ export async function applyUpdates(api: Api, phase: (step: UpdatePhase) => void)
   if (incomplete || portable.state === 'unknown') {
     messages.add(promoted ? 'partial' : 'unknown');
   }
-  if (!messages.size) messages.add(promoted ? 'updated' : 'current');
-  return { available, messages: [...messages].reverse() };
+  const preview = portable.state === 'preview' ? portable.version : undefined;
+  if (!messages.size && (promoted || !preview)) messages.add(promoted ? 'updated' : 'current');
+  return { available: available || !!preview, messages: [...messages].reverse(), ...(preview && { preview }) };
 }

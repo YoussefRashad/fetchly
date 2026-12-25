@@ -27,6 +27,7 @@ const EN = {
   downloadsNotice: 'Windows couldn’t locate the Downloads folder. Choose a folder in Settings or when adding a download.',
   listUnavailable: 'Fetchly could not safely open your download list. It was left unchanged. Check folder access, then reopen Fetchly.',
   settingsUnavailable: 'Fetchly could not read your settings. No downloads started. Check folder access, then reopen Fetchly.',
+  startupFailed: 'Fetchly could not open its window or system tray icon. The app will close. Try opening it again.',
   corruptNotice: (path: string) => `The saved download list could not be read and was set aside as ${path}. The list starts empty.`,
   /** The pairing file could not be read: `aside` is where it went, null when it could not be moved. */
   pairingNotice: (aside: string | null) =>
@@ -65,6 +66,7 @@ const AR: ShellStrings = {
   downloadsNotice: 'تعذّر على ويندوز تحديد مجلد التنزيلات. اختر مجلدًا في الإعدادات أو عند إضافة تنزيل.',
   listUnavailable: 'تعذّر فتح قائمة التنزيلات بأمان. لم تتغير القائمة. تحقّق من صلاحيات المجلد ثم أعد فتح Fetchly.',
   settingsUnavailable: 'تعذّرت قراءة الإعدادات. لم تبدأ أي تنزيلات. تحقّق من صلاحيات المجلد ثم أعد فتح Fetchly.',
+  startupFailed: 'تعذّر فتح نافذة Fetchly أو إظهار أيقونته في شريط المهام. سيُغلق التطبيق. حاول فتحه من جديد.',
   corruptNotice: (path) => `تعذّرت قراءة قائمة التنزيلات المحفوظة، فنُقلت جانبًا باسم ${fsi(path)}. تبدأ القائمة فارغة.`,
   pairingNotice: (aside) =>
     aside === null

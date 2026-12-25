@@ -18,6 +18,22 @@ it.each(['empty', 'current', 'unknown'] as const)('never downloads on a %s resul
   expect(api.downloadPortable).not.toHaveBeenCalled();
 });
 
+it('announces a preview with its version instead of calling the app current, and downloads nothing', async () => {
+  const api = session({ state: 'preview', version: '0.1.0-beta.4' }, false);
+  expect(await applyUpdates(api, vi.fn())).toEqual({ available: true, messages: [], preview: '0.1.0-beta.4' });
+  expect(api.downloadPortable).not.toHaveBeenCalled();
+});
+
+it.each([
+  ['updated', false, 'updated'],
+  ['updated', true, 'partial'],
+  ['failed', false, 'failed'],
+] as const)('keeps the component result %s (incomplete %s) beside a preview', async (value, incomplete, message) => {
+  const api = session({ state: 'preview', version: '0.1.0-beta.4' }, true, incomplete);
+  api.updateComponents.mockResolvedValueOnce({ ok: true, value });
+  expect(await applyUpdates(api, vi.fn())).toEqual({ available: true, messages: [message], preview: '0.1.0-beta.4' });
+});
+
 it('does both parts in order and reports the manual switch', async () => {
   const api = session(offer, true);
   const phases: string[] = [];

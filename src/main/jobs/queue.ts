@@ -18,6 +18,10 @@ export const RETRY_DELAYS_MS = [5000, 20000, 60000];
 /** While the last save failed, the save is tried again after this delay (OQ2). */
 export const SAVE_RETRY_MS = 60000;
 const MAX_ATTEMPTS = RETRY_DELAYS_MS.length;
+/** A resumable download that keeps reaching new byte counts this long gets its automatic retries back. */
+export const HEALTHY_RUN_MS = 10 * 60_000;
+/** A longer pause between two moves starts the healthy run again. */
+export const HEALTHY_GAP_MS = 60_000;
 const NOTIFY_EVERY_MS = 250;
 const SAVE_PROGRESS_EVERY_MS = 5000;
 
@@ -146,6 +150,8 @@ export interface QueueDeps {
    */
   extrasFor: (job: Job) => RunExtras | null;
   now?: () => number;
+  /** Monotonic milliseconds for retry windows, independent of the schedule clock. */
+  elapsed?: () => number;
   setTimer?: (fn: () => void, ms: number) => unknown;
 }
 
@@ -186,6 +192,11 @@ interface Admission {
   settingsSaved?: boolean;
 }
 
+interface VerbBatch {
+  keys: ReturnType<typeof directoryKeys>;
+  flush(): Promise<void>;
+}
+
 export class Queue {
   private jobs: Job[];
   private groups: Group[];
@@ -200,6 +211,7 @@ export class Queue {
   private readonly inToolDir?: (dir: string) => boolean;
   private readonly extrasFor: (job: Job) => RunExtras | null;
   private readonly now: () => number;
+  private readonly elapsed: () => number;
   private readonly setTimer: (fn: () => void, ms: number) => unknown;
 
   /** Jobs that are queued but must wait for their retry delay, with the token of that wait. */
@@ -217,6 +229,8 @@ export class Queue {
    * removed, so the next settings save sends it again.
    */
   private readonly limits = new Map<string, { bytes: number | null }>();
+  /** The peak survives automatic restarts. Each engine start gets a fresh progress window. */
+  private readonly runs = new Map<string, { peak: number; window?: { since: number; moved: number } }>();
   private readonly changedListeners: ((s: Snapshot) => void)[] = [];
   private readonly finishedListeners: ((e: Finished) => void)[] = [];
   private readonly saveListeners: ((error: string | null) => void)[] = [];
@@ -229,7 +243,12 @@ export class Queue {
   private lastSave = 0;
   private saveError: string | null = null;
   private saveRetryPending = false;
+  /** A stale paused/failed row could be resumed after a crash without an old-process check. */
+  private lastSavedJobs: readonly Job[];
+  private deferredStart = false;
   private closed = false;
+  /** Active snapshots let a staged completion racing shutdown finish via the normal transition. */
+  private readonly closingFiles = new Map<string, Job>();
   private closing: Promise<void> | null = null;
 
   constructor(deps: QueueDeps) {
@@ -241,8 +260,13 @@ export class Queue {
     const { binDir } = deps;
     if (binDir !== undefined) this.inToolDir = dir => touchesToolDir(dir, binDir);
     this.extrasFor = deps.extrasFor;
-    this.jobs = [...deps.initial.jobs];
-    if (deps.straysCleared) this.jobs = this.jobs.map((j) => (j.interrupted ? { ...j, interrupted: false } : j));
+    this.lastSavedJobs = deps.initial.jobs;
+    this.jobs = deps.initial.jobs.map(job => {
+      if (deps.straysCleared) return job.interrupted ? { ...job, interrupted: false } : job;
+      // A crash after a failed probing save can leave a live writer recorded as queued.
+      if (job.state === 'queued') return { ...transition(job, { type: 'pause' }), interrupted: true };
+      return job;
+    });
     // A legacy snapshot may already have queued two owners of the same partial files.
     // Hold them before the first schedule; cancelling one releases the remaining owner's name.
     const conflicts = recoveredConflicts(this.jobs);
@@ -251,6 +275,7 @@ export class Queue {
     this.groups = [...deps.initial.groups];
     this.settings = deps.settings;
     this.now = deps.now ?? Date.now;
+    this.elapsed = deps.elapsed ?? (() => performance.now());
     this.policy = this.currentPolicy();
     this.setTimer = deps.setTimer ?? ((fn, ms) => setTimeout(fn, ms));
     this.media.on((ev) => this.onEngineEvent(ev));
@@ -494,7 +519,7 @@ export class Queue {
   /** Runs the verb after the job's earlier verbs; ok when it did its work or had nothing to do. */
   job(id: string, verb: JobVerb): Promise<Result<null>> {
     if (this.closed) return Promise.resolve(fail('closing'));
-    return this.enqueue(id, () => this.runVerb(id, verb, false), verb);
+    return this.enqueue(id, () => this.runVerb(id, verb), verb);
   }
 
   /** One verb per member, each on its member's chain; the first error, else ok. */
@@ -503,22 +528,23 @@ export class Queue {
     const members = this.jobs.filter((j) => j.groupId === id);
     // Check every member before scheduling any destructive work, including removal of completed rows.
     if (verb === 'cancel' && members.some((j) => j.interrupted)) return fail('cutOff');
-    const keys = directoryKeys();
-    const results = await Promise.all(members.map((m) => this.enqueue(m.id, () => this.runVerb(m.id, verb, true, keys), verb)));
+    const batch = this.verbBatch();
+    const results = await Promise.all(members.map((m) => this.enqueue(m.id, () => this.runVerb(m.id, verb, batch), verb)));
     return results.find((r) => !r.ok) ?? ok();
   }
 
   /** Resumes every paused job that was not cut off. */
   resumeAllPaused(): void {
     if (this.closed) return;
-    const keys = directoryKeys();
+    const batch = this.verbBatch();
     for (const job of this.jobs) {
-      if (job.state === 'paused') void this.enqueue(job.id, () => this.resumeVerb(job.id, true, keys));
+      if (job.state === 'paused') void this.enqueue(job.id, () => this.resumeVerb(job.id, batch));
     }
   }
 
   async pauseAll(): Promise<void> {
-    await Promise.all(this.jobs.map((j) => this.enqueue(j.id, () => this.pauseVerb(j.id), 'pause')));
+    const batch = this.verbBatch();
+    await Promise.all(this.jobs.map((j) => this.enqueue(j.id, () => this.pauseVerb(j.id, batch), 'pause')));
   }
 
   /**
@@ -542,6 +568,19 @@ export class Queue {
 
   // ---- verbs ----
 
+  /** Ready members share one commit. A slower stop or earlier verb joins a later
+   * flush, without holding up unrelated rows. Each chain waits for its own flush. */
+  private verbBatch(): VerbBatch {
+    let pending: Promise<void> | undefined;
+    return {
+      keys: directoryKeys(),
+      flush: () => pending ??= Promise.resolve().then(() => {
+        pending = undefined;
+        this.commit();
+      }),
+    };
+  }
+
   /** Chains `run` behind the job's earlier verbs. It starts on a later microtask, never in this tick. */
   private enqueue(id: string, run: () => Promise<Result<null>>, verb?: JobVerb): Promise<Result<null>> {
     const previous = this.chains.get(id) ?? Promise.resolve();
@@ -559,18 +598,18 @@ export class Queue {
     return result;
   }
 
-  private runVerb(id: string, verb: JobVerb, inGroup: boolean, keys?: ReturnType<typeof directoryKeys>): Promise<Result<null>> {
+  private runVerb(id: string, verb: JobVerb, batch?: VerbBatch): Promise<Result<null>> {
     switch (verb) {
       case 'pause':
-        return this.pauseVerb(id);
+        return this.pauseVerb(id, batch);
       case 'resume':
-        return this.resumeVerb(id, inGroup, keys);
+        return this.resumeVerb(id, batch);
       case 'retry':
-        return this.retryVerb(id, keys);
+        return this.retryVerb(id, batch);
       case 'cancel':
         // A group cancel removes finished members' rows and keeps their files; it announces nothing.
-        if (inGroup && this.find(id)?.state === 'done') return this.removeVerb(id, false);
-        return this.cancelVerb(id, !inGroup, keys);
+        if (batch && this.find(id)?.state === 'done') return this.removeVerb(id, false, batch);
+        return this.cancelVerb(id, batch);
       case 'remove':
         return this.removeVerb(id, false);
       case 'removeWithFile':
@@ -580,7 +619,7 @@ export class Queue {
     }
   }
 
-  private async pauseVerb(id: string): Promise<Result<null>> {
+  private async pauseVerb(id: string, batch?: VerbBatch): Promise<Result<null>> {
     const job = this.find(id);
     if (!job || !canApply(job, 'pause')) return ok();
     if (ACTIVE.has(job.state)) {
@@ -588,40 +627,44 @@ export class Queue {
       try {
         await this.engineOf(job).stop(id);
       } catch {
+        if (this.find(id)?.state === 'done') return ok();
         return fail('pauseNotConfirmed');
       }
     }
     this.waiting.delete(id);
     this.apply(id, { type: 'pause' });
-    this.commit();
+    if (batch) await batch.flush();
+    else this.commit();
     return ok();
   }
 
-  /** `skipCutOff`: a group resume and resumeAllPaused pass over a cut-off job instead of refusing. */
-  private async resumeVerb(id: string, skipCutOff: boolean, keys?: ReturnType<typeof directoryKeys>): Promise<Result<null>> {
+  /** A group resume and resumeAllPaused pass over a cut-off job instead of refusing. */
+  private async resumeVerb(id: string, batch?: VerbBatch): Promise<Result<null>> {
     const job = this.find(id);
     if (!job || !canApply(job, 'resume')) return ok();
-    if (job.interrupted) return skipCutOff ? ok() : fail('cutOff');
-    if (this.sharedDestination(job, keys)) return fail('destinationConflict');
+    if (job.interrupted) return batch ? ok() : fail('cutOff');
+    if (this.sharedDestination(job, batch?.keys)) return fail('destinationConflict');
     this.apply(id, { type: 'resume' });
-    this.commit();
+    if (batch) await batch.flush();
+    else this.commit();
     return ok();
   }
 
-  private async retryVerb(id: string, keys?: ReturnType<typeof directoryKeys>): Promise<Result<null>> {
+  private async retryVerb(id: string, batch?: VerbBatch): Promise<Result<null>> {
     const job = this.find(id);
     if (!job || !canApply(job, 'retry')) return ok();
-    if (this.sharedDestination(job, keys)) return fail('destinationConflict');
+    if (this.sharedDestination(job, batch?.keys)) return fail('destinationConflict');
     this.apply(id, { type: 'retry' });
-    this.commit();
+    if (batch) await batch.flush();
+    else this.commit();
     return ok();
   }
 
   /** A legacy snapshot may hold two rows for the same destination through different junctions. */
-  private sharedDestination(job: Job, keys = directoryKeys()): boolean {
+  private sharedDestination(job: Job, keys = directoryKeys(), jobs: readonly Job[] = this.jobs): boolean {
     const name = claimedName(job);
     if (name === null) return false;
-    return this.jobs.some((other) => {
+    return jobs.some((other) => {
       if (job.id === other.id) return false;
       const held = claimedName(other);
       return held !== null && nameConflicts(name, [held], [])
@@ -629,13 +672,13 @@ export class Queue {
     });
   }
 
-  private async cancelVerb(id: string, announce: boolean, keys?: ReturnType<typeof directoryKeys>): Promise<Result<null>> {
+  private async cancelVerb(id: string, batch?: VerbBatch): Promise<Result<null>> {
     const job = this.find(id);
     if (!job || job.state === 'done') return ok();
     // A newly started engine cannot stop an unverified writer from an earlier process.
     if (job.interrupted) return fail('cutOff');
     // Skipped rows hold no claim. Another download may already own this name.
-    if (job.state === 'skipped') return this.removeVerb(id, false);
+    if (job.state === 'skipped') return this.removeVerb(id, false, batch);
     const wasTerminal = TERMINAL.has(job.state);
     this.cancelling.add(id);
     try {
@@ -644,25 +687,30 @@ export class Queue {
       if (this.inToolDir) {
         await engine.stop(id);
         if (!this.inToolDir(job.dir) && !this.sharedDestination(job)) await engine.discard(job);
-      } else if (this.sharedDestination(job, keys)) await engine.stop(id);
+      } else if (this.sharedDestination(job, batch?.keys)) await engine.stop(id);
       else await engine.discard(job);
     } catch {
       this.cancelling.delete(id);
+      if (this.find(id)?.state === 'done') return ok();
       // The row stays; a queued job held back meanwhile may take a free slot again.
-      if (this.find(id)?.state === 'queued') this.commit();
+      if (this.find(id)?.state === 'queued') {
+        if (batch) await batch.flush();
+        else this.commit();
+      }
       return fail('cancelNotConfirmed');
     }
     this.cancelling.delete(id);
     this.waiting.delete(id);
     this.remove(id);
-    this.announcingOnce(() => {
+    if (batch) await batch.flush();
+    else this.announcingOnce(() => {
       this.commit();
-      if (announce && !wasTerminal) this.announceGroupAfterCancel(job.groupId);
+      if (!wasTerminal) this.announceGroupAfterCancel(job.groupId);
     });
     return ok();
   }
 
-  private async removeVerb(id: string, withFile: boolean): Promise<Result<null>> {
+  private async removeVerb(id: string, withFile: boolean, batch?: VerbBatch): Promise<Result<null>> {
     const job = this.find(id);
     if (!job || !TERMINAL.has(job.state)) return ok();
     if (withFile && job.state === 'done' && job.fileName !== null) {
@@ -679,7 +727,8 @@ export class Queue {
       }
     }
     this.remove(id);
-    this.commit();
+    if (batch) await batch.flush();
+    else this.commit();
     return ok();
   }
 
@@ -708,7 +757,10 @@ export class Queue {
   private async close(): Promise<void> {
     this.closed = true;
     const active = this.jobs.filter((j) => ACTIVE.has(j.state));
-    for (const job of active) this.replace({ ...transition(job, { type: 'interrupt' }), interrupted: true });
+    for (const job of active) {
+      if (job.kind === 'file' && !job.resumable) this.closingFiles.set(job.id, job);
+      this.replace({ ...transition(job, { type: 'interrupt' }), interrupted: true });
+    }
     // Saved as cut off before any stop: a crash from here on still finds them marked.
     this.save();
     this.notify();
@@ -719,6 +771,7 @@ export class Queue {
         } catch {
           return; // not confirmed: the job stays cut off
         }
+        this.closingFiles.delete(job.id);
         const current = this.find(job.id);
         if (current?.interrupted) this.replace({ ...current, interrupted: false });
       }),
@@ -728,8 +781,9 @@ export class Queue {
   }
 
   private onEngineEvent(ev: EngineEvent): void {
-    if (this.closed) return;
-    const job = this.find(ev.jobId);
+    if (this.closed && ev.type !== 'done') return;
+    const job = this.closed ? this.closingFiles.get(ev.jobId) : this.find(ev.jobId);
+    if (this.closed && ev.type === 'done' && ev.fileName !== job?.fileName) return;
     if (!job || !ACTIVE.has(job.state)) return; // late event for a job that was paused, cancelled or finished
 
     switch (ev.type) {
@@ -737,9 +791,11 @@ export class Queue {
         const stateChanged = job.state === 'probing';
         const next = stateChanged ? transition(job, { type: 'firstProgress' }) : job;
         // A tool's number that is not a finite count is not stored: the list must load again.
+        const bytesDone = count(ev.bytesDone) ?? next.bytesDone;
         this.replace({
           ...next,
-          bytesDone: count(ev.bytesDone) ?? next.bytesDone,
+          attempts: this.ranHealthy(job, bytesDone) ? 0 : next.attempts,
+          bytesDone,
           // A media total is the current stream's size: an unknown one clears it. A file keeps its probed size.
           bytesTotal: count(ev.bytesTotal) ?? (job.kind === 'media' ? null : next.bytesTotal),
           speed: count(ev.speed) ?? 0,
@@ -784,7 +840,15 @@ export class Queue {
         if (job.kind === 'media' && finalBytes !== undefined && Number.isSafeInteger(finalBytes) && finalBytes > 0) {
           next.finalBytes = finalBytes;
         }
+        if (job.kind === 'file' && finalBytes !== undefined && Number.isSafeInteger(finalBytes) && finalBytes >= 0) {
+          next.bytesTotal = finalBytes;
+        }
         this.replace({ ...next, bytesDone: next.bytesTotal ?? next.bytesDone });
+        if (this.closed) {
+          this.closingFiles.delete(job.id);
+          this.save();
+          return;
+        }
         this.announcingOnce(() => {
           this.commit();
           this.announce(job);
@@ -795,6 +859,23 @@ export class Queue {
         this.onFailure(job, ev);
         return;
     }
+  }
+
+  /** A stream switch or replay may lower the displayed count. Only new peaks earn retries. */
+  private ranHealthy(job: Job, bytesDone: number): boolean {
+    const run = this.runs.get(job.id);
+    if (!run) return false;
+    if (bytesDone < job.bytesDone) delete run.window;
+    if (bytesDone <= run.peak) return false;
+    run.peak = bytesDone;
+    const now = this.elapsed();
+    const window = run.window;
+    if (!window || now < window.moved || now - window.moved > HEALTHY_GAP_MS) {
+      run.window = { since: now, moved: now };
+      return false;
+    }
+    window.moved = now;
+    return now - window.since >= HEALTHY_RUN_MS;
   }
 
   /** A job's engine gave up on it: retried after a delay when it may be, else failed or skipped and announced. */
@@ -899,7 +980,7 @@ export class Queue {
   }
 
   /** Moves queued jobs to probing while slots are free, oldest first. Returns their ids; nothing while closed. */
-  private schedule({ continuing, settingsSaved }: Admission): string[] {
+  private schedule({ continuing, settingsSaved }: Admission, held: Set<string>): string[] {
     if (this.closed) return [];
     this.applyPolicy(this.currentPolicy(), settingsSaved);
     if (!this.policy.startsAllowed && continuing === undefined) return [];
@@ -910,9 +991,15 @@ export class Queue {
     for (const job of [...this.jobs]) {
       if (active >= this.settings.maxConcurrent) break;
       if (!this.policy.startsAllowed && job.id !== continuing) continue;
-      if (!this.eligible(job)) continue;
+      if (held.has(job.id) || !this.eligible(job)) continue;
       if (this.sharedDestination(job, keys)) {
         this.apply(job.id, { type: 'pause' });
+        continue;
+      }
+      // On a refill after a failed save, skip stale destination claims before
+      // spending a slot and another full snapshot on each replacement.
+      if (held.size && this.saveError && this.sharedDestination(job, keys, this.lastSavedJobs)) {
+        held.add(job.id);
         continue;
       }
       this.replace(transition(job, { type: 'start' }));
@@ -931,10 +1018,14 @@ export class Queue {
    */
   private commit(admission: Admission = {}): void {
     const failedAtStart: Job[] = [];
+    // A failed durable admission frees its slot for independent work. Keep the
+    // entire blocked batch out of this commit. The retry timer starts a fresh pass.
+    const held = new Set<string>();
+    this.deferredStart = false;
     for (;;) {
       // A confirmed speed restart may keep its existing slot only in this admission
       // pass. The exception never belongs to a queued row, a retry or a saved job.
-      const started = this.schedule(admission);
+      const started = this.schedule(admission, held);
       admission = {};
       this.groups = this.groups.filter((g) => this.jobs.some((j) => j.groupId === g.id));
       this.save();
@@ -942,9 +1033,26 @@ export class Queue {
 
       const ready: { job: Job; extras: RunExtras | null }[] = [];
       let failedThisRound = false;
+      let deferredThisRound = false;
       for (const id of started) {
         const job = this.find(id);
         if (!job) continue;
+        // Restored queued/active rows are gated at startup. A paused/failed row on disk
+        // has no such marker, so a resume or retry must first replace that stale state.
+        // A cancelled row may also survive on disk under another id and claim the same output.
+        if (this.saveError && (this.lastSavedJobs.some(j => j.id === id && (j.state === 'paused' || j.state === 'failed')) ||
+            this.sharedDestination(job, directoryKeys(), this.lastSavedJobs))) {
+          this.apply(id, { type: 'requeue' });
+          if (!held.size) {
+            for (const saved of this.lastSavedJobs) {
+              if (saved.state === 'paused' || saved.state === 'failed') held.add(saved.id);
+            }
+          }
+          held.add(id);
+          this.deferredStart = true;
+          deferredThisRound = true;
+          continue;
+        }
         let extras: RunExtras | null;
         try {
           if (this.inToolDir?.(job.dir)) throw new ExtrasError(FOLDER_NOT_FIXED);
@@ -960,7 +1068,11 @@ export class Queue {
       }
       // The share counts only the jobs that really start.
       const limit = this.share();
-      for (const { job, extras } of ready) {
+      for (const { job: found, extras } of ready) {
+        // A download that cannot resume starts from zero, so the count of the last run is no longer true.
+        const job = found.resumable ? found : { ...found, bytesDone: 0 };
+        if (job !== found) this.replace(job);
+        if (job.resumable) this.runs.set(job.id, { peak: this.runs.get(job.id)?.peak ?? job.bytesDone });
         this.limits.set(job.id, { bytes: limit });
         this.starting = { id: job.id, failed: false, terminal: failedAtStart };
         try {
@@ -970,7 +1082,8 @@ export class Queue {
           this.starting = null;
         }
       }
-      if (!failedThisRound) break;
+      if (failedThisRound) continue; // persist failures and fill the slots they freed
+      if (!deferredThisRound || !this.jobs.some(job => !held.has(job.id) && this.eligible(job))) break;
     }
     this.notify();
     this.announceFailedStarts(failedAtStart);
@@ -1005,7 +1118,16 @@ export class Queue {
   private save(): void {
     this.lastSave = this.now();
     try {
-      this.store.saveSnapshot(this.snapshot());
+      const snapshot = this.snapshot();
+      // The next writer starts from zero. Preserve the live count until extras are
+      // resolved, but never restore the previous attempt's bytes after a crash.
+      for (const [index, job] of snapshot.jobs.entries()) {
+        if (job.state === 'probing' && !job.resumable && job.bytesDone !== 0) {
+          snapshot.jobs[index] = { ...job, bytesDone: 0 };
+        }
+      }
+      this.store.saveSnapshot(snapshot);
+      this.lastSavedJobs = snapshot.jobs;
     } catch (e) {
       this.setSaveError(`${SAVE_FAILED_PREFIX}${messageOf(e)}`);
       this.armSaveRetry();
@@ -1019,8 +1141,10 @@ export class Queue {
     this.saveRetryPending = true;
     this.setTimer(() => {
       this.saveRetryPending = false;
-      if (this.closed || this.saveError === null) return;
-      this.save();
+      if (this.closed) return;
+      // A progress save may already have cleared the banner without running admission.
+      if (this.deferredStart) this.commit();
+      else if (this.saveError !== null) this.save();
     }, SAVE_RETRY_MS);
   }
 
@@ -1127,12 +1251,14 @@ export class Queue {
   }
 
   private replace(next: Job): void {
+    if (next.state === 'paused' || TERMINAL.has(next.state)) this.runs.delete(next.id);
     this.jobs = this.jobs.map((j) => (j.id === next.id ? next : j));
   }
 
   private remove(id: string): void {
     this.jobs = this.jobs.filter((j) => j.id !== id);
     this.limits.delete(id);
+    this.runs.delete(id);
   }
 
   /** Applies a state-machine event when it is legal for the job's current state; otherwise does nothing. */

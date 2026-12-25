@@ -178,7 +178,7 @@ import { describe, expect, expectTypeOf, it, vi } from 'vitest';
 import type { CallResult } from '../../extension/src/lib/client';
 import { type Candidate, OUTCOMES, REQUEST_ID_RE, TITLE_MAX, URL_MAX } from '../../src/shared/protocol';
 import { a3Routes } from '../../src/main/server/handoffRoutes';
-import { clickReply, createPollLoop, type ToastView } from '../../extension/src/lib/contentModel';
+import { clickReply, createPollLoop, parseWorkerMessage, type ToastView } from '../../extension/src/lib/contentModel';
 import { registerHandoff } from '../../extension/src/lib/handoff';
 import { registerHandlers } from '../../extension/src/lib/messages';
 import { AR, EN } from '../../extension/src/lib/strings';
@@ -868,10 +868,10 @@ describe('the CallResult mapping of section 7, row by row', () => {
     expectTypeOf<Covered>().toEqualTypeOf<FailureKind>();
   });
 
-  it('every toast key the rows can give is a key of both string tables, and the rows cover all twelve worker toasts', () => {
-    const keys = new Set(ROWS.map((r) => r[2]));
+  it('covers every bilingual worker toast through client results or exact-media selection', () => {
+    const keys = new Set([...ROWS.map((r) => r[2]), 'mediaUnavailable']);
+    expect(keys).toEqual(new Set(WORKER_TOAST_KEYS));
     for (const k of WORKER_TOAST_KEYS) {
-      expect(keys.has(k), k).toBe(true);
       expect(Object.keys(EN), k).toContain(k);
       expect(Object.keys(AR), k).toContain(k);
     }
@@ -2857,6 +2857,75 @@ describe('In-flight hand-off results stay with the original page', () => {
 });
 
 describe('A4b button selection and local body-size retry', () => {
+  it.each([4096, 4097, 8192])('distinguishes the candidate limit from a playback retry at %i units', async length => {
+    const mediaUrl = 'https://cdn.example/video.mp4?'.padEnd(length, 'a');
+    const selectCandidates = vi.fn(async () => [
+      { url: mediaUrl, kind: 'file' as const, size: null, referer: null, contentType: 'video/mp4' },
+    ]);
+    const r = rig({ selectCandidates });
+    const sender = { ...tabSender(r.chrome, { url: PAGE_URL }), documentId: 'doc' };
+    await r.send({ type: 'fetchly:media', mediaUrl }, sender);
+    if (length === 4096) {
+      expect(r.calls).toHaveLength(1);
+      expect(r.calls[0]?.body).toMatchObject({ url: mediaUrl });
+      await verifyReceiver(r);
+    } else {
+      expect(selectCandidates).not.toHaveBeenCalled();
+      expect(r.calls).toEqual([]);
+      expect(r.toasts()).toEqual([{ type: 'fetchly:toast', toast: 'badLink' }]);
+    }
+  });
+
+  it('offers only the clicked player media, never the first candidate or the shared page', async () => {
+    const mediaUrl = 'https://cdn.example/right.mp4';
+    const r = rig({ selectCandidates: async () => ['left', 'right'].map(name => ({
+      url: 'https://cdn.example/' + name + '.mp4', kind: 'file', size: null, referer: null, contentType: 'video/mp4',
+    })) });
+    const sender = { ...tabSender(r.chrome, { url: PAGE_URL }), documentId: 'doc' };
+    await r.send({ type: 'fetchly:media', mediaUrl }, sender);
+    expect(r.calls).toEqual([{ path: '/v1/handoff', body: {
+      source: 'button', url: mediaUrl, pageTitle: null, referer: null, candidates: [], cookies: null, userAgent: null,
+    } }]);
+    await verifyReceiver(r);
+  });
+
+  it('never substitutes a page or another player for unobserved media', async () => {
+    const r = rig();
+    const sender = { ...tabSender(r.chrome, { url: PAGE_URL }), documentId: 'doc' };
+    await r.send({ type: 'fetchly:media', mediaUrl: 'https://cdn.example/missing.mp4' }, sender);
+    expect(r.calls).toEqual([]);
+    expect(r.toasts()).toEqual([{ type: 'fetchly:toast', toast: 'mediaUnavailable' }]);
+    expect(parseWorkerMessage(r.toasts()[0])).toEqual({ type: 'toast', toast: 'mediaUnavailable' });
+  });
+
+  it.each(['', 'https://cdn.example/seg.m4s?q=123', 'https://cdn.example/chunk.ts',
+    'https://cdn.example/subs.vtt', 'https://cdn.example/stream.key', 'http://localhost/a.mp4', 'http://127.0.0.1/a.mp4', 'http://[::1]/a.mp4',
+    'http://printer.local/a.mp4', 'http://router/a.mp4', 'https://intranet.internal/a.mp4'])(
+    'gives a permanent rejection for an unsupported player without looking up history %s', async mediaUrl => {
+      const selectCandidates = vi.fn(async () => []);
+      const r = rig({ selectCandidates });
+      await r.send({ type: 'fetchly:media', mediaUrl }, { ...tabSender(r.chrome), documentId: 'doc' });
+      expect(r.calls).toEqual([]);
+      expect(selectCandidates).not.toHaveBeenCalled();
+      expect(r.toasts()).toEqual([{ type: 'fetchly:toast', toast: 'badLink' }]);
+    },
+  );
+
+  it('refuses malformed, unbound and Store media selectors before reading any history', async () => {
+    for (const storeEdition of [false, true]) {
+      const selectCandidates = vi.fn(async () => []);
+      const r = rig({ storeEdition, selectCandidates });
+      const sender = { ...tabSender(r.chrome), documentId: 'doc' };
+      const choice = { type: 'fetchly:media', mediaUrl: 'https://cdn.example/right.mp4' };
+      await r.send({ ...choice, extra: true }, sender);
+      await r.send({ ...choice, mediaUrl: 'file:///ignored' }, sender);
+      await r.send(choice, { ...sender, documentId: undefined });
+      await r.send(choice, { ...sender, id: 'different' });
+      if (storeEdition) await r.send(choice, sender);
+      expect(selectCandidates).not.toHaveBeenCalled();
+      expect(r.calls).toEqual([]);
+    }
+  });
   const selected: Candidate[] = ['second', 'first'].map((name) => ({
     url: 'https://cdn.example/' + name,
     kind: 'hls',

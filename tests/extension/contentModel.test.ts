@@ -23,8 +23,8 @@
  *       true only for an object with `id === runtimeId` and `tab === undefined` (a `tab: null` is refused).
  *   export type WorkerMessage = { type: 'toast'; toast: ToastKey } | { type: 'track'; requestId: string };
  *   export function parseWorkerMessage(message: unknown): WorkerMessage | null
- *       { type: 'fetchly:toast', toast } with exactly those two own keys and `toast` one of the twelve worker toast keys
- *       (pairFirst, storageBlocked, appNotRunning, wrongProgram, tryAgain, busy, rateLimited, notReady, requestLost,
+ *       { type: 'fetchly:toast', toast } with exactly those two own keys and `toast` one of the worker toast keys
+ *       (pairFirst, storageBlocked, appNotRunning, mediaUnavailable, wrongProgram, tryAgain, busy, rateLimited, notReady, requestLost,
  *       appError, badLink, mismatch); { type: 'fetchly:track', requestId } with exactly those two own keys and a requestId
  *       matching REQUEST_ID_RE. Anything else is null.
  *
@@ -336,6 +336,11 @@ describe('isWorkerSender and parseWorkerMessage (message table, content side)', 
   it('parses a track message', () => {
     expect(parseWorkerMessage({ type: 'fetchly:track', requestId: RID })).toEqual({ type: 'track', requestId: RID });
     expect(REQUEST_ID_RE.test(RID)).toBe(true);
+  });
+
+  it('covers exactly the localized keys accepted by the content-side toast parser', () => {
+    const accepted = Object.keys(EN).filter(toast => parseWorkerMessage({ type: 'fetchly:toast', toast }) !== null);
+    expect(accepted.sort()).toEqual([...WORKER_TOAST_KEYS].sort());
   });
 
   it.each(WORKER_TOAST_KEYS)('parses a toast message for %s', (toast) => {

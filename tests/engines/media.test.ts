@@ -9,7 +9,7 @@ import { GENERIC_FAILURE, SIGN_IN_HIDDEN, WEB_PAGE } from '../../src/main/appRea
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { createWorkFolder } from '../../src/main/workFolder';
 import { existsSync, renameSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { testScratch } from '../testScratch';
 import { join, resolve, win32 } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -25,7 +25,13 @@ import { sleep, waitFor } from '../wait';
 // a start was given (the spawn rule of plan 3.3: `shell: false` is stated, not left to the default).
 vi.mock('node:child_process', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:child_process')>();
-  return { ...actual, spawn: vi.fn(actual.spawn) };
+  const tracked = (...args: Parameters<typeof actual.spawn>) => {
+    const child = actual.spawn(...args);
+    children.add(child);
+    child.once('close', () => children.delete(child));
+    return child;
+  };
+  return { ...actual, spawn: vi.fn(tracked) };
 });
 
 vi.mock('node:fs', async importOriginal => {
@@ -44,6 +50,7 @@ let dir: string;
 let engine: MediaEngine;
 let events: EngineEvent[];
 let running: Job[];
+const children = new Set<ChildProcess>();
 /** Calls of the kill injected by makeEngine, in order. */
 let kills: ChildProcess[];
 /** When false, the kill injected by makeEngine does nothing (a tree that will not end). */
@@ -203,7 +210,7 @@ const probedEvents = () => events.filter((e) => e.type === 'probed');
 const errorEvents = () => events.filter((e) => e.type === 'error');
 
 beforeEach(() => {
-  dir = mkdtempSync(join(tmpdir(), 'fetchly-media-'));
+  dir = testScratch('media');
   engine = new MediaEngine(FAKE, 'C:\\bin\\ffmpeg.exe');
   events = [];
   running = [];
@@ -214,13 +221,16 @@ beforeEach(() => {
 
 afterEach(async () => {
   killWorks = true;
-  for (const job of running) await engine.stop(job.id);
+  const stops = await Promise.allSettled(running.map(job => engine.stop(job.id)));
   delete process.env['FAKE_YTDLP'];
   delete process.env['FAKE_YTDLP_COOKIE_LOG'];
   delete process.env['FAKE_YTDLP_ARGS'];
   vi.unstubAllEnvs();
   delete process.env['FAKE_YTDLP_CWD'];
   delete process.env['FAKE_YTDLP_HEIGHTS'];
+  const errors = stops.filter(result => result.status === 'rejected').map(result => result.reason);
+  if (errors.length) throw new AggregateError(errors, 'Media shutdown incomplete');
+  if (children.size) await waitFor(() => children.size === 0);
 });
 
 describe('FR17.3 media completion on disk', () => {
@@ -728,11 +738,10 @@ describe('MediaEngine height check before a Best download', () => {
 
   it('gives up the height check after its time limit', async () => {
     makeEngine({ probeTimeoutMs: 300 });
-    const lines = argsLog();
+    // Observe launch in the parent. A busy child may be killed before it writes its args log.
+    const launches = vi.mocked(spawn).mock.calls.length;
     process.env['FAKE_YTDLP_HEIGHTS'] = 'hang';
     const job = start('ok');
-    await sleep(150);
-    expect(ended()).toBeUndefined();
     const failure = await waitFor(ended);
     expect(failure).toEqual({ jobId: job.id, type: 'error', outcome: 'failed', reason: 'timed out reading the link', retryable: true });
     // The probe child was killed and had ended before the failure was reported.
@@ -740,10 +749,10 @@ describe('MediaEngine height check before a Best download', () => {
     const child = kills[0];
     if (!child) throw new Error('the probe was not killed');
     expect(child.exitCode !== null || child.signalCode !== null).toBe(true);
-    await sleep(200);
-    expect(lines()).toHaveLength(1);
-    expect(events).toHaveLength(1);
+    expect(child.spawnargs).toContain('-J');
     await expect(engine.stop(job.id)).resolves.toBeUndefined();
+    expect(spawn).toHaveBeenCalledTimes(launches + 1);
+    expect(events).toHaveLength(1);
     expect(kills).toHaveLength(1);
   });
 

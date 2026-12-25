@@ -4,13 +4,13 @@
 
 Review a batch of links, choose video or audio quality and keep track of your downloads. Fetchly runs on Windows in English and Arabic. Resume supported transfers after restarting the app.
 
-**Source version · 0.1.0-beta.2**
+**Source version · 0.1.0-beta.3**
 
-The [workspace preview](docs/releases/workspace-preview.md) adds Playlist Sync, Download insights, Themes Studio, sound packs and keyboard commands. The Library, batch review, video tools and redesigned Settings described here are local preview features. An earlier Beta 2 package can have a different feature set. See the [Library test guide](docs/manual-checklist-library.md) for supported inputs and limits and [P0 verification](docs/releases/library-p0.md) for test results.
+The [workspace preview](docs/releases/workspace-preview.md) adds Playlist Sync, Download insights, Themes Studio, sound packs and keyboard commands. The Library, batch review, video tools and redesigned Settings described here are local preview features. An earlier Beta package can have a different feature set. See the [Library test guide](docs/manual-checklist-library.md) for supported inputs and limits and [P0 verification](docs/releases/library-p0.md) for test results.
 
-Only published builds are available for download. If Beta 2 is not listed yet, use the files and checksums from the same published release.
+Only published builds are available for download. If Beta 3 is not listed yet, use the files and checksums from the same published release.
 
-[Find builds on GitHub Releases](https://github.com/YoussefRashad/fetchly/releases) · [Beta 2 setup, checksums and limitations](docs/releases/v0.1.0-beta.2.md) · [Report a problem](https://github.com/YoussefRashad/fetchly/issues/new?template=beta-feedback.md)
+[Find builds on GitHub Releases](https://github.com/YoussefRashad/fetchly/releases) · [Beta 3 setup, checksums and limitations](docs/releases/v0.1.0-beta.3.md) · [Report a problem](https://github.com/YoussefRashad/fetchly/issues/new?template=beta-feedback.md)
 
 The Windows x64 Portable is unsigned. Windows may warn about the publisher. Check the release and file hash before running a preview. Existing installations share profile data with the Portable.
 
@@ -157,8 +157,9 @@ These options are off by default and available starting with Beta 2.
 - **Direct files.** Ordinary HTTP(S) files download over several connections with aria2.
   Files that need the sign-in from a browser hand-off download on one connection with yt-dlp.
 - **Pause, resume, cancel and retry** for a single download or a whole
-  playlist. Partial data is kept, and an interrupted download continues
-  after a crash or a reboot.
+  playlist, and one button to retry everything that failed. Partial data is
+  kept, and an interrupted download continues after a crash or a reboot. If
+  the server cannot resume, the download starts again from the beginning.
 - **A global speed limit**, shared across the running downloads and applied
   to them without losing progress. Settings and Dock offer Unlimited, 2, 5 or
   10 MB/s. In Settings, choose Custom to enter an exact positive whole
@@ -257,7 +258,7 @@ flowchart LR
 
 ## Run it
 
-Requires Windows and Node.js 22 or newer.
+Use Windows with Node.js 22.22.2+ on the 22.x line or 24.15.0+ on the 24.x line. These are the supported CI lines for the build tools.
 
 ```powershell
 npm install
@@ -397,13 +398,20 @@ folder. Open the Fetchly icon's popup, type the pairing string from
   video in Fetchly without leaving the feed. Only the video ID is used to build
   the watch link. If the preview lacks a single valid video ID, right-click
   the link and choose **Download with Fetchly** instead.
-  On regular players, the button starts 8 px inside the video's top corner.
+  On regular players the logo starts 8 px above the picture when space permits.
+  If there is no room it tries the bottom and sides before using the inside corner.
+  On a page with several ordinary players, the Full extension gives each visible
+  player its own control. Click one at a time and finish or dismiss Add before the
+  next choice. The extension checks the selected source against media observed in
+  that document. If it cannot identify the source, try playing that video first.
+  The Store build keeps a single page action. YouTube previews stay inside their
+  hover cards so that reaching the logo does not dismiss the preview.
   In the [local extension preview](docs/manual-checklist-video-button.md), drag the logo
   to reposition it. With the button focused, use arrow keys to move it and Home to reset.
   Moving it does not request a download. Its position follows the visible video on scroll
   and resize, and resets on page reload. The mark is hidden in fullscreen.
   Videos inside a frame get their own button; the status message still shows
-  in the page. Only a real click works: a page that clicks the button from its
+  in the page. Keep the desktop app running, including in the tray. Only a real click works. A page that clicks the button from its
   own script does nothing. After a click the button stays disabled until the
   status message appears, or for 5 s.
   On sites yt-dlp cannot read directly, Fetchly can try HLS, DASH or a video file
@@ -543,9 +551,12 @@ The tests use no external network and no real tools; some start a server on
 stand-ins. CI runs typecheck, lint, the tests, the app build and the
 extension build on Windows for every push and pull request.
 
-`npm run e2e:real -- 2 13` (or `all`) drives the built app (`npm run build` first) through the
-manual checklist with Playwright, on a scratch profile in `.e2e-real/`. It is opt-in, uses the
-network and the real tools, and never runs in CI; the last results are in
+After `npm run build`, run `npm run e2e:real -- all` under the shared suite lock. The run starts with
+check 1, which resets the scratch profile and installs tools. For selected checks that need tools,
+run check 1 first on the same scratch profile, for example `npm run e2e:real -- 1 2 13`.
+Playwright uses the network and real tools. The driver refuses a busy or ambiguous profile and
+retains scratch data if process shutdown cannot be confirmed. Generated clips follow the same
+`--keep-scratch` option as downloads. Real checks are opt-in and never run in CI. Historical results are in
 [docs/manual-checklist-phase1-results.md](docs/manual-checklist-phase1-results.md).
 
 Design: [docs/superpowers/specs/2026-11-22-download-manager-design.md](docs/superpowers/specs/2026-11-22-download-manager-design.md).

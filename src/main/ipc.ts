@@ -125,7 +125,7 @@ const HANDOFF_GONE = 'This link from the browser is no longer open. Send it agai
 const JOB_VERBS = Object.keys({
   pause: true, resume: true, cancel: true, retry: true, remove: true, removeWithFile: true,
 } satisfies Record<JobVerb, true>);
-const GROUP_VERBS = Object.keys({ pause: true, resume: true, cancel: true } satisfies Record<GroupVerb, true>);
+const GROUP_VERBS = Object.keys({ pause: true, resume: true, cancel: true, retry: true } satisfies Record<GroupVerb, true>);
 const FOLDER_MODES = Object.keys({ suggested: true, manual: true } satisfies Record<AddRequest['folderChoice']['mode'], true>);
 
 /** A fixed code with its English text. */
@@ -803,15 +803,16 @@ export function ipcHandler(name: string, handler: (...args: unknown[]) => unknow
   return (event: { sender: unknown; senderFrame: SenderFrame | null }, ...args: unknown[]): unknown => {
     if (updateCommand && args.length) return fail('badRequest');
     if (windowCommand) {
+      const rejected = () => name === 'previewProbe' ? null : fail('badRequest');
       try {
         const w = current();
-        if (!w || w.isDestroyed()) return fail('badRequest');
+        if (!w || w.isDestroyed()) return rejected();
         const contents = w.webContents;
         const frame = event.senderFrame;
         if (contents !== event.sender || contents.isDestroyed() || contents.isCrashed() ||
-            !frame || frame.isDestroyed() || frame.detached || frame !== contents.mainFrame) return fail('badRequest');
+            !frame || frame.isDestroyed() || frame.detached || frame !== contents.mainFrame) return rejected();
       } catch {
-        return fail('badRequest');
+        return rejected();
       }
     }
     return handler(...args);

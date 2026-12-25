@@ -2,9 +2,9 @@
  * The content script (A3 plan 5.2: X10, X16, X21, X22). DOM glue only: the rules are in lib/contentModel.ts. It runs
  * in every http(s) frame as a classic script (X13, built by vite.content.config.mjs).
  *
- * - Every frame: one button over the largest qualifying player. A trusted click sends fetchly:handoff {} or,
+ * - Every frame: player controls above visible videos. A trusted click sends fetchly:handoff {} or,
  *   on an eligible top-level YouTube card in the full build, fetchly:preview { videoId };
- *   the worker uses the tab for ordinary clicks and builds a canonical URL from a validated ID for previews.
+ *   on media grids fetchly:media selects a browser-observed source from the current document.
  * - Frame 0 only: the toast (X16) and the poll loop (X15), fed by the worker's toast and track messages.
  * - Styling (X21): the looks come from one constructed sheet per closed shadow root; the hosts' geometry and
  *   visibility are set by CSSOM setProperty. No markup string, no <style> element, no style attribute.
@@ -22,7 +22,7 @@ import { dirOf, resolveLang } from '../../src/shared/i18n';
 import {
   ackFor,
   buttonPlace,
-  markBounds, markFraction, markPlace,
+  markBounds, markFraction, markPlace, outsidePlayer,
   type Placement, type MarkBounds,
   chooseVideo,
   clickAction,
@@ -265,191 +265,21 @@ function discard(ui: Mounted, control: HTMLElement, onClick: (event: MouseEvent)
 
 type ButtonUi = Mounted & { el: HTMLButtonElement; label: HTMLElement };
 
-let button: ButtonUi | null = null;
-/** X21 (H4): the button's sheet could not be built or adopted; nothing is shown in this frame. No other failure is kept. */
 let buttonFailed = false;
 let videos: HTMLVideoElement[] = [];
-// Player swaps can briefly leave only a sidebar preview. Hold the old position for one
-// short, non-renewing interval. Never send a handoff from that stale position.
 const PLAYER_SETTLE_MS = 180;
-let anchoredVideo: HTMLVideoElement | null = null;
-let settleTimer: ReturnType<typeof setTimeout> | null = null;
-
-function canHoldPosition(): boolean {
-  return button !== null && button.host.isConnected && button.host.parentNode === button.parent &&
-    button.host.ownerDocument === document && layerIntact(button);
-}
-
-function cancelSettle(): void {
-  if (settleTimer !== null) clearTimeout(settleTimer);
-  settleTimer = null;
-}
-
+declare const __FETCHLY_STORE__: boolean;
+const storeEdition = typeof __FETCHLY_STORE__ !== 'undefined' && __FETCHLY_STORE__;
+const marks = new Map<HTMLVideoElement, ReturnType<typeof createMark>>();
+const mediaGrid = new WeakMap<HTMLVideoElement, string>();
 const observed = new Set<HTMLVideoElement>();
 let scanTimer: ReturnType<typeof setTimeout> | null = null;
 let frameRequest: number | null = null;
 /** The click gate's one timer, if armed, so that teardown can clear it. */
 let clickTimer: ReturnType<typeof setTimeout> | null = null;
 
-// Coordinates live only for this document. A preview and a full player have
-// independent placements, so moving one does not put the other over subtitles.
-type MarkKind = 'player' | 'preview';
-type Fraction = { x: number; y: number };
-type Layout = { kind: MarkKind; at: Placement; bounds: MarkBounds; width: number; origin: Fraction };
-const positions: Record<MarkKind, Fraction | null> = { player: null, preview: null };
-let layout: Layout | null = null;
-let drag: { id: number; el: HTMLButtonElement; startX: number; startY: number; at: Placement;
-  next: Fraction | null } | null = null;
-let suppressRelease = false;
-
-function cancelDrag(): void {
-  const active = drag;
-  if (!active) return;
-  drag = null;
-  suppressRelease = true;
-  active.el.setAttribute('data-moving', 'no');
-  try { active.el.releasePointerCapture(active.id); } catch { /* Detached or already released. */ }
-  scheduleFrame();
-}
-
-function startDrag(e: PointerEvent): void {
-  if (!e.isTrusted || !e.isPrimary || e.button !== 0 || drag || !button || !layout ||
-      clickGate.busy || settleTimer !== null || !canHoldPosition()) return;
-  e.stopPropagation();
-  suppressRelease = false;
-  try { button.el.setPointerCapture(e.pointerId); } catch { return; }
-  const { at, width } = layout;
-  // If the press landed on the extended text, bring the compact mark under
-  // the pointer when that text folds away. Preserve the grab offset on the icon.
-  const left = e.clientX < at.left || e.clientX > at.left + width ? e.clientX - width / 2 : at.left;
-  drag = { id: e.pointerId, el: button.el, startX: e.clientX, startY: e.clientY, at: { left, top: at.top }, next: null };
-}
-
-function moveDrag(e: PointerEvent): void {
-  if (!e.isTrusted || !drag || drag.id !== e.pointerId || !layout) return;
-  e.stopPropagation();
-  const dx = e.clientX - drag.startX, dy = e.clientY - drag.startY;
-  if (!drag.next && Math.hypot(dx, dy) < 5) return;
-  drag.next = markFraction(layout.bounds, drag.at.left + dx, drag.at.top + dy, layout.origin);
-  drag.el.setAttribute('data-moving', 'yes');
-  scheduleFrame();
-}
-
-function finishDrag(e: PointerEvent): void {
-  if (!e.isTrusted || !drag || drag.id !== e.pointerId || !layout) return;
-  moveDrag(e);
-  if (drag.next) positions[layout.kind] = drag.next;
-  suppressRelease = !!drag.next;
-  drag.el.setAttribute('data-moving', 'no');
-  drag = null;
-  // Native pointerup implicitly releases capture and may still dispatch click.
-}
-
-function interruptDrag(e: PointerEvent): void {
-  if (e.isTrusted && drag?.id === e.pointerId) cancelDrag();
-}
-
-function moveByKey(e: KeyboardEvent): void {
-  if (!e.isTrusted || !layout || drag || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey ||
-      e.isComposing || clickGate.busy || settleTimer !== null) return;
-  const { at, bounds, kind } = layout;
-  const from = positions[kind];
-  const current = from ? markPlace(bounds, from) : at;
-  let { left, top } = current;
-  switch (e.key) {
-    case 'ArrowUp': top -= 12; break;
-    case 'ArrowDown': top += 12; break;
-    case 'ArrowLeft': left -= 12; break;
-    case 'ArrowRight': left += 12; break;
-    case 'Home': break;
-    default: return;
-  }
-  e.preventDefault();
-  e.stopPropagation();
-  positions[kind] = e.key === 'Home' ? null : markFraction(bounds, left, top, from ?? layout.origin);
-  scheduleFrame();
-}
-
-function removeMark(ui: ButtonUi): void {
-  cancelDrag();
-  layout = null;
-  ui.el.removeEventListener('pointerdown', startDrag);
-  ui.el.removeEventListener('pointermove', moveDrag);
-  ui.el.removeEventListener('pointerup', finishDrag);
-  ui.el.removeEventListener('pointercancel', interruptDrag);
-  ui.el.removeEventListener('lostpointercapture', interruptDrag);
-  ui.el.removeEventListener('keydown', moveByKey);
-  discard(ui, ui.el, onButtonClick);
-}
-
-function ensureButton(card?: HTMLElement): ButtonUi | null {
-  // G2, H3: the cached host is reused only where it was put: connected, in this document, under the element it was
-  // mounted under. A page can replace its documentElement, or move the host elsewhere (another document, another
-  // element, a shadow tree); such a host is discarded (H2) and the button is mounted again.
-  if (button !== null && !(button.host.isConnected && button.host.ownerDocument === document &&
-    button.host.parentNode === button.parent && layerIntact(button) &&
-    (button.svgRoot ?? button.parent) === (card ?? document.documentElement))) {
-    removeMark(button);
-    button = null;
-  }
-  if (button !== null || buttonFailed) return button;
-  // In standalone SVG, create native HTML controls so Tab, activation and disabled work.
-  let el: HTMLButtonElement;
-  let label: HTMLElement;
-  let anchor: HTMLElement;
-  try {
-    el = document.createElementNS('http://www.w3.org/1999/xhtml', 'button') as HTMLButtonElement;
-    label = document.createElementNS('http://www.w3.org/1999/xhtml', 'span');
-    anchor = document.createElementNS('http://www.w3.org/1999/xhtml', 'div');
-  } catch {
-    return null;
-  }
-  el.type = 'button';
-  el.setAttribute('aria-label', S.sendWithFetchly);
-  label.textContent = S.download;
-  el.appendChild(videoMark());
-  el.appendChild(label);
-  anchor.className = 'anchor';
-  anchor.appendChild(el);
-  const mounted = mount(BUTTON_CSS, anchor, undefined, card);
-  // H4: only the sheet's failure is kept; any other failure is this attempt's only.
-  if (mounted === 'sheet') buttonFailed = true;
-  if (mounted === null || mounted === 'sheet') return null;
-  // The listener goes on only once the host is in the page, so a failed mount leaves no live control anywhere.
-  el.setAttribute('aria-description', S.moveMark);
-  el.addEventListener('pointerdown', startDrag);
-  el.addEventListener('pointermove', moveDrag);
-  el.addEventListener('pointerup', finishDrag);
-  el.addEventListener('pointercancel', interruptDrag);
-  el.addEventListener('lostpointercapture', interruptDrag);
-  el.addEventListener('keydown', moveByKey);
-  el.addEventListener('click', onButtonClick);
-  button = { ...mounted, el, label };
-  if (clickGate.busy) syncButtonState();
-  return button;
-}
-
-function hideButton(): void {
-  cancelDrag();
-  layout = null;
-  cancelSettle();
-  anchoredVideo = null;
-  activePreview = null;
-  if (button !== null) setHostStyle(button.host, 'display', 'none');
-}
-
-/** Reflect the same click gate on the current control, including after a card remount. */
-function syncButtonState(): void {
-  if (dead || button === null) return;
-  const busy = clickGate.busy;
-  button.el.disabled = busy;
-  button.label.textContent = busy ? S.compactBusy : S.download;
-  button.el.setAttribute('aria-label', busy ? S.sending : S.sendWithFetchly);
-  button.el.setAttribute('aria-busy', String(busy));
-}
-
 function showBusy(): void {
-  syncButtonState();
+  for (const mark of marks.values()) mark.syncButtonState();
   // The label's width changed: place the button again so it stays inside the video's corner.
   scheduleFrame();
 }
@@ -479,47 +309,358 @@ function onSendFailed(failure: SendFailure): void {
   if (clickAction(failure) === 'remove') teardown();
 }
 
-function onButtonClick(event: MouseEvent): void {
-  // A page's el.click() is untrusted (PA3-1); only real input sends.
-  if (!event.isTrusted || dead) return;
-  event.preventDefault();
-  event.stopPropagation();
-  if (event.detail !== 0 && (suppressRelease || drag)) return;
-  if (settleTimer !== null || anchoredVideo === null) return;
-  if (activePreview) {
-    const current = previewOf(anchoredVideo);
-    if (!canHoldPosition() || current?.card !== activePreview.card || current.videoId !== activePreview.videoId) {
+
+function selectedMedia(video: HTMLVideoElement): string | null {
+  const src = video.currentSrc;
+  if (!src || !/^https?:\/\//iu.test(src)) return '';
+  if (src.length > 8192) return null;
+  return src.split('#', 1)[0] ?? '';
+}
+
+// Each video owns its listeners, drag coordinates and pending player swap.
+// The throttle and the reply gate still belong to the whole frame.
+type MarkKind = 'player' | 'preview';
+type Fraction = { x: number; y: number };
+type MarkPosition = { player: Fraction | null; preview: Fraction | null; keyboard: Record<MarkKind, boolean> };
+// Overlap can temporarily remove the mark. Keep only coordinates keyed by the surviving element.
+const placements = new WeakMap<HTMLVideoElement, MarkPosition>();
+
+function createMark(video: HTMLVideoElement) {
+  let button: ButtonUi | null = null;
+  // Player swaps can briefly leave only a sidebar preview. Hold the old position for one
+  // short, non-renewing interval. Never send a handoff from that stale position.
+  let activePreview: Preview | null = null;
+  let mediaUrl: string | undefined;
+  let anchoredVideo: HTMLVideoElement | null = null;
+  let settleTimer: ReturnType<typeof setTimeout> | null = null;
+
+  function canHoldPosition(): boolean {
+    return button !== null && button.host.isConnected && button.host.parentNode === button.parent &&
+      button.host.ownerDocument === document && layerIntact(button);
+  }
+
+  function cancelSettle(): void {
+    if (settleTimer !== null) clearTimeout(settleTimer);
+    settleTimer = null;
+  }
+
+  // Coordinates live only for this document. A preview and a full player have
+  // independent placements, so moving one does not put the other over subtitles.
+  type Layout = { box: VideoBox; kind: MarkKind; at: Placement; bounds: MarkBounds; keyBounds: MarkBounds; width: number; origin: Fraction };
+  const positions: MarkPosition = placements.get(video) ??
+    { player: null, preview: null, keyboard: { player: false, preview: false } };
+  placements.set(video, positions);
+  let layout: Layout | null = null;
+  let drag: { id: number; el: HTMLButtonElement; startX: number; startY: number; at: Placement;
+    next: Fraction | null } | null = null;
+  let suppressRelease = false;
+
+  function cancelDrag(): void {
+    const active = drag;
+    if (!active) return;
+    drag = null;
+    suppressRelease = true;
+    active.el.setAttribute('data-moving', 'no');
+    try { active.el.releasePointerCapture(active.id); } catch { /* Detached or already released. */ }
+    scheduleFrame();
+  }
+
+  // CSS can reorder equally sized players without firing ResizeObserver. The button is fixed
+  // to the viewport, so neither a stale press nor its release can select a different picture.
+  function matchesAnchor(box: VideoBox): boolean {
+    const old = layout?.box;
+    return !!old && old.left === box.left && old.top === box.top &&
+      old.width === box.width && old.height === box.height;
+  }
+
+  function startDrag(e: PointerEvent): void {
+    if (!e.isTrusted || !e.isPrimary || e.button !== 0 || drag || !button || !layout ||
+        clickGate.busy || settleTimer !== null || !canHoldPosition()) return;
+    e.stopPropagation();
+    if (!activePreview && !matchesAnchor(video.getBoundingClientRect())) {
+      suppressRelease = true;
       scheduleFrame();
       return;
     }
-  } else {
-    // A SPA can remove or hide the old player before our next animation frame.
-    const v = anchoredVideo;
-    if (!canHoldPosition() || !v.isConnected || v.ownerDocument !== document || document.fullscreenElement ||
-        !allowsVideoButton(v) || !playerVisible(v) ||
-        chooseVideo([v.getBoundingClientRect()], { width: window.innerWidth, height: window.innerHeight }) === null) {
-      scheduleFrame();
+    suppressRelease = false;
+    try { button.el.setPointerCapture(e.pointerId); } catch { return; }
+    const { at, width } = layout;
+    // If the press landed on the extended text, bring the compact mark under
+    // the pointer when that text folds away. Preserve the grab offset on the icon.
+    const left = e.clientX < at.left || e.clientX > at.left + width ? e.clientX - width / 2 : at.left;
+    drag = { id: e.pointerId, el: button.el, startX: e.clientX, startY: e.clientY, at: { left, top: at.top }, next: null };
+  }
+
+  function moveDrag(e: PointerEvent): void {
+    if (!e.isTrusted || !drag || drag.id !== e.pointerId || !layout) return;
+    e.stopPropagation();
+    const dx = e.clientX - drag.startX, dy = e.clientY - drag.startY;
+    if (!drag.next && Math.hypot(dx, dy) < 5) return;
+    drag.next = markFraction(layout.bounds, drag.at.left + dx, drag.at.top + dy, layout.origin);
+    drag.el.setAttribute('data-moving', 'yes');
+    scheduleFrame();
+  }
+
+  function finishDrag(e: PointerEvent): void {
+    if (!e.isTrusted || !drag || drag.id !== e.pointerId || !layout) return;
+    moveDrag(e);
+    if (drag.next) {
+      positions[layout.kind] = drag.next;
+      positions.keyboard[layout.kind] = false;
+    }
+    suppressRelease = !!drag.next;
+    drag.el.setAttribute('data-moving', 'no');
+    drag = null;
+    // Native pointerup implicitly releases capture and may still dispatch click.
+  }
+
+  function interruptDrag(e: PointerEvent): void {
+    if (e.isTrusted && drag?.id === e.pointerId) cancelDrag();
+  }
+
+  function moveByKey(e: KeyboardEvent): void {
+    if (!e.isTrusted || !layout || drag || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey ||
+        e.isComposing || clickGate.busy || settleTimer !== null) return;
+    const { at, keyBounds: bounds, kind } = layout;
+    const from = positions.keyboard[kind] ? positions[kind] : null;
+    const current = from ? markPlace(bounds, from) : at;
+    let { left, top } = current;
+    switch (e.key) {
+      case 'ArrowUp': top -= 12; break;
+      case 'ArrowDown': top += 12; break;
+      case 'ArrowLeft': left -= 12; break;
+      case 'ArrowRight': left += 12; break;
+      case 'Home': break;
+      default: return;
+    }
+    e.preventDefault();
+    e.stopPropagation();
+    positions[kind] = e.key === 'Home' ? null : markFraction(bounds, left, top, from ?? layout.origin);
+    positions.keyboard[kind] = e.key !== 'Home';
+    scheduleFrame();
+  }
+
+  function removeMark(ui: ButtonUi): void {
+    cancelDrag();
+    layout = null;
+    ui.el.removeEventListener('pointerdown', startDrag);
+    ui.el.removeEventListener('pointermove', moveDrag);
+    ui.el.removeEventListener('pointerup', finishDrag);
+    ui.el.removeEventListener('pointercancel', interruptDrag);
+    ui.el.removeEventListener('lostpointercapture', interruptDrag);
+    ui.el.removeEventListener('keydown', moveByKey);
+    discard(ui, ui.el, onButtonClick);
+  }
+
+  function ensureButton(card?: HTMLElement): ButtonUi | null {
+    // G2, H3: the cached host is reused only where it was put: connected, in this document, under the element it was
+    // mounted under. A page can replace its documentElement, or move the host elsewhere (another document, another
+    // element, a shadow tree); such a host is discarded (H2) and the button is mounted again.
+    if (button !== null && !(button.host.isConnected && button.host.ownerDocument === document &&
+      button.host.parentNode === button.parent && layerIntact(button) &&
+      (button.svgRoot ?? button.parent) === (card ?? document.documentElement))) {
+      removeMark(button);
+      button = null;
+    }
+    if (button !== null || buttonFailed) return button;
+    // In standalone SVG, create native HTML controls so Tab, activation and disabled work.
+    let el: HTMLButtonElement;
+    let label: HTMLElement;
+    let anchor: HTMLElement;
+    try {
+      el = document.createElementNS('http://www.w3.org/1999/xhtml', 'button') as HTMLButtonElement;
+      label = document.createElementNS('http://www.w3.org/1999/xhtml', 'span');
+      anchor = document.createElementNS('http://www.w3.org/1999/xhtml', 'div');
+    } catch {
+      return null;
+    }
+    el.type = 'button';
+    el.setAttribute('aria-label', S.sendWithFetchly);
+    label.textContent = S.download;
+    el.appendChild(videoMark());
+    el.appendChild(label);
+    anchor.className = 'anchor';
+    anchor.appendChild(el);
+    const mounted = mount(BUTTON_CSS, anchor, undefined, card);
+    // H4: only the sheet's failure is kept; any other failure is this attempt's only.
+    if (mounted === 'sheet') buttonFailed = true;
+    if (mounted === null || mounted === 'sheet') return null;
+    // The listener goes on only once the host is in the page, so a failed mount leaves no live control anywhere.
+    el.setAttribute('aria-description', S.moveMark);
+    el.addEventListener('pointerdown', startDrag);
+    el.addEventListener('pointermove', moveDrag);
+    el.addEventListener('pointerup', finishDrag);
+    el.addEventListener('pointercancel', interruptDrag);
+    el.addEventListener('lostpointercapture', interruptDrag);
+    el.addEventListener('keydown', moveByKey);
+    el.addEventListener('click', onButtonClick);
+    button = { ...mounted, el, label };
+    if (clickGate.busy) syncButtonState();
+    return button;
+  }
+
+  function hideButton(): void {
+    cancelDrag();
+    layout = null;
+    cancelSettle();
+    anchoredVideo = null;
+    activePreview = null;
+    if (button !== null) setHostStyle(button.host, 'display', 'none');
+  }
+
+  /** Reflect the same click gate on the current control, including after a card remount. */
+  function syncButtonState(): void {
+    if (dead || button === null) return;
+    const busy = clickGate.busy;
+    button.el.disabled = busy;
+    button.label.textContent = busy ? S.compactBusy : S.download;
+    button.el.setAttribute('aria-label', busy ? S.sending : S.sendWithFetchly);
+    button.el.setAttribute('aria-busy', String(busy));
+  }
+
+  function onButtonClick(event: MouseEvent): void {
+    // A page's el.click() is untrusted (PA3-1); only real input sends.
+    if (!event.isTrusted || dead) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.detail !== 0 && (suppressRelease || drag)) return;
+    if (settleTimer !== null || anchoredVideo === null) return;
+    if (activePreview) {
+      const current = previewOf(anchoredVideo);
+      if (!canHoldPosition() || current?.card !== activePreview.card || current.videoId !== activePreview.videoId) {
+        scheduleFrame();
+        return;
+      }
+    } else {
+      // A SPA can remove or hide the old player before our next animation frame.
+      const v = anchoredVideo;
+      if (!usesPageTarget()) {
+        // A new sibling can appear before the debounced observer runs. Never
+        // forward a page-wide click when it now needs an exact media target.
+        const state = playerState(Array.from(document.getElementsByTagName('video')));
+        if (!state.targets.has(v) || state.targets.get(v) !== mediaUrl) {
+          scheduleScan();
+          scheduleFrame();
+          return;
+        }
+      }
+      if (!matchesAnchor(v.getBoundingClientRect()) ||
+          (mediaUrl !== undefined && selectedMedia(v) !== mediaUrl) ||
+          !canHoldPosition() || !v.isConnected || v.ownerDocument !== document || document.fullscreenElement ||
+          !allowsVideoButton(v) || !playerVisible(v) ||
+          chooseVideo([v.getBoundingClientRect()], { width: window.innerWidth, height: window.innerHeight }) === null) {
+        scheduleFrame();
+        return;
+      }
+    }
+    const click = clickGate.begin();
+    // A click while the button is busy (it is disabled then) sends nothing.
+    if (click === null) return;
+    let sent: Promise<unknown>;
+    try {
+      sent = Promise.resolve(chrome.runtime.sendMessage(activePreview
+        ? { type: 'fetchly:preview', videoId: activePreview.videoId }
+        : mediaUrl !== undefined ? { type: 'fetchly:media', mediaUrl }
+        : { type: 'fetchly:handoff' }));
+    } catch (error) {
+      onSendFailed({ how: 'threw', error });
       return;
     }
+    sent.then(
+      // R3: { shown: true } means frame 0 showed the toast, so this click's button comes back at once (also in a sub-frame).
+      // Anything else is a reply of nothing (X22): the button comes back by the click's own 5 s timer.
+      (reply: unknown) => clickGate.settle(click, reply),
+      (error: unknown) => onSendFailed({ how: 'rejected', error }),
+    );
   }
-  const click = clickGate.begin();
-  // A click while the button is busy (it is disabled then) sends nothing.
-  if (click === null) return;
-  let sent: Promise<unknown>;
-  try {
-    sent = Promise.resolve(chrome.runtime.sendMessage(activePreview
-      ? { type: 'fetchly:preview', videoId: activePreview.videoId }
-      : { type: 'fetchly:handoff' }));
-  } catch (error) {
-    onSendFailed({ how: 'threw', error });
-    return;
+
+  function placeButton(video: HTMLVideoElement, box: VideoBox, preview: Preview | null,
+    nextMedia: string | undefined, occupied: VideoBox[]): void {
+    const viewport = { width: window.innerWidth, height: window.innerHeight };
+    if (document.fullscreenElement || chooseVideo([box], viewport) === null) {
+      const collapsed = box.width <= 0 || box.height <= 0;
+      if (collapsed && !document.fullscreenElement && !activePreview && anchoredVideo &&
+          allowsVideoButton(video) && canHoldPosition()) {
+        cancelDrag();
+        settleTimer ??= setTimeout(() => {
+          settleTimer = null;
+          anchoredVideo = null;
+          scheduleFrame();
+        }, PLAYER_SETTLE_MS);
+        return;
+      }
+      hideButton();
+      return;
+    }
+    cancelSettle();
+    if (nextMedia !== mediaUrl) cancelDrag();
+    mediaUrl = nextMedia;
+    const b = ensureButton(preview?.card);
+    if (b === null) return;
+    // Shown before it is measured: a host with display none has no size.
+    setHostStyle(b.host, 'display', 'block');
+    const size = { width: b.host.offsetWidth, height: b.host.offsetHeight };
+    const direction = getComputedStyle(video).direction === 'rtl' ? 'rtl' : 'ltr';
+    const corner = buttonPlace(box, viewport, size, direction);
+    if (corner === null) {
+      hideButton();
+      return;
+    }
+    if (anchoredVideo !== video || activePreview?.videoId !== preview?.videoId) cancelDrag();
+    anchoredVideo = video;
+    activePreview = preview;
+    const kind = preview ? 'preview' : 'player';
+    const bounds = markBounds(box, viewport, size);
+    const fraction = drag?.next ?? positions[kind];
+    const start = preview ? { left: corner.left, top: bounds.top + bounds.travelY / 2 }
+      : outsidePlayer(box, viewport, size, corner, occupied);
+    // Keyboard travel includes the outside starting point. Pointer placement
+    // retains the original in-picture fractions across resizing and clipping.
+    const leftEdge = Math.min(start.left, bounds.left), topEdge = Math.min(start.top, bounds.top);
+    const keyBounds = {
+      left: leftEdge, top: topEdge,
+      travelX: Math.max(start.left, bounds.left + bounds.travelX) - leftEdge,
+      travelY: Math.max(start.top, bounds.top + bounds.travelY) - topEdge,
+    };
+    const at = fraction ? markPlace(positions.keyboard[kind] && !drag?.next ? keyBounds : bounds, fraction) : start;
+    occupied.push({ ...at, ...size });
+    const origin = fraction ?? { x: direction === 'rtl' ? 0 : 1, y: preview ? 0.5 : 0 };
+    if (!preview && drag && !drag.next && !matchesAnchor(box)) cancelDrag();
+    // Snapshot numeric fields. DOMRect properties need not be enumerable.
+    const anchorBox = { left: box.left, top: box.top, width: box.width, height: box.height };
+    layout = { box: anchorBox, kind, at, bounds, keyBounds, width: size.width, origin };
+    // Expand toward the larger free side so the hover text stays over the video.
+    const left = at.left - Math.max(box.left, 0);
+    const right = Math.min(viewport.width, box.left + box.width) - at.left - size.width;
+    const side = fraction ? (left > right ? 'right' : 'left') : direction === 'rtl' ? 'left' : 'right';
+    const tight = preview || Math.max(left, right) + size.width < 182 ? 'yes' : 'no';
+    if (b.el.getAttribute('data-side') !== side) b.el.setAttribute('data-side', side);
+    if (b.el.getAttribute('data-tight') !== tight) b.el.setAttribute('data-tight', tight);
+    if (preview) {
+      // A child of the card stays inside YouTube's hover boundary. Keep clear of
+      // mute and caption controls at the top, and of the scrubber at the bottom.
+      setHostStyle(b.host, 'position', 'absolute');
+      setHostStyle(b.host, 'pointer-events', 'auto');
+      setHostStyle(b.host, 'top', `${Math.round(at.top - box.top)}px`);
+      setHostStyle(b.host, 'left', `${Math.round(at.left - box.left)}px`);
+      setHostStyle(b.host, 'right', 'auto');
+      return;
+    }
+    setHostStyle(b.host, 'left', `${Math.round(at.left)}px`);
+    setHostStyle(b.host, 'top', `${Math.round(at.top)}px`);
+    setHostStyle(b.host, 'right', 'auto');
+    setHostStyle(b.host, 'bottom', 'auto');
   }
-  sent.then(
-    // R3: { shown: true } means frame 0 showed the toast, so this click's button comes back at once (also in a sub-frame).
-    // Anything else is a reply of nothing (X22): the button comes back by the click's own 5 s timer.
-    (reply: unknown) => clickGate.settle(click, reply),
-    (error: unknown) => onSendFailed({ how: 'rejected', error }),
-  );
+
+  function dispose(): void {
+    cancelSettle();
+    if (button !== null) removeMark(button);
+    button = null;
+    anchoredVideo = null;
+    activePreview = null;
+  }
+
+  return { placeButton, dispose, syncButtonState, cancelDrag };
 }
 
 /** The videos of this document, and a size watch on each (enlarged videos). */
@@ -543,7 +684,7 @@ interface Preview {
   card: HTMLElement;
   videoId: string;
 }
-let activePreview: Preview | null = null;
+
 
 // YouTube may leave a hidden player behind when recycling the card. Only one
 // visible player may own the action, including between the last scan and click.
@@ -602,7 +743,7 @@ function scheduleFrame(): void {
   if (dead || frameRequest !== null) return;
   frameRequest = requestAnimationFrame(() => {
     frameRequest = null;
-    placeButton();
+    placeMarks();
   });
 }
 
@@ -617,91 +758,77 @@ function scheduleScan(): void {
   }, SCAN_DELAY_MS);
 }
 
-/**
- * Puts the button 8 px inside the chosen video's top corner at the inline end, in the part that is in view
- * (buttonPlace); hidden when no video qualifies or when that part cannot hold the button (NB-d).
- */
-function placeButton(): void {
-  if (dead) return;
-  if (anchoredVideo && !activePreview && !allowsVideoButton(anchoredVideo)) hideButton();
+function usesPageTarget(): boolean {
+  return storeEdition || /(^|\.)youtube(?:-nocookie)?\.com$/iu.test(window.location.hostname.replace(/\.+$/u, ''));
+}
+
+// Compare only visible players. A small crop or a one-pixel layout change
+// does not make the player painted underneath safe to select.
+function coveredBy(a: VideoBox, b: VideoBox): boolean {
+  return a.left >= b.left - 1 && a.top >= b.top - 1 &&
+    a.left + a.width <= b.left + b.width + 1 && a.top + a.height <= b.top + b.height + 1;
+}
+
+function playerState(players: readonly HTMLVideoElement[]) {
   const viewport = { width: window.innerWidth, height: window.innerHeight };
-  const previews = videos.map((v) => allowsVideoButton(v) ? undefined : previewOf(v));
-  const boxes: VideoBox[] = videos.map((v, i) => {
-    // undefined denotes a regular player, null a thumbnail with no safe destination.
-    if (previews[i] === null || !playerVisible(v)) {
-      return { left: 0, top: 0, width: 0, height: 0 };
-    }
-    const r = (previews[i]?.card ?? v).getBoundingClientRect();
-    return { left: r.left, top: r.top, width: r.width, height: r.height };
+  const pageTarget = usesPageTarget();
+  const previews = players.map(v => allowsVideoButton(v) ? undefined : previewOf(v));
+  const boxes = players.map((v, i) => {
+    if (!v.isConnected || previews[i] === null || !playerVisible(v)) return { left: 0, top: 0, width: 0, height: 0 };
+    return (previews[i]?.card ?? v).getBoundingClientRect();
   });
-  // Hidden in fullscreen.
-  const index = document.fullscreenElement ? null : chooseVideo(boxes, viewport);
-  const video = index === null ? undefined : videos[index];
-  const box = index === null ? undefined : boxes[index];
-  const preview = index === null ? null : previews[index] ?? null;
-  if (!preview && !activePreview && anchoredVideo && video !== anchoredVideo && !document.fullscreenElement && canHoldPosition()) {
-    const previous = boxes[videos.indexOf(anchoredVideo)];
-    // A normal scroll out of view must still move or hide the button immediately.
-    const scrolledOut = previous && previous.width > 0 && previous.height > 0 &&
-      (previous.left >= viewport.width || previous.top >= viewport.height ||
-        previous.left + previous.width <= 0 || previous.top + previous.height <= 0);
-    if (!scrolledOut) {
-      cancelDrag();
-      settleTimer ??= setTimeout(() => {
-        settleTimer = null;
-        anchoredVideo = null;
-        scheduleFrame();
-      }, PLAYER_SETTLE_MS);
-      return;
+  const best = pageTarget ? chooseVideo(boxes, viewport) : null;
+  // Count full-sized offscreen players too. Scrolling must never turn a specific choice into a page request.
+  const grid = !pageTarget && boxes.filter(({ width, height }) =>
+    chooseVideo([{ width, height, left: 0, top: 0 }], viewport) !== null).length > 1;
+  const targets = new Map<HTMLVideoElement, string | undefined>();
+  const visibleBoxes = pageTarget ? [] : boxes.filter(box => chooseVideo([box], viewport) !== null);
+  for (const [index, video] of players.entries()) {
+    if (!video.isConnected || video.ownerDocument !== document) continue;
+    const box = boxes[index]!;
+    // Remember the source even when a player has never been visible or exposed.
+    // A seek fragment is not part of the network resource used to identify this player.
+    const identity = video.currentSrc?.split('#', 1)[0] ?? '';
+    const previous = mediaGrid.get(video);
+    // An empty currentSrc during loading is not evidence of a new single-player resource.
+    if (grid && chooseVideo([{ left: 0, top: 0, width: box.width, height: box.height }], viewport) !== null) {
+      mediaGrid.set(video, identity || previous || '');
+    } else if (identity && previous !== undefined) {
+      if (!previous) mediaGrid.set(video, identity);
+      else if (previous !== identity) mediaGrid.delete(video);
     }
+    const visible = chooseVideo([box], viewport) !== null;
+    if (pageTarget && best !== null && index !== best) continue;
+    if (!visible && !marks.has(video)) continue;
+    if (visible && visibleBoxes.some(other => other !== box && (coveredBy(box, other) || coveredBy(other, box)))) continue;
+    const src = selectedMedia(video);
+    const exact = !pageTarget && (mediaGrid.has(video) || (!isTopFrame && src !== ''));
+    // An over-limit selector cannot identify this player. Never substitute the parent page.
+    if (exact && src === null) continue;
+    targets.set(video, exact ? src ?? undefined : undefined);
   }
-  cancelSettle();
-  if (video === undefined || box === undefined) {
-    hideButton();
-    return;
+  return { targets, boxes, previews, visibleBoxes };
+}
+
+/** Preserve a stable host per visible player. YouTube and Store use their page-level targets. */
+function placeMarks(): void {
+  if (dead) return;
+  const { targets, boxes, previews, visibleBoxes } = playerState(videos);
+  const occupied: VideoBox[] = [...visibleBoxes];
+  for (const [index, video] of videos.entries()) {
+    if (!targets.has(video)) continue;
+    let mark = marks.get(video);
+    if (!mark) {
+      mark = createMark(video);
+      marks.set(video, mark);
+    }
+    mark.placeButton(video, boxes[index]!, previews[index] ?? null, targets.get(video), occupied);
   }
-  const b = ensureButton(preview?.card);
-  if (b === null) return;
-  // Shown before it is measured: a host with display none has no size.
-  setHostStyle(b.host, 'display', 'block');
-  const size = { width: b.host.offsetWidth, height: b.host.offsetHeight };
-  const direction = getComputedStyle(video).direction === 'rtl' ? 'rtl' : 'ltr';
-  const corner = buttonPlace(box, viewport, size, direction);
-  if (corner === null) {
-    hideButton();
-    return;
+  for (const [video, mark] of marks) {
+    if (targets.has(video)) continue;
+    mark.dispose();
+    marks.delete(video);
   }
-  if (anchoredVideo !== video || activePreview?.videoId !== preview?.videoId) cancelDrag();
-  anchoredVideo = video;
-  activePreview = preview;
-  const kind = preview ? 'preview' : 'player';
-  const bounds = markBounds(box, viewport, size);
-  const fraction = drag?.next ?? positions[kind];
-  const at = fraction ? markPlace(bounds, fraction) : preview
-    ? { left: corner.left, top: bounds.top + bounds.travelY / 2 } : corner;
-  const origin = fraction ?? { x: direction === 'rtl' ? 0 : 1, y: preview ? 0.5 : 0 };
-  layout = { kind, at, bounds, width: size.width, origin };
-  // Expand toward the larger free side so the hover text stays over the video.
-  const left = at.left - Math.max(box.left, 0);
-  const right = Math.min(viewport.width, box.left + box.width) - at.left - size.width;
-  const side = fraction ? (left > right ? 'right' : 'left') : direction === 'rtl' ? 'left' : 'right';
-  const tight = preview || Math.max(left, right) + size.width < 182 ? 'yes' : 'no';
-  if (b.el.getAttribute('data-side') !== side) b.el.setAttribute('data-side', side);
-  if (b.el.getAttribute('data-tight') !== tight) b.el.setAttribute('data-tight', tight);
-  if (preview) {
-    // A child of the card stays inside YouTube's hover boundary. Keep clear of
-    // mute and caption controls at the top, and of the scrubber at the bottom.
-    setHostStyle(b.host, 'position', 'absolute');
-    setHostStyle(b.host, 'pointer-events', 'auto');
-    setHostStyle(b.host, 'top', `${Math.round(at.top - box.top)}px`);
-    setHostStyle(b.host, 'left', `${Math.round(at.left - box.left)}px`);
-    setHostStyle(b.host, 'right', 'auto');
-    return;
-  }
-  setHostStyle(b.host, 'left', `${Math.round(at.left)}px`);
-  setHostStyle(b.host, 'top', `${Math.round(at.top)}px`);
-  setHostStyle(b.host, 'right', 'auto');
-  setHostStyle(b.host, 'bottom', 'auto');
 }
 
 const resizeObserver = new ResizeObserver(() => scheduleFrame());
@@ -778,8 +905,9 @@ function renderToast(view: ToastView): Handled {
     const ui = ensureToast();
     if (ui === null) return 'failed';
     ui.title.textContent = S[view.key];
-    ui.detail.textContent = view.detail ?? '';
-    ui.detail.hidden = view.detail === null;
+    const detail = view.key === 'appNotRunning' ? S.appNotRunningHint : view.detail;
+    ui.detail.textContent = detail ?? '';
+    ui.detail.hidden = detail === null;
     setHostStyle(ui.host, 'display', 'block');
     return 'shown';
   } catch {
@@ -864,7 +992,7 @@ function onWorkerMessage(message: unknown, sender: chrome.runtime.MessageSender,
 /** X15: leaving the page stops polling; nothing resumes from the back/forward cache. NB-c: a page's synthetic event is ignored. */
 function onPageHide(event: Event): void {
   if (!event.isTrusted) return;
-  cancelDrag();
+  for (const mark of marks.values()) mark.cancelDrag();
   pollLoop.pagehide();
   toastState.close();
 }
@@ -876,9 +1004,6 @@ function onPageHide(event: Event): void {
 function teardown(): void {
   if (dead) return;
   dead = true;
-  cancelSettle();
-  anchoredVideo = null;
-  activePreview = null;
   mutationObserver.disconnect();
   resizeObserver.disconnect();
   observed.clear();
@@ -902,10 +1027,8 @@ function teardown(): void {
     // The extension context is gone; its listeners went with it.
   }
   // H2: both cached hosts are discarded wherever they are now, detached ones included.
-  if (button !== null) {
-    removeMark(button);
-    button = null;
-  }
+  for (const mark of marks.values()) mark.dispose();
+  marks.clear();
   if (toastUi !== null) {
     discard(toastUi, toastUi.close, onToastClose);
     toastUi = null;

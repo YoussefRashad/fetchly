@@ -205,8 +205,8 @@ export const OUTCOME_TOASTS: readonly (readonly [outcome: string, key: string, e
   ['probe_failed', 'probeFailed', 'Fetchly could not read this link'],
 ];
 
-/** The toast keys the worker itself can send (plan section 7): the targets of the CallResult mapping. */
-export const WORKER_TOAST_KEYS = ['pairFirst', 'storageBlocked', 'appNotRunning', 'wrongProgram', 'tryAgain', 'busy', 'rateLimited', 'notReady', 'requestLost', 'appError', 'badLink', 'mismatch'] as const;
+/** The worker's CallResult mapping and the exact-media selection refusal. */
+export const WORKER_TOAST_KEYS = ['pairFirst', 'storageBlocked', 'appNotRunning', 'mediaUnavailable', 'wrongProgram', 'tryAgain', 'busy', 'rateLimited', 'notReady', 'requestLost', 'appError', 'badLink', 'mismatch'] as const;
 
 /** A string of exactly `n` UTF-16 units. */
 export const units = (n: number, ch = 'a'): string => ch.repeat(n);

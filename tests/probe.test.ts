@@ -4,11 +4,11 @@ import { SIGN_IN_HIDDEN, WEB_PAGE } from '../src/main/appReason';
 import { createHandoff } from '../src/main/handoff';
 import { createResolver } from '../src/main/fallback';
 import { FakeClock } from './server/fakes';
-import { rmSync } from 'node:fs';
 import type { ChildProcess } from 'node:child_process';
 import { EventEmitter, getEventListeners } from 'node:events';
-import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, readFileSync } from 'node:fs';
+import { testScratch } from './testScratch';
+import { probeTree } from './fakes/probeTree';
 import { join, resolve } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
@@ -949,34 +949,28 @@ describe('probeFile headers (A3)', () => {
 
 describe('probeUrl on a real process (A3)', () => {
   let dir: string;
-  const leftovers: number[] = [];
+  let tree: ReturnType<typeof probeTree>;
 
   beforeEach(() => {
-    dir = mkdtempSync(join(tmpdir(), 'fetchly-probe-'));
+    dir = testScratch('probe');
+    tree = probeTree(dir);
   });
-  afterEach(() => {
-    for (const pid of leftovers.splice(0)) {
-      try {
-        process.kill(pid);
-      } catch {
-        // already gone
-      }
-    }
-    delete process.env['FAKE_YTDLP_PIDFILE'];
+  afterEach(async () => {
     delete process.env['FAKE_YTDLP_ARGS'];
+    await tree.stop();
   });
 
   const alive = (pid: number): boolean => {
     try {
       process.kill(pid, 0);
       return true;
-    } catch {
-      return false;
+    } catch (error) {
+      return (error as NodeJS.ErrnoException).code !== 'ESRCH';
     }
   };
   /** The pids the fake wrote once its child ran. */
   async function pidsOf(file: string): Promise<{ self: number; child: number }> {
-    const found = await waitFor(() => {
+    return waitFor(() => {
       if (!existsSync(file)) return null;
       try {
         return JSON.parse(readFileSync(file, 'utf8')) as { self: number; child: number };
@@ -984,8 +978,6 @@ describe('probeUrl on a real process (A3)', () => {
         return null; // half written
       }
     }, 15000);
-    leftovers.push(found.self, found.child);
-    return found;
   }
 
   it('hands the headers to the real tool as arguments, the hostile User-Agent byte for byte, and the result is read', async () => {
@@ -1016,9 +1008,8 @@ describe('probeUrl on a real process (A3)', () => {
   });
 
   it('a timed-out probe ends the whole tree: the child that holds stdout is gone when it settles', async () => {
-    const pidFile = join(dir, 'pids.json');
-    process.env['FAKE_YTDLP_PIDFILE'] = pidFile;
-    const reason = await reasonOf(probe('probe-tree-hang', neverFetch, 3000));
+    const { pidFile, spawn } = tree;
+    const reason = await reasonOf(probe('probe-tree-hang', neverFetch, 3000, { spawn }));
     expect(reason).toBe(TIMED_OUT_TEXT);
     const pids = await pidsOf(pidFile);
     await waitFor(() => !alive(pids.child), 2000);
@@ -1027,13 +1018,12 @@ describe('probeUrl on a real process (A3)', () => {
   }, 30000);
 
   it('an abort ends the whole tree by one kill', async () => {
-    const pidFile = join(dir, 'pids.json');
-    process.env['FAKE_YTDLP_PIDFILE'] = pidFile;
+    const { pidFile, spawn } = tree;
     process.env['FAKE_YTDLP'] = 'probe-tree-hang';
     const { killTree } = await import('../src/main/killTree');
     const kill = vi.fn((child: ChildProcess) => killTree(child));
     const controller = new AbortController();
-    const settled = track(probeUrl(URL, FAKE, neverFetch, 30000, { signal: controller.signal, kill } as ProbeOpts));
+    const settled = track(probeUrl(URL, FAKE, neverFetch, 30000, { signal: controller.signal, kill, spawn } as ProbeOpts));
     const pids = await pidsOf(pidFile);
     controller.abort();
     await waitFor(() => settled.state !== 'pending', 15000);
@@ -1054,19 +1044,20 @@ describe('probeUrl on a real process (A3)', () => {
 
   // Freeze note N3: this spec has a lower bound only. A red run on a loaded machine is re-run alone.
   it('a process that exits while its child holds stdout: settles with STOPPED_EARLY, not before killGraceMs, and kills nothing', async () => {
-    const pidFile = join(dir, 'pids.json');
-    process.env['FAKE_YTDLP_PIDFILE'] = pidFile;
+    const { pidFile, spawn } = tree;
     process.env['FAKE_YTDLP'] = 'probe-orphan';
     const kill = vi.fn();
     const t0 = performance.now();
-    const reason = await reasonOf(probeUrl(URL, FAKE, neverFetch, 30000, { killGraceMs: 300, kill } as ProbeOpts));
+    const reason = await reasonOf(probeUrl(URL, FAKE, neverFetch, 30000, { killGraceMs: 300, kill, spawn } as ProbeOpts));
     const elapsed = performance.now() - t0;
     const pids = await pidsOf(pidFile);
     expect(reason).toBe(STOPPED_EARLY_TEXT);
     expect(elapsed).toBeGreaterThanOrEqual(300);
     expect(kill).not.toHaveBeenCalled();
-    // The probe did not end the leftover child: it is left to killStrays. The spec ends it here (afterEach).
+    // The probe did not end the detached child. Only the fixture's own cleanup should do so.
     expect(alive(pids.child)).toBe(true);
+    await tree.stop();
+    await waitFor(() => !alive(pids.child));
   }, 30000);
 });
 
@@ -2097,10 +2088,9 @@ describe('C16 authenticated file probe', () => {
 
 describe('C4/C16/C17 real fake-process handovers and redaction', () => {
   let dir: string;
-  beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'fetchly-cookie-test-')); });
+  beforeEach(() => { dir = testScratch('cookie-test'); });
   afterEach(() => {
     delete process.env['FAKE_YTDLP_COOKIE_LOG'];
-    rmSync(dir, { recursive: true, force: true });
   });
   it.each(['probe-unsupported', 'probe-direct'])('passes cookies for the %s file handover and follows normally without sign-in', async scenario => {
     const seen: [RequestInit['redirect'], string | null][] = [];

@@ -4,8 +4,12 @@ The automated tests never touch the external network or the real tools. These ch
 do, so they are run by hand with real links. Tick each one; note anything
 that differs from "Expected".
 
-Start from a clean profile for check 1: quit Fetchly from the tray and delete
-`%APPDATA%\fetchly`.
+Start check 1 with a new, disposable user-data directory. Never remove or reuse
+your everyday Fetchly profile. For the real-check driver, use a fresh
+`FETCHLY_E2E_DIR` if the default directory already has a legacy profile.
+The driver creates its own `profile` and checks its directory identity on
+subsequent runs. An unmarked profile, a junction or a copied marker is refused.
+Keep the exclusive suite lock for the entire run.
 
 | # | Do | Expected |
 | --- | --- | --- |

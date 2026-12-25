@@ -3,7 +3,7 @@ import { join, win32 } from 'node:path';
 import { DEFAULT_SERVER_PORT } from '../../shared/protocol';
 import type { Job, Settings, Snapshot } from '../../shared/types';
 import { writeAtomic } from '../atomicFile';
-import { ACTIVE } from './state';
+import { ACTIVE, transition } from './state';
 import { normalizeSettings, parseSettings, parseSnapshotFile } from './validate';
 
 // Defined next to the settings parser; still exported here for the existing callers.
@@ -107,7 +107,7 @@ export class Store {
       const jobs = parsed.jobs.map((j): Job => {
         // A job that was running when the app last stopped was cut off: its process
         // may still be alive until a check for leftover processes has run.
-        if (ACTIVE.has(j.state)) return { ...j, state: 'paused', speed: 0, eta: null, interrupted: true };
+        if (ACTIVE.has(j.state)) return { ...transition(j, { type: 'interrupt' }), interrupted: true };
         return j.state === 'paused' ? j : { ...j, interrupted: false };
       });
       return { snapshot: { jobs, groups: parsed.groups }, recoveredCorrupt: null };
