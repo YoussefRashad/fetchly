@@ -22,6 +22,16 @@ function snap(jobs: Job[] = []): Snapshot {
 const READY: EngineStatus = { state: 'ready' };
 
 describe('banners', () => {
+  it('offers recovery only when records are available and warns otherwise', () => {
+    const messages = () => (['available', 'unavailable'] as const).flatMap(recovery =>
+      banners({ ...status(READY), recovery }, snap()));
+    expect(messages()).toEqual([
+      { id: 'recovery', text: 'Fetchly kept download files for recovery.', action: 'reviewRecovery', tone: 'warn', opens: null },
+      { id: 'recovery', text: 'Recovery needs access to the folder and a successful check for running downloads. Check the folder and restart Fetchly.', action: null, tone: 'warn', opens: null },
+    ]);
+    setLanguage('ar');
+    expect(messages().map(m => m.text)).toEqual([expect.stringContaining('التنزيل'), expect.stringContaining('الاسترداد')]);
+  });
   it('shows nothing when all is well', () => {
     expect(banners(status(READY), snap())).toEqual([]);
     expect(banners(status(READY), snap([makeJob({ state: 'paused' }), makeJob({ state: 'downloading' })]))).toEqual([]);

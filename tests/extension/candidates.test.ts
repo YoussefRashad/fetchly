@@ -675,6 +675,85 @@ describe('a redirected player', () => {
   const chosen = async (w: World, mediaUrl: string, over: object = {}) =>
     (await w.store.read(7, { ...click, frameId: 3, documentId: 'child', mediaUrl, ...over }, w.clock.wallNow())).map((c) => c.url);
 
+  async function pageWithPlayer() {
+    const w = world();
+    await redirected(w, [base + 'existing.mp4'], { requestId: 'existing' });
+    w.events.tabs.onUpdated.dispatch(7, { url: click.tabUrl });
+    await flush();
+    return w;
+  }
+
+  it.each([false, true])('does not let a previous page redirect select or replace the new player (delayed response %s)', async delayed => {
+    const w = await pageWithPlayer();
+    const { webRequest, tabs } = w.events;
+    const old = event({ ...media, requestId: 'old' });
+    webRequest.onSendHeaders.dispatch({ ...old, url: first });
+    webRequest.onSendHeaders.dispatch({ ...old, requestHeaders: [{ name: 'Referer', value: click.tabUrl }] });
+    tabs.onUpdated.dispatch(7, { url: click.tabUrl + '2' });
+    const current = base + 'current.mp4';
+    if (delayed) await redirected(w, [first, current], { requestId: 'new' });
+    webRequest.onHeadersReceived.dispatch(old);
+    webRequest.onCompleted.dispatch(old);
+    await flush();
+    expect(await chosen(w, first)).toEqual(delayed ? [current] : []);
+    expect(await chosen(w, last)).toEqual([]);
+    expect(w.record()?.entries.some(e => e.url === last)).toBe(false);
+  });
+
+  it('ignores every remaining hop of an old request, without affecting other tabs or new requests', async () => {
+    const w = await pageWithPlayer();
+    for (const tabId of [7, 8]) w.events.webRequest.onSendHeaders.dispatch(event({ ...media, tabId, requestId: 'req' + tabId, url: first }));
+    w.events.tabs.onUpdated.dispatch(7, { url: click.tabUrl + '2' });
+    w.events.tabs.onUpdated.dispatch(7, { url: click.tabUrl });
+    await flush();
+    for (const tabId of [7, 8]) await redirected(w, [middle, last], { tabId, requestId: 'req' + tabId });
+    expect(await chosen(w, first)).toEqual([]);
+    expect(await chosen(w, middle)).toEqual([]);
+    expect(await chosen(w, last)).toEqual([]);
+    expect(w.record(8)?.entries[0]?.firstUrls).toEqual([first]);
+    await redirected(w, [first, last], { requestId: 'fresh' });
+    expect(await chosen(w, first)).toEqual([last]);
+  });
+
+  it.each([false, true])('preserves an in-flight redirect on same-page and hash-only updates (new worker %s)', async restart => {
+    const w = await pageWithPlayer();
+    const { webRequest, tabs } = restart ? w.start() : w.events;
+    webRequest.onSendHeaders.dispatch(event({ ...media, url: first }));
+    tabs.onUpdated.dispatch(7, { url: click.tabUrl });
+    tabs.onUpdated.dispatch(7, { url: click.tabUrl + '#t=1' });
+    webRequest.onSendHeaders.dispatch(event(media));
+    webRequest.onHeadersReceived.dispatch(event(media));
+    tabs.onUpdated.dispatch(7, { url: click.tabUrl + '#t=2' });
+    webRequest.onCompleted.dispatch(event(media));
+    await flush();
+    expect(await chosen(w, first)).toEqual([last]);
+  });
+
+  it('rejects a late response even before the first candidate record exists', async () => {
+    const w = world();
+    w.events.webRequest.onSendHeaders.dispatch(event({ ...media, url: first }));
+    w.events.tabs.onUpdated.dispatch(7, { url: click.tabUrl });
+    await redirected(w, [last]);
+    expect(await chosen(w, first)).toEqual([]);
+  });
+  it.each(['close', 'startup', 'install', 'frame', 'failed update'] as const)('retires an unfinished redirect on %s', async change => {
+    const w = change === 'frame' ? world() : await pageWithPlayer();
+    w.events.webRequest.onSendHeaders.dispatch(event({ ...media, url: first }));
+    if (change === 'close') w.events.tabs.onRemoved.dispatch(7);
+    if (change === 'startup') w.events.runtime.onStartup.dispatch();
+    if (change === 'install') w.events.runtime.onInstalled.dispatch();
+    if (change === 'frame') w.events.webRequest.onSendHeaders.dispatch(event({ type: 'sub_frame', frameId: 3, requestId: 'frame' }));
+    if (change === 'failed update') {
+      w.idb.sw.abortAt = 'write';
+      w.events.tabs.onUpdated.dispatch(7, { url: click.tabUrl + '2' });
+      await flush();
+      w.idb.sw.abortAt = 'none';
+    }
+    await redirected(w, [middle, last]);
+    expect(await chosen(w, first)).toEqual([]);
+    expect(await chosen(w, last)).toEqual([]);
+  });
+
   it('is found by its first address through several hops, and answers with the last', async () => {
     const w = world();
     await redirected(w, [first, middle, last]);

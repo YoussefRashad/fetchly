@@ -20,7 +20,9 @@ interface Props {
  */
 export function Banners({ banners, pending, settingsDisabled, message, onAction, onOpenSettings, onCloseMessage }: Props) {
   if (banners.length === 0 && !message) return null;
-  const actionLabels: Record<BannerAction, string> = { retryEngines: S.retry, confirmStraysGone: S.theyAreGone };
+  const actionLabels: Record<BannerAction, string> = {
+    retryEngines: S.retry, confirmStraysGone: S.theyAreGone, reviewRecovery: S.reviewRecovery,
+  };
   return (
     <div className="banners">
       {banners.map(({ id, text, action, tone, opens }) => (

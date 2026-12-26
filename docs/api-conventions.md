@@ -91,9 +91,13 @@ The store edition rejects this message. Both ordinary clicks and previews share 
 For media grids and direct embedded videos, Full can send `fetchly:media { mediaUrl }` on a trusted
 click. The worker uses the value only to select an exact recent browser observation in the same tab,
 frame, document and navigation epoch. A redirected player keeps its first address, so the value can match either
-the observed URL or an address the browser saw redirected to it. An `http` value with no record is tried as `https`, because the
-browser upgrades such a request before sending it. A match sends the observed URL via the existing handoff route
-without page metadata, cookies or other candidates. An eligible URL missing from the observations
+the observed URL or an address the browser saw redirected to it. Redirect associations expire with the observation
+or on a change of navigation epoch. A fresh response alone renews only its own URL.
+If no record matches an `http` value, the worker tries `https` only when the browser identifies the sending frame
+as HTTPS. A match sends the observed URL via the existing handoff route without page metadata, cookies or other
+candidates. To keep the viewing page private, this exact selection always sends `referer: null`, even if the
+worker observed a Referer during a redirect. Servers that require that header may refuse the download.
+An eligible URL missing from the observations
 reports `mediaUnavailable` and sends nothing to the desktop. An unsupported selector (including a
 blob in a grid), excluded segment, subtitle or key path, excluded host or selector of 4097 to 8192 UTF-16 units returns `badLink` without
 reading candidates. For longer HTTP(S) sources the content script
@@ -163,6 +167,9 @@ reaches the app through the worker's `fetchly:handoff`, `fetchly:preview` and `f
   A new check replaces any previous offer. A successful save consumes it.
   Each command returns a typed Result. A concurrent call fails with `updateBusy`.
   Unhandled update errors map to `updateFailed` without forwarding tool diagnostics.
+- Only the current window's main frame can call `retryFailed()` and `reviewRecovery()`. Neither accepts arguments.
+  Main selects failed jobs for retry. Recovery status is absent, `available` or `unavailable`. When available,
+  main opens one native review at a time. Recovery paths and records stay in main.
 - Pattern for a new channel: `.ai/context/code-patterns.md`, "IPC channel".
 
 ### Local video playback

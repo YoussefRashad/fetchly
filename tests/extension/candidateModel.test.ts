@@ -13,7 +13,7 @@
  * responseHeaders?: { name: string; value?: string }[] }. Click.tabUrl is a string.
  */
 import { describe, expect, it } from 'vitest';
-import { change, classify, parseRecord, select, type CandidateRecord, type Observation } from '../../extension/src/lib/candidateModel';
+import { change, classify, parseRecord, select, type CandidateRecord, type Click, type Observation } from '../../extension/src/lib/candidateModel';
 
 const time = 4_000_000;
 const base = 'https://cdn.example/';
@@ -37,7 +37,7 @@ function add(record: CandidateRecord | null, over: Partial<Observation> = {}, no
   if (!next) throw new Error('expected a record');
   return next;
 }
-const urls = (r: CandidateRecord | null, sender = click, now = time) => select(r, sender, now).map((c) => c.url);
+const urls = (r: CandidateRecord | null, sender: Click = click, now = time) => select(r, sender, now).map((c) => c.url);
 const address = (r: CandidateRecord | null, value: string, now = time) => change(r, { type: 'address', url: value }, now);
 const file = { kind: 'file' as const, url: base + 'movie.mp4' };
 
@@ -441,12 +441,15 @@ describe('a redirected player keeps its first address', () => {
 
   it('finds an http player the browser upgraded to https, never the other way round', () => {
     const http = (u: string) => u.replace('https:', 'http:');
+    const secure = { httpsFrame: true };
     let record = add(null, { ...child, firstUrl: page });
-    expect(urls(record, player(http(file.url)))).toEqual([file.url]);
-    expect(urls(record, player(http(page)))).toEqual([file.url]);
-    expect(urls(record, player(http(file.url), { frameId: 1 }))).toEqual([]);
+    expect(urls(record, player(http(file.url)))).toEqual([]);
+    expect(urls(record, player(http(page), { httpsFrame: false }))).toEqual([]);
+    expect(urls(record, player(http(file.url), secure))).toEqual([file.url]);
+    expect(urls(record, player(http(page), secure))).toEqual([file.url]);
+    expect(urls(record, player(http(file.url), { ...secure, frameId: 1 }))).toEqual([]);
     record = add(record, { ...child, url: http(file.url) }, time + 1);
-    expect(urls(record, player(http(file.url)), time + 1)).toEqual([http(file.url)]);
+    expect(urls(record, player(http(file.url), secure), time + 1)).toEqual([http(file.url)]);
     expect(urls(add(null, { ...child, url: http(file.url) }), player(file.url))).toEqual([]);
   });
 
@@ -461,11 +464,41 @@ describe('a redirected player keeps its first address', () => {
     expect(record.entries[0]?.firstUrls).toEqual([2, 3, 4, 5].map(at));
   });
 
-  it('keeps first addresses across a renewal by the same document, never by another one', () => {
+  it('only a new redirect in the current epoch can renew a first address', () => {
     const record = add(null, { ...child, firstUrl: page });
     const moved = address(record, 'https://page.example/next', time + 1)!;
-    expect(urls(add(moved, child, time + 2), player(page), time + 2)).toEqual([file.url]);
+    const renewed = add(moved, child, time + 2);
+    expect(urls(renewed, player(page), time + 2)).toEqual([]);
+    expect(renewed.entries[0]).not.toHaveProperty('firstUrls');
+    expect(urls(renewed, player(file.url), time + 2)).toEqual([file.url]);
+    expect(urls(add(renewed, { ...child, firstUrl: page }, time + 3), player(page), time + 3)).toEqual([file.url]);
     expect(add(moved, { ...child, documentId: 'other' }, time + 2).entries[0]).not.toHaveProperty('firstUrls');
+  });
+
+  it('moves a recent top-level response across navigation without the prior redirect', () => {
+    const record = add(null, { ...file, firstUrl: page });
+    const moved = address(record, 'https://page.example/next', time + 1)!;
+    expect(urls(moved, { ...click, mediaUrl: page }, time + 1)).toEqual([]);
+    expect(urls(moved, { ...click, mediaUrl: file.url }, time + 1)).toEqual([file.url]);
+    expect(moved.entries[0]).not.toHaveProperty('firstUrls');
+  });
+
+  it.each([1_800_000, -300_001])('refreshes outside the age window (%i ms) with current addresses only', age => {
+    const record = add(null, { ...child, firstUrl: page });
+    const now = time + age;
+    const renewed = add(record, { ...child, firstUrl: page + '2' }, now);
+    expect(urls(renewed, player(page), now)).toEqual([]);
+    expect(urls(renewed, player(page + '2'), now)).toEqual([file.url]);
+    expect(renewed.entries[0]?.firstUrls).toEqual([page + '2']);
+  });
+
+  it.each(['firstUrls', 'deadDocs'])('rejects a missing slot in a stored %s list', field => {
+    const record = add(null, child);
+    const sparse = [page];
+    sparse.length = 2;
+    const raw = field === 'deadDocs' ? { ...record, deadDocs: sparse }
+      : { ...record, entries: [{ ...record.entries[0], firstUrls: sparse }] };
+    expect(parseRecord(structuredClone(raw))).toBeNull();
   });
 
   it('drops them when a manifest is replaced in place: another query can be another player\'s video', () => {

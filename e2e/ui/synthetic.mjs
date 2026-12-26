@@ -43,6 +43,9 @@ export function bridge({ language, snapshot, stacked, startup, preferences, sche
       if (nextSchedule) schedule = nextSchedule;
       for (const cb of statusListeners) cb(engine ? { ...status(), engine } : status());
     },
+    publishRecovery(recovery) {
+      for (const cb of statusListeners) cb({ ...status(), recovery });
+    },
     publish(next) {
       snapshot = next;
       changed(next);
@@ -59,6 +62,9 @@ export function bridge({ language, snapshot, stacked, startup, preferences, sche
   };
   const command = kind => async (...args) => {
     ui.commands.push([kind, ...args]);
+    if (kind === 'retryFailed' && ui.outcome === 'holdRetry') {
+      return new Promise((resolve, reject) => ui.pending.push({ resolve, reject }));
+    }
     if (ui.outcome === 'reject') throw rejected();
     const code = args[1] === 'retry' ? 'toolsStarting' : args[1] === 'pause' ? 'pauseNotConfirmed' : 'cancelNotConfirmed';
     return ui.outcome === 'fail' ? failure(code) : ok();
@@ -134,5 +140,6 @@ export function bridge({ language, snapshot, stacked, startup, preferences, sche
       return ok();
     },
     job: command('job'), group: command('group'), openFile: command('openFile'), openFolder: command('openFolder'),
+    retryFailed: command('retryFailed'), reviewRecovery: command('reviewRecovery'),
   };
 }

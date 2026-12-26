@@ -25,6 +25,21 @@ it('returns null for rejected previewProbe senders and only calls through for th
   expect(handler).toHaveBeenCalledExactlyOnceWith('id');
 });
 
+it.each(['retryFailed', 'reviewRecovery'])('%s accepts no arguments and only the current main frame', name => {
+  const win = windowFake();
+  const sender = win.webContents;
+  const event = { sender, senderFrame: sender.mainFrame };
+  const handler = vi.fn(() => 'accepted');
+  const invoke = ipcHandler(name, handler, () => win);
+  const bad = { ok: false, code: 'badRequest' };
+  expect(invoke({ ...event, sender: {} })).toMatchObject(bad);
+  expect(invoke({ ...event, senderFrame: frame() })).toMatchObject(bad);
+  expect(invoke(event, undefined)).toMatchObject(bad);
+  expect(handler).not.toHaveBeenCalled();
+  expect(invoke(event)).toBe('accepted');
+  expect(handler).toHaveBeenCalledExactlyOnceWith();
+});
+
 // Subscribe callbacks do not cross ipcMain.handle. Every Dock invocation does.
 type DockCalls = {
   [K in keyof FetchlyApi as Lowercase<K> extends `${string}dock${string}`
@@ -82,6 +97,10 @@ it('preload exposes typed calls, strips the event and unsubscribes the same list
       expect(ipcRenderer.invoke).toHaveBeenLastCalledWith(`fetchly:${name}`, ...dockCalls[name]);
     }
     expect(ipcRenderer.invoke).toHaveBeenCalledTimes(Object.keys(dockCalls).length);
+    await api.retryFailed();
+    expect(ipcRenderer.invoke).toHaveBeenLastCalledWith('fetchly:retryFailed');
+    await api.reviewRecovery();
+    expect(ipcRenderer.invoke).toHaveBeenLastCalledWith('fetchly:reviewRecovery');
     const changed = vi.fn();
     const stop = api.onDock(changed);
     const listener = ipcRenderer.on.mock.calls[0]![1];

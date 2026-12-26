@@ -103,10 +103,27 @@ function refererOf(headers: RequestEventDetails['requestHeaders']): string | nul
   return null;
 }
 
+interface Flight {
+  tabId: number;
+  frameId: number;
+  documentId: string;
+  sent: SentRequest | null;
+  page?: { samePage: boolean };
+}
+
 export function registerCandidates(deps: CandidateDeps): void {
   const { webRequest, tabs, runtime, store } = deps;
   /** Y7: requestId -> the reduced Referer of its last hop and the address of its first; oldest first. */
-  const referers = new Map<string, SentRequest>();
+  const referers = new Map<string, Flight>();
+  function flightFor(d: RequestEventDetails): Flight | undefined {
+    const f = typeof d.requestId === 'string' ? referers.get(d.requestId) : undefined;
+    return f && f.tabId === d.tabId && f.frameId === d.frameId && f.documentId === d.documentId ? f : undefined;
+  }
+  function retire(tabId?: number, frameId?: number): void {
+    for (const f of referers.values()) {
+      if ((tabId === undefined || tabId === f.tabId) && (frameId === undefined || frameId === f.frameId)) f.sent = null;
+    }
+  }
   /** Y10: key (tab, document, URL, first address when redirected) -> the stored entry's firstSeen; oldest first. A cache only. */
   const recent = new Map<string, number>();
   /** Y29: when the last sweep started; null until the first. */
@@ -168,6 +185,7 @@ export function registerCandidates(deps: CandidateDeps): void {
   /** Y15 (a), (b): a navigation request at onSendHeaders, any method. */
   function navigation(d: RequestEventDetails, type: 'main_frame' | 'sub_frame', now: number): void {
     if (!isTabId(d.tabId) || !isFrameId(d.frameId) || !isActiveLifecycle(d.documentLifecycle)) return;
+    retire(d.tabId, type === 'sub_frame' ? d.frameId : undefined);
     recent.clear();
     const event = d.documentLifecycle === undefined ? { type, frameId: d.frameId } : { type, frameId: d.frameId, documentLifecycle: d.documentLifecycle };
     write(store.apply(d.tabId, event, now), null);
@@ -182,13 +200,18 @@ export function registerCandidates(deps: CandidateDeps): void {
       return;
     }
     // Y6, Y7: only a considered request whose path Y5 does not exclude gets a map entry.
-    if (!isConsideredRequest(d) || typeof d.requestId !== 'string' || isExcludedPath(d.url)) return;
+    if (!isConsideredRequest(d) || !isDocumentId(d.documentId) || typeof d.requestId !== 'string' || isExcludedPath(d.url)) return;
     // A redirect sends the same request again: the first hop's address is kept, the Referer is the last hop's. Only a
     // media element shows its first address, so a script's polling with changing addresses adds no writes.
-    const earlier = referers.get(d.requestId);
+    const flight = flightFor(d);
+    const earlier = flight?.sent;
+    // A retired request id stays in the bounded map until completion. A later hop cannot become a new first address.
+    if (earlier === null) return;
     const firstUrl = d.type !== 'media' ? null : earlier === undefined ? firstUrlOf(d.url) : (earlier.firstUrl ?? null);
+    const sent = { referer: refererOf(d.requestHeaders), firstUrl };
+    if (flight) flight.sent = sent;
     referers.delete(d.requestId);
-    referers.set(d.requestId, { referer: refererOf(d.requestHeaders), firstUrl });
+    referers.set(d.requestId, flight ?? { tabId: d.tabId, frameId: d.frameId, documentId: d.documentId, sent });
     for (const old of referers.keys()) {
       if (referers.size <= REFERER_MAP_MAX) break;
       referers.delete(old);
@@ -213,7 +236,12 @@ export function registerCandidates(deps: CandidateDeps): void {
     // Y6, Y10: the recent set is looked up by (tab, document, URL, first address) before the response headers are read or the response
     // is classified (review-1 #17). The key is the one a stored observation of this event gets: classify keeps the URL
     // and the document id as given.
-    const seen = typeof d.requestId === 'string' ? (referers.get(d.requestId) ?? null) : null;
+    const flight = flightFor(d);
+    if (flight?.sent === null) return;
+    // A successful media response has ended this redirect chain. Keep its page check for the queued
+    // write only, so the next observation cannot borrow an earlier request's first address.
+    if (flight) referers.delete(d.requestId);
+    const seen = flight?.sent ?? null;
     const firstUrl = seen?.firstUrl ?? null;
     const key = keyOf(tabId, documentId, url, firstUrl === url ? null : firstUrl);
     const hit = recent.get(key);
@@ -223,7 +251,7 @@ export function registerCandidates(deps: CandidateDeps): void {
     }
     const entry = classify(d, seen);
     if (entry === null) return;
-    write(store.apply(tabId, { type: 'add', entry }, now), key);
+    write(store.apply(tabId, { type: 'add', entry }, now, flight?.page), key);
   }
 
   /** Y7: the request is over; its Referer is forgotten. */
@@ -243,17 +271,36 @@ export function registerCandidates(deps: CandidateDeps): void {
     sweepIfDue(now);
     if (!isTabId(tabId) || !isObject(changeInfo) || typeof changeInfo.url !== 'string') return;
     recent.clear();
-    write(store.apply(tabId, { type: 'address', url: changeInfo.url }, now), null);
+    // Only the store knows the previous page key after a worker restart. Mark requests synchronously,
+    // then let ordered transactions release them on a confirmed same-page update (including a hash).
+    // Each response captures the check in force at dispatch, so later updates cannot block an earlier write.
+    const affected = [...referers.values()].filter(f => f.tabId === tabId && f.sent !== null).map(f => {
+      const previous = f.page;
+      const page = { samePage: false };
+      f.page = page;
+      return { f, previous, page };
+    });
+    const update = store.apply(tabId, { type: 'address', url: changeInfo.url }, now);
+    const settle = (effect?: StoreEffect) => {
+      for (const { f, previous, page } of affected) {
+        if (effect?.samePage && previous?.samePage !== false) page.samePage = true;
+        else f.sent = null;
+      }
+    };
+    void update.then(settle, () => settle());
+    write(update, null);
   });
   // Y14: the tab closed.
   tabs.onRemoved.addListener((tabId) => {
     sweepIfDue(deps.now());
     if (!isTabId(tabId)) return;
+    retire(tabId);
     recent.clear();
     write(store.remove(tabId), null);
   });
   // Y14: a browser start or an install, update or enable clears every list.
   const clearAll = (): void => {
+    retire();
     recent.clear();
     write(store.clear(), null);
   };

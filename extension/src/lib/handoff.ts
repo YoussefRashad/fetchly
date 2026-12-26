@@ -369,6 +369,8 @@ export function registerHandoff(deps: HandoffDeps): HandoffProbe {
         if (deps.storeEdition || typeof click.documentId !== 'string' || !click.documentId || click.documentId.length > 64 ||
             from.frameId < 0 || isPreviewPage(from.url)) return false;
         click.mediaUrl = incoming.mediaUrl;
+        const frameUrl = (sender as Record<string, unknown>)['url'];
+        click.httpsFrame = isWebUrl(frameUrl) && new URL(frameUrl).protocol === 'https:';
       }
       const tabUrl = preview ? 'https://www.youtube.com/watch?v=' + incoming.videoId : from.url;
       void handOff(from.tabId, { source: 'button', tabUrl, tabTitle: preview ? null : from.title }, click, preview).then((answer) => {

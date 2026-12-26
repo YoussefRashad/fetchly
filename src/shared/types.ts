@@ -229,6 +229,7 @@ export type ServerStatus =
   | { state: 'error'; message: string; code?: ErrorCode; port?: number };
 
 export interface AppStatus {
+  recovery?: 'available' | 'unavailable';
   schedule?: { active: boolean; effectiveKbps: number; startsAllowed: boolean; startMinute?: number | null };
   engine: EngineStatus;
   /** Text of the last failed write of jobs.json; null once a write succeeded. */
@@ -286,6 +287,8 @@ export interface FetchlyApi {
   add(req: AddRequest): Promise<Result<null>>;
   job(id: string, verb: JobVerb): Promise<Result<null>>;
   group(id: string, verb: GroupVerb): Promise<Result<null>>;
+  retryFailed(): Promise<Result<null>>;
+  reviewRecovery(): Promise<Result<null>>;
   snapshot(): Promise<Snapshot>;
   /** Returns the function that stops listening. */
   onChanged(cb: (s: Snapshot) => void): () => void;

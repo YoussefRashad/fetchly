@@ -1231,6 +1231,46 @@ describe('the byte count of a restart', () => {
   });
 });
 
+describe('retryFailed', () => {
+  it('retries 1000 failures across standalone and playlist rows with one save even on a double click', async () => {
+    const jobs = Array.from({ length: 1000 }, (_, i) => makeJob({
+      dir, id: 'f' + i, baseName: 'name' + i, state: 'failed', attempts: 2,
+      groupId: i % 2 ? 'g' : null, index: i % 2 ? i : null,
+    }));
+    jobs.push(makeJob({ dir, baseName: 'paused', state: 'paused' }), makeJob({ dir, baseName: 'done', state: 'done' }));
+    const q = build({ maxConcurrent: 1 }, {
+      jobs, groups: [{ id: 'g', title: 'g', createdAt: 1, url: 'https://example.com/g', dir }],
+    });
+    q.add(fileReq()); // keep the only slot occupied so starts cannot add more saves
+    saves.length = changes = 0;
+    expect(await Promise.all([q.retryFailed(), q.retryFailed()])).toEqual([OK, OK]);
+    expect(states(q).slice(0, 1000)).toEqual(Array(1000).fill('queued'));
+    expect(states(q).slice(1000, 1002)).toEqual(['paused', 'done']);
+    expect(await q.retryFailed()).toEqual(OK);
+    expect(saves).toHaveLength(1);
+    expect(changes).toBe(1);
+    expect(saves[0]).toEqual(q.snapshot());
+  });
+
+  it('returns the first destination error and still retries independent failures', async () => {
+    const q = build({}, { groups: [], jobs: [
+      makeJob({ dir, state: 'failed' }), makeJob({ dir, state: 'paused' }),
+      makeJob({ dir, state: 'failed', baseName: 'other' }),
+    ] });
+    expect(await q.retryFailed()).toMatchObject({ ok: false, code: 'destinationConflict' });
+    expect(states(q)).toEqual(['failed', 'paused', 'probing']);
+    await q.shutdown();
+    expect(await q.retryFailed()).toEqual(CLOSING_FAILED);
+  });
+
+  it('does not restart a failure removed on its chain before the batch can act', async () => {
+    const q = build({}, { groups: [], jobs: [makeJob({ dir, id: 'old', state: 'failed' })] });
+    expect(await Promise.all([q.job('old', 'remove'), q.retryFailed()])).toEqual([OK, OK]);
+    expect(q.snapshot().jobs).toEqual([]);
+    expect(media.started).toEqual([]);
+  });
+});
+
 describe('group retry', () => {
   it('retries the failed members only', async () => {
     const q = build({ maxConcurrent: 5 });

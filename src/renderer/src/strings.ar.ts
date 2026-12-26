@@ -140,6 +140,7 @@ export const AR: Strings = {
     unavailable: 'غير متاح',
     'disk full': 'القرص ممتلئ',
     'network error': 'خطأ في الشبكة',
+    'review saved files': 'راجع الملفات المحفوظة قبل إعادة المحاولة',
     'cannot write to folder': 'تعذّرت الكتابة في المجلد',
     'unsupported site': 'موقع غير مدعوم',
     'download failed': 'فشل التنزيل',
@@ -369,6 +370,9 @@ export const AR: Strings = {
   installUnconfirmed: 'تعذّر تأكيد التثبيت. يمكنك إعادة المحاولة.',
 
   portBusyBanner: (port) => `المنفذ ${fsi(String(port))} مستخدم؛ غيّره من الإعدادات`,
+  recoveryAvailable: 'احتفظ Fetchly بملفات التنزيل لاستردادها.',
+  recoveryUnavailable: 'يتطلب الاسترداد الوصول إلى المجلد والتحقق من توقف التنزيلات السابقة. تحقق من المجلد وأعد تشغيل Fetchly.',
+  reviewRecovery: 'مراجعة الملفات',
   cutOffBanner:
     'انقطعت بعض التنزيلات، ولم يتمكن Fetchly من التحقق من انتهاء عملياتها القديمة. أنهِ yt-dlp و ffmpeg و aria2c من إدارة المهام، ثم أكِّد.',
   retry: 'إعادة المحاولة',

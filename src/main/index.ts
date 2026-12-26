@@ -11,6 +11,7 @@ import { updateActions } from './updateActions';
 import { createDockWindow } from './dockWindow';
 import appIcon from './fetchly.png?asset';
 import { EngineHost } from './engineHost';
+import { stageRecovery } from './stageRecovery';
 import { FileEngine, startAria2 } from './engines/file';
 import { MediaEngine } from './engines/media';
 import { createResolver } from './fallback';
@@ -239,7 +240,35 @@ async function main(): Promise<void> {
   let saveError: string | null = null;
 
   const schedule = createScheduleMonitor(() => settings, () => engines.queue(), () => pushStatus());
-  const appStatus = (): AppStatus => ({ engine: engines.status(), saveError, server: server.status(), schedule: schedule.status() });
+  const recovery = stageRecovery(userData, () => pushStatus(), target => {
+    const queue = engines.queue();
+    if (!queue) throw Error('Queue unavailable');
+    return queue.reservesPath(target);
+  });
+  const reviewRecovery = (id?: string) => recovery.review(async entry => {
+    const parent = win;
+    if (!parent || parent.isDestroyed() || quitting) return 'later';
+    const t = shellStrings(lang());
+    const message = entry.complete ? t.keptComplete : t.keptPartial;
+    const response = await dialog.showMessageBox(parent, {
+      title: t.keptDownload, message, type: 'question', noLink: true,
+      detail: [entry.file, '', t.recoveryTarget, entry.target].join('\n'),
+      buttons: [t.keepAs, t.discardStage, t.keepLater], defaultId: 2, cancelId: 2,
+    });
+    if (quitting || parent !== win || parent.isDestroyed()) return 'later';
+    if (response.response === 0) return 'save';
+    if (response.response !== 1) return 'later';
+    const confirm = await dialog.showMessageBox(parent, {
+      message: t.discardConfirm, detail: entry.file, type: 'warning', noLink: true,
+      buttons: [t.discardStage, t.keepLater], defaultId: 1, cancelId: 1,
+    });
+    return !quitting && parent === win && !parent.isDestroyed() && confirm.response === 0 ? 'discard' : 'later';
+  }, id);
+  const appStatus = (): AppStatus => {
+    const state = engines.queue() ? recovery.status() : undefined;
+    return { engine: engines.status(), saveError, server: server.status(), schedule: schedule.status(),
+      ...(state ? { recovery: state } : {}) };
+  };
   const pushStatus = (): void => send('fetchly:status', appStatus());
 
   // Construct, wire and dispose the queue (F2). After a queue whose wiring failed, the next one
@@ -251,7 +280,7 @@ async function main(): Promise<void> {
     settings: () => settings,
     engines: (daemon) => ({
       media: new MediaEngine({ command: binaries.path('yt-dlp'), prefixArgs: [] }, binaries.path('ffmpeg'), { cookieFiles, getWorkFolder }),
-      file: new FileEngine(daemon.rpc, { daemonAlive: () => daemon.alive() }),
+      file: new FileEngine(daemon.rpc, { daemonAlive: () => daemon.alive(), stageChanged: recovery.change, reviewDiscarded: reviewRecovery }),
     }),
     send,
     attachTray: (queue) => {
@@ -274,7 +303,10 @@ async function main(): Promise<void> {
     // Sweep leftover cookies only after confirming the old writers are gone, before releasing the tool gate.
     killStrays: () => tools.exclusive(killThenSweep(() => killStrays(binDir), cookieFiles.sweep)),
     startAria2: signal => startAria2(binaries.path('aria2c'), join(userData, 'aria2'), signal),
-    createQueue: lifecycle.createQueue,
+    createQueue: (daemon, cleared) => {
+      recovery.ready(cleared);
+      return lifecycle.createQueue(daemon, cleared);
+    },
     wireQueue: lifecycle.wireQueue,
     disposeQueue: lifecycle.disposeQueue,
     attachDaemon: lifecycle.attachDaemon,
@@ -398,6 +430,7 @@ async function main(): Promise<void> {
     }),
     queue: () => engines.queue(),
     status: appStatus,
+    reviewRecovery: () => reviewRecovery(),
     retryEngines: () => engines.retry(),
     getSettings: () => settings,
     previewTheme: applyTheme,

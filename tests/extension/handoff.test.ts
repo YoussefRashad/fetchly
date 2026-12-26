@@ -180,6 +180,7 @@ import { type Candidate, OUTCOMES, REQUEST_ID_RE, TITLE_MAX, URL_MAX } from '../
 import { a3Routes } from '../../src/main/server/handoffRoutes';
 import { clickReply, createPollLoop, parseWorkerMessage, type ToastView } from '../../extension/src/lib/contentModel';
 import { registerHandoff } from '../../extension/src/lib/handoff';
+import { change, select } from '../../extension/src/lib/candidateModel';
 import { registerHandlers } from '../../extension/src/lib/messages';
 import { AR, EN } from '../../extension/src/lib/strings';
 import { createFakeChrome, popupSender, tabSender, type Dispatched, type FakeChrome, type TabSenderOptions } from '../fakes/fake-chrome';
@@ -2887,6 +2888,30 @@ describe('A4b button selection and local body-size retry', () => {
       source: 'button', url: mediaUrl, pageTitle: null, referer: null, candidates: [], cookies: null, userAgent: null,
     } }]);
     await verifyReceiver(r);
+  });
+
+  it.each([
+    [0, 'http://page.example', 'http://page.example', false],
+    [0, 'https://page.example', 'https://page.example', true],
+    [2, 'https://page.example', 'http://frame.example', false],
+    [2, 'http://page.example', 'https://frame.example', true],
+    [2, 'https://page.example', undefined, false],
+    [2, 'https://page.example', 'invalid', false],
+  ] as const)('checks the sender of an HTTP media selection in frame %i of %s at %s', async (frameId, tabUrl, frameUrl, allowed) => {
+    const url = 'https://cdn.example/video.mp4';
+    const record = change(null, { type: 'add', entry: {
+      frameId, documentId: 'doc', url, kind: 'file', size: null, referer: null, refererSeen: true, contentType: 'video/mp4',
+    } }, 1000);
+    const r = rig({ selectCandidates: async (_tabId, click) => select(record, click, 1001) });
+    const sender = { ...tabSender(r.chrome, { url: tabUrl, frameId }), url: frameUrl, documentId: 'doc' };
+    await r.send({ type: 'fetchly:media', mediaUrl: 'http://cdn.example/video.mp4' }, sender);
+    if (allowed) {
+      expect(r.calls).toHaveLength(1);
+      expect(r.calls[0]?.body).toMatchObject({ url, candidates: [], cookies: null });
+    } else {
+      expect(r.calls).toEqual([]);
+      expect(r.toasts()).toEqual([{ type: 'fetchly:toast', toast: 'mediaUnavailable' }]);
+    }
   });
 
   it('sends the observed address of a redirected player, never the one the page gave', async () => {

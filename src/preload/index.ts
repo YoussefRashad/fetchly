@@ -34,6 +34,8 @@ const api: FetchlyApi = {
   add: call('add'),
   job: call('job'),
   group: call('group'),
+  retryFailed: call('retryFailed'),
+  reviewRecovery: call('reviewRecovery'),
   snapshot: call('snapshot'),
   onChanged: (cb) => subscribe<[Snapshot]>('fetchly:changed', cb),
   getSettings: call('getSettings'),

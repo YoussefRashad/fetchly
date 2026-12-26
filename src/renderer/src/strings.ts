@@ -152,6 +152,7 @@ export const EN = {
     unavailable: 'unavailable',
     'disk full': 'disk full',
     'network error': 'network error',
+    'review saved files': 'review kept files before retrying',
     'cannot write to folder': 'cannot write to folder',
     'unsupported site': 'unsupported site',
     'download failed': 'download failed',
@@ -343,6 +344,9 @@ export const EN = {
   installUnconfirmed: 'Couldn’t confirm installation. You can try again.',
 
   portBusyBanner: (port: number) => `port ${port} is in use; change it in Settings`,
+  recoveryAvailable: 'Fetchly kept download files for recovery.',
+  recoveryUnavailable: 'Recovery needs access to the folder and a successful check for running downloads. Check the folder and restart Fetchly.',
+  reviewRecovery: 'Review files',
   cutOffBanner:
     'Some downloads were cut off and Fetchly could not check that their old processes are gone. End yt-dlp, ffmpeg and aria2c in Task Manager, then confirm.',
   retry: 'Retry',

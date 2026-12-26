@@ -160,6 +160,9 @@ These options are off by default and available starting with Beta 2.
   playlist, and one button to retry everything that failed. Partial data is
   kept, and an interrupted download continues after a crash or a reboot. If
   the server cannot resume, the download starts again from the beginning.
+  If Fetchly kept a copy after an interruption or name conflict, choose **Review files**
+  before retrying. Save it under a new name, discard it after confirmation or decide later.
+  Unconfirmed copies keep a `.part` extension.
 - **A global speed limit**, shared across the running downloads and applied
   to them without losing progress. Settings and Dock offer Unlimited, 2, 5 or
   10 MB/s. In Settings, choose Custom to enter an exact positive whole
@@ -460,7 +463,10 @@ folder. Open the Fetchly icon's popup, type the pairing string from
   ASCII, no `"`); otherwise the link is sent without one. Both are stored in
   `jobs.json` and sent as headers when Fetchly reads the link and when the
   download runs. The button sends no Referer for the page itself. A stream
-  uses its own reduced Referer. For repeat requests to the same stream address
+  from the ordinary page flow uses its own reduced Referer. When the Full
+  extension sends one exact video from a grid or embedded player, it omits
+  the Referer for privacy. A site that requires one may refuse the download.
+  For repeat requests to the same stream address
   on the same page, the first request headers the extension sees decide whether
   Fetchly sends that Referer or omits it because the browser withheld it.
   That decision holds for as long as the stored entry does: it changes only

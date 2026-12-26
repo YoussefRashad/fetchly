@@ -294,9 +294,14 @@ async function retryFailed(page) {
     if (library) await page.locator('[data-control="library"]').click();
     await page.locator(library ? '.library aside nav button' : '.rail-filters ' + filter).last().click();
     const before = (await commands(page)).length;
-    await all.click();
-    await page.waitForFunction(count => window.fixture.commands.length === count, before + 2);
-    assert.deepEqual((await commands(page)).slice(before), [['job', 'one', 'retry'], ['job', 'three', 'retry']]);
+    await respond(page, 'holdRetry');
+    await all.evaluate(button => { button.click(); button.click(); });
+    await page.waitForFunction(count => window.fixture.commands.length >= count, before + 1);
+    assert.equal(await all.isDisabled(), true);
+    assert.deepEqual((await commands(page)).slice(before), [['retryFailed']]);
+    await page.evaluate(() => window.fixture.settle('ok'));
+    await respond(page, 'ok');
+    await page.waitForFunction(() => document.querySelector('[data-action="retryFailed"]')?.disabled === false);
   }
   await publish(page, rows.filter(row => row.state !== 'failed'));
   assert.equal(await all.count(), 0);
@@ -357,6 +362,19 @@ export async function interactions(test) {
       });
     }
     await check('retry a playlist and retry all failed', [], page => retryFailed(page));
+    await check('review recovery files', [], async page => {
+      const banner = page.locator('.banner-recovery');
+      await page.evaluate(() => window.fixture.publishRecovery('available'));
+      const review = banner.getByRole('button', { name: language === 'en' ? 'Review files' : 'مراجعة الملفات' });
+      await review.click();
+      assert.deepEqual(await commands(page), [['reviewRecovery']]);
+      await page.evaluate(() => window.fixture.publishRecovery('unavailable'));
+      await review.waitFor({ state: 'detached' });
+      assert.equal(await banner.isVisible(), true);
+      assert.equal(await banner.getByRole('button').count(), 0);
+      await page.evaluate(() => window.fixture.publishRecovery(undefined));
+      await banner.waitFor({ state: 'detached' });
+    });
     for (const [title, reading] of [['الحلقة 12.mp4', ['12.mp4', 'الحلقة']], ['ملخص (2) v2.mp4', ['(2) v2.mp4', 'ملخص']], ['دليل.pdf', ['pdf', '.', 'دليل']]]) {
       const named = job('named', 'done', { title, fileName: title });
       await check('name order ' + title, [named], page => nameOrder(page, reading));

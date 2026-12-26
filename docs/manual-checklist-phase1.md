@@ -63,6 +63,21 @@ Keep the exclusive suite lock for the entire run.
 | 47 | Add a direct link to a `.torrent` file (a Linux distribution's torrent works). | The `.torrent` file itself is saved and the job is `done`; nothing is downloaded over BitTorrent and no aria2 port stays open for peers. |
 | 48 | Start the app and paste a video link at once, before the tools have finished starting. | The add dialog opens after a short wait; no "download failed" or "yt-dlp stopped" message. |
 
+## Non-resumable files on Windows
+
+Use a disposable download folder and a local test server. Take the shared suite lock for the entire run.
+
+- Use a 200-character folder and a short Arabic filename. Pause and resume a chunked response
+  without range support. Compare the final bytes with the fixture and check the private attempt was removed.
+- Create another file at the destination while the response is still in progress. Check the original
+  stays untouched and **Review files** offers the full download under an unused name after restart.
+  Save it, check its bytes and verify its Internet zone on NTFS.
+- Interrupt the test daemon during a second transfer. Check that retries do not create additional
+  copies. Defer recovery, then review again. A saved partial must end in `.part`. Discard needs a
+  separate confirmation. A file substituted after the prompt must survive either choice.
+- Run `node e2e/real/stage-move.mjs` to check the Windows move fallback and destination races.
+  Repeat the download on an actual writable exFAT or FAT32 volume when one is available.
+
 ## Known limits in phase 1
 
 - Videos that need a login (private, age-restricted, Facebook, Instagram,

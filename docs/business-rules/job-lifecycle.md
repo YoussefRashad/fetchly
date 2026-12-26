@@ -46,7 +46,9 @@ apply. `probing`, `downloading` and `merging` are active: they hold a queue slot
 - At most `maxConcurrent` active jobs (1 to 8, default 3), counted across all playlists, not per playlist.
 - A playlist is a group whose items are separate jobs: each can be paused, cancelled and retried alone. A group
   verb (`pause`, `resume`, `cancel`, `retry`, `Queue.group`) runs the same verb on every item of the group; an item
-  the verb does not apply to is left alone. "Retry all failed" in the Failed filter sends one `retry` per failed job.
+  the verb does not apply to is left alone. "Retry all failed" sends one request. Main selects failed jobs across
+  playlists and standalone downloads, checks each again when its turn comes and shares a save across ready retries.
+  Concurrent requests share the same batch. The first error is reported after the other retries settle.
 - Cancel removes a skipped row without engine cleanup, both directly and in a group. Another download can
   already own that name. Group Cancel also removes done rows without deleting their files.
 - Main lists each prepared destination once before Add and passes those listings only to the allocator.

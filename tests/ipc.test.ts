@@ -86,6 +86,10 @@ function deps(): HandlerDeps {
               verbs.push([id, verb]);
               return verbResult;
             },
+            retryFailed: async () => {
+              verbs.push(['all', 'retry']);
+              return verbResult;
+            },
             confirmStraysGone: () => void (confirmed += 1),
             snapshot: () => snapshot,
             setSettings: (s) => queueSettings.push(s),
@@ -1424,7 +1428,53 @@ describe('add refuses an array with a hole and leaves the real queue and its fil
   });
 });
 
+describe('reviewRecovery', () => {
+  it('accepts only an available review, with no arguments and one native dialog at a time', async () => {
+    const d = deps();
+    let calls = 0;
+    const h = createHandlers({
+      ...d, status: () => ({ ...d.status(), recovery: 'available' }),
+      reviewRecovery: async () => { calls += 1; },
+    });
+    for (const arg of [undefined, [], 'x', false, {}]) expect(await h.reviewRecovery(arg)).toEqual(BAD);
+    expect(calls).toBe(0);
+    expect(await Promise.all([h.reviewRecovery(), h.reviewRecovery()])).toEqual([ACCEPTED, BAD]);
+    expect(calls).toBe(1);
+    expect(await h.reviewRecovery()).toEqual(ACCEPTED);
+    expect(calls).toBe(2);
+    expect(await createHandlers(d).reviewRecovery()).toEqual(BAD);
+    const unavailable = createHandlers({
+      ...d, status: () => ({ ...d.status(), recovery: 'unavailable' }),
+      reviewRecovery: async () => { calls += 1; },
+    });
+    expect(await unavailable.reviewRecovery()).toEqual(BAD);
+    expect(calls).toBe(2);
+  });
+
+  it('keeps native failure details private and releases the busy guard', async () => {
+    const d = deps();
+    let first = true;
+    const h = createHandlers({
+      ...d, status: () => ({ ...d.status(), recovery: 'available' }),
+      reviewRecovery: async () => {
+        if (first) { first = false; throw new Error('private fixture'); }
+      },
+    });
+    const error = await h.reviewRecovery();
+    expect(error).toMatchObject({ ok: false });
+    expect(JSON.stringify(error)).not.toContain('private fixture');
+    expect(await h.reviewRecovery()).toEqual(ACCEPTED);
+  });
+});
+
 describe('job and group actions', () => {
+  it('retryFailed asks the queue once, rejecting all supplied arguments', async () => {
+    const h = createHandlers(deps());
+    for (const arg of [undefined, [], 'x', false, {}]) expect(await h.retryFailed(arg)).toEqual(BAD);
+    expect(verbs).toEqual([]);
+    expect(await h.retryFailed()).toEqual(ACCEPTED);
+    expect(verbs).toEqual([['all', 'retry']]);
+  });
   it('forwards a known verb', async () => {
     const h = createHandlers(deps());
     expect(await h.job('j1', 'pause')).toEqual({ ok: true, value: null });
@@ -1738,11 +1788,12 @@ const NO_QUEUE: [string, EngineStatus, Record<string, unknown>][] = [
   ['error after an aria2 exit', SERVICE_STOPPED, SERVICE_STOPPED_ANSWER],
 ];
 
-/** The four handlers that need a queue. */
+/** The handlers that need a queue. */
 const NEEDS_A_QUEUE: [string, (h: Handlers) => Promise<Result<null>>][] = [
   ['add', (h) => h.add(request())],
   ['job', (h) => h.job('j1', 'pause')],
   ['group', (h) => h.group('g1', 'pause')],
+  ['retryFailed', (h) => h.retryFailed()],
   ['confirmStraysGone', (h) => h.confirmStraysGone()],
 ];
 
@@ -1841,7 +1892,7 @@ describe('job and group results (9.3)', () => {
   });
 
   it('still never throws across the boundary when the queue itself throws', async () => {
-    const throwing = { ...deps(), queue: () => ({ add: () => undefined, job: async () => Promise.reject(new Error('boom')), group: async () => Promise.reject(new Error('boom')), confirmStraysGone: () => undefined, snapshot: () => snapshot, setSettings: () => undefined }) };
+    const throwing = { ...deps(), queue: () => ({ add: () => undefined, job: async () => Promise.reject(new Error('boom')), group: async () => Promise.reject(new Error('boom')), retryFailed: async () => Promise.reject(new Error('boom')), confirmStraysGone: () => undefined, snapshot: () => snapshot, setSettings: () => undefined }) };
     const h = createHandlers(throwing);
     expect(await h.job('j1', 'pause')).toEqual({ ok: false, error: 'Something went wrong: boom', code: 'unexpected', detail: 'boom' });
     expect(await h.group('g1', 'pause')).toEqual({ ok: false, error: 'Something went wrong: boom', code: 'unexpected', detail: 'boom' });
