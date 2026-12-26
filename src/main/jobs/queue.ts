@@ -223,6 +223,7 @@ export class Queue {
   private readonly pendingStops = new Map<string, Promise<void>>();
   /** Per job, the tail of its verb chain. */
   private readonly chains = new Map<string, Promise<void>>();
+  private retryingFailed?: Promise<Result<null>>;
   /**
    * Per active job, the rate limit (bytes/s, null = none) it runs with: the one it started with, or
    * one sent since that aria2 has not refused. A file job's limit that aria2 did not confirm is
@@ -528,6 +529,17 @@ export class Queue {
     const members = this.jobs.filter((j) => j.groupId === id);
     // Check every member before scheduling any destructive work, including removal of completed rows.
     if (verb === 'cancel' && members.some((j) => j.interrupted)) return fail('cutOff');
+    return this.runBatch(members, verb);
+  }
+
+  /** Choose failures in main. Each member still rechecks its state on its own chain. */
+  retryFailed(): Promise<Result<null>> {
+    if (this.closed) return Promise.resolve(fail('closing'));
+    return this.retryingFailed ??= this.runBatch(this.jobs.filter(job => job.state === 'failed'), 'retry')
+      .finally(() => { this.retryingFailed = undefined; });
+  }
+
+  private async runBatch(members: Job[], verb: GroupVerb): Promise<Result<null>> {
     const batch = this.verbBatch();
     const results = await Promise.all(members.map((m) => this.enqueue(m.id, () => this.runVerb(m.id, verb, batch), verb)));
     return results.find((r) => !r.ok) ?? ok();

@@ -7,7 +7,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { banners } from '../../src/renderer/src/banners';
+import { banners, type BannerAction } from '../../src/renderer/src/banners';
 import { setLanguage } from '../../src/renderer/src/strings';
 import { fsi } from '../../src/shared/i18n';
 import type { AppStatus, EngineStatus, ServerStatus, Snapshot } from '../../src/shared/types';
@@ -123,8 +123,9 @@ describe('the order of the banners', () => {
 describe('the tone and opens of the server banner', () => {
   const ENGINES: EngineStatus[] = [{ state: 'notInstalled' }, { state: 'starting' }, READY, { state: 'error', message: 'engine down' }];
   const SERVERS: ServerStatus[] = [LISTENING, { state: 'portBusy', port: 38917 }, { state: 'error', message: 'x' }];
-  /** The values of `BannerAction` (a type, so the list is written here). */
-  const BANNER_ACTIONS = ['retryEngines', 'confirmStraysGone'];
+  const BANNER_ACTIONS = Object.keys({
+    retryEngines: true, confirmStraysGone: true, reviewRecovery: true,
+  } satisfies Record<BannerAction, true>);
 
   it('both server banners are warn', () => {
     expect(banners(status({ state: 'portBusy', port: 38917 }), snap()).map((b) => b.tone)).toEqual(['warn']);
@@ -183,9 +184,9 @@ describe('the tone and opens of the server banner', () => {
     const text = source.replace(/\r/gu, '').replace(/\n\s*(\*\s?)?/gu, ' ');
     expect(text).toContain('The server banner has no BannerAction; a port-busy banner names what its button opens in `opens`.');
     expect(text).not.toContain('has no button: saving Settings retries');
-    // The rest of that JSDoc is unchanged.
+    // Include the recovery banner after the cut-off warning.
     expect(text).toContain(
-      'The persistent banners for the current state, in this order: engine error, browser server (port busy or error), save error, cut-off downloads. Each is state, not an event: it goes away only when its cause does.',
+      'The persistent banners for the current state, in this order: engine error, browser server (port busy or error), save error, cut-off downloads, recovery. Each is state, not an event: it goes away only when its cause does.',
     );
   });
 });

@@ -347,6 +347,8 @@ export const STORE_NAMES: readonly string[] = [
   'settings.json.tmp',
   'pairing.json',
   'pairing.json.tmp',
+  'stages.json',
+  'stages.json.tmp',
 ];
 
 const STORE_KEYS = new Set(STORE_NAMES.map(fold));

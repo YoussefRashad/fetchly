@@ -526,7 +526,7 @@ export function App() {
     setPending(action);
     try {
       const res = await window.fetchly[action]();
-      if (!res.ok) setMessage(res);
+      if (!res.ok) setMessage(action === 'reviewRecovery' ? { local: 'commandFailed' } : res);
     } catch {
       setMessage({ local: 'commandFailed' });
     } finally {

@@ -1,9 +1,10 @@
 import type { GroupVerb, JobVerb, Result } from '../../shared/types';
 import type { QueueError } from './errors';
 
-type QueueCommand = { id: string; jobIds: readonly string[] } & (
-  | { kind: 'job'; verb: JobVerb | 'openFile' | 'openFolder' }
-  | { kind: 'group'; verb: GroupVerb }
+type QueueCommand = { jobIds: readonly string[] } & (
+  | { kind: 'job'; id: string; verb: JobVerb | 'openFile' | 'openFolder' }
+  | { kind: 'group'; id: string; verb: GroupVerb }
+  | { kind: 'failed'; verb: 'retry' }
 );
 
 export interface CommandEvent {

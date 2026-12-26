@@ -287,7 +287,7 @@ describe('touchesToolDir', () => {
 describe('touchesAppData', () => {
   const appData = 'C:\\data';
   const entries = { ...DATA, 'D:\\alias': dir('D:\\alias', 10n), 'D:\\other': dir('D:\\other', 20n) };
-  const storeNames = ['jobs.json', 'jobs.json.tmp', 'settings.json', 'settings.json.tmp', 'pairing.json', 'pairing.json.tmp'];
+  const storeNames = ['jobs.json', 'jobs.json.tmp', 'settings.json', 'settings.json.tmp', 'pairing.json', 'pairing.json.tmp', 'stages.json', 'stages.json.tmp'];
 
   it('exports the store filenames and their atomic write filenames', () => {
     expect(STORE_NAMES).toEqual(storeNames);

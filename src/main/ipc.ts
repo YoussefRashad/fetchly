@@ -58,6 +58,7 @@ export interface QueueLike {
   add(req: QueueAdd, onLoneJob?: (id: string) => void): void;
   job(id: string, verb: JobVerb): Promise<Result<null>>;
   group(id: string, verb: GroupVerb): Promise<Result<null>>;
+  retryFailed(): Promise<Result<null>>;
   /** The user ended the leftover tool processes by hand. */
   confirmStraysGone(): void;
   reservesPath?(path: string): boolean;
@@ -74,6 +75,7 @@ export interface HandlerDeps {
   status(): AppStatus;
   /** Starts the engines again after an error (the host's retry); never rejects. */
   retryEngines(): Promise<void>;
+  reviewRecovery?(): Promise<void>;
   getSettings(): Settings;
   previewTheme?(theme: Settings['theme']): void;
   saveSettings(s: Settings, source?: 'dock'): void;
@@ -278,6 +280,7 @@ function availableDirectory(dir: string): boolean {
 export function createHandlers(deps: HandlerDeps) {
   /** The answer of a handler that needs the queue while there is none. */
   const noQueue = (): Result<never> => fail(statusText(deps.status().engine));
+  let recoveryBusy = false;
   /** A normal or Dock save is running (it may be waiting for the port-change dialog). */
   let settingsBusy = false;
   // The main-process lock survives a reload of the renderer or a drawer close.
@@ -516,6 +519,28 @@ export function createHandlers(deps: HandlerDeps) {
         if (!queue) return noQueue();
         return queue.group(id, verb);
       }),
+
+    retryFailed: (...args: unknown[]): Promise<Result<null>> =>
+      guarded(async () => {
+        if (args.length) return fail('badRequest');
+        const queue = deps.queue();
+        return queue ? queue.retryFailed() : noQueue();
+      }),
+
+    reviewRecovery: async (...args: unknown[]): Promise<Result<null>> => {
+      if (args.length || recoveryBusy || !deps.reviewRecovery) return fail('badRequest');
+      recoveryBusy = true;
+      try {
+        if (deps.status().recovery !== 'available') return fail('badRequest');
+        await deps.reviewRecovery();
+        return ok(null);
+      } catch {
+        // Native errors can contain file paths. Report only a fixed message.
+        return fail('badRequest');
+      } finally {
+        recoveryBusy = false;
+      }
+    },
 
     confirmStraysGone: (): Promise<Result<null>> =>
       guarded(async () => {
@@ -797,11 +822,11 @@ interface SenderWindow {
 /** Look up the window and main frame at delivery time, including after a reload or replacement. */
 export function ipcHandler(name: string, handler: (...args: unknown[]) => unknown, current: () => SenderWindow | null) {
   // Only the current main frame may change the window or control a pending URL preview.
-  const updateCommand = ['installBinaries', 'checkUpdates', 'downloadPortable', 'updateComponents', 'updateYtDlp'].includes(name);
-  const windowCommand = name === 'mediaTask' || updateCommand || /dock/i.test(name) || name === 'previewTheme' || name === 'cancelProbe' ||
+  const noArgCommand = ['installBinaries', 'checkUpdates', 'downloadPortable', 'updateComponents', 'updateYtDlp', 'retryFailed', 'reviewRecovery'].includes(name);
+  const windowCommand = name === 'mediaTask' || noArgCommand || /dock/i.test(name) || name === 'previewTheme' || name === 'cancelProbe' ||
     name === 'previewProbe' || name === 'previewFolder';
   return (event: { sender: unknown; senderFrame: SenderFrame | null }, ...args: unknown[]): unknown => {
-    if (updateCommand && args.length) return fail('badRequest');
+    if (noArgCommand && args.length) return fail('badRequest');
     if (windowCommand) {
       const rejected = () => name === 'previewProbe' ? null : fail('badRequest');
       try {

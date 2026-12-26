@@ -83,10 +83,12 @@ export interface CandidateStoreDeps {
 export interface StoreEffect {
   invalidate: boolean;
   recent: number | null;
+  /** True only when the address transaction confirmed the same non-null page key. */
+  samePage?: true;
 }
 
 export interface CandidateStore {
-  apply(tabId: number, event: Change, now: number): Promise<StoreEffect>;
+  apply(tabId: number, event: Change, now: number, guard?: { readonly samePage: boolean }): Promise<StoreEffect>;
   remove(tabId: number): Promise<StoreEffect>;
   clear(): Promise<StoreEffect>;
   sweep(now: number): Promise<StoreEffect>;
@@ -275,13 +277,16 @@ export function createCandidateStore(deps: CandidateStoreDeps): CandidateStore {
       return generation;
     },
 
-    apply: (tabId, event, now) =>
+    apply: (tabId, event, now, guard) =>
       run<StoreEffect>(
         'readwrite',
         (store, abort) => {
           let effect: StoreEffect = NOTHING;
           const get = store.get(tabId);
           get.onsuccess = guarded(abort, () => {
+            // Earlier address transactions have priority. Refuse the observation unless every
+            // intervening update confirmed the same page, including when an update failed.
+            if (guard && !guard.samePage) return;
             const raw = get.result;
             const record = raw === undefined ? null : parseRecord(raw);
             let invalidate = false;
@@ -291,6 +296,10 @@ export function createCandidateStore(deps: CandidateStoreDeps): CandidateStore {
               invalidate = true;
             }
             const next = changeWithEffect(record, event, now);
+            if (event.type === 'address' && record !== null && next.effect === 'none') {
+              effect = { invalidate: false, recent: null, samePage: true };
+              return;
+            }
             const recent = event.type === 'add' ? recentFor(next.record, event.entry) : null;
             if (next.effect === 'none' || next.record === null) {
               effect = { invalidate, recent };

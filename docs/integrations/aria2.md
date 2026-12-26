@@ -37,7 +37,9 @@ Non-resumable jobs also send `always-resume=false`. Each attempt reserves a new 
 These become `dir` and `out`. Fetchly records their volume IDs, file IDs and creation times before calling
 aria2. This also covers a probe with a known length followed by a GET without a length. A pre-existing final
 payload or `.aria2` file, including an older version's partial, gives "file already exists". Move the pair
-aside before retrying. A volume without hard links fails the preflight with "cannot write to folder".
+aside before retrying. The random suffix is 16 base64url characters. A preflight checks hard-link
+support. On Windows, an unsupported link can select a same-volume move through the system PowerShell
+without overwriting a destination. Both paths need verifiable file identities.
 
 Only plain HTTP(S): `--follow-torrent=false --follow-metalink=false`, DHT, DHT6, local peer discovery and peer
 exchange off, `--seed-time=0`. A link to a `.torrent` or metalink is saved as a file, never followed.
@@ -47,8 +49,9 @@ prefers the exact name. A case variant requires matching nonzero volume and file
 
 For a staged transfer the directory and payload must still have their original identities. Positive completion
 counters must match the actual size. A chunked response can report both counters as zero. Fetchly checks for
-a conflicting final control file, creates a hard link to the requested name without overwriting any existing
-entry, and verifies the linked file before removing its private copy. A conflict, a failed link or a failed
+a conflicting final control file and creates a hard link to the requested name without overwriting any existing
+entry. It verifies the linked file before removing its private copy. The move fallback rechecks the source
+before allowing the move and verifies the destination and disappearance of the source. A conflict or a failed
 identity or size check preserves the staged data and ends the attempt without automatic retry. The queue
 marks only a verified completion with the download's source URL.
 
@@ -70,11 +73,21 @@ marks only a verified completion with the download's source URL.
   A locked control file keeps the payload too. Stop retries locked cleanup for up to half a second, then
   another start or Cancel can retry it. Cleanup never recursively removes directories.
 - A daemon exit or lost result can leave an already complete payload in a stage. Fetchly preserves it when
-  completion is uncertain. This also applies after an app crash. Inspect `.fetchly-<random>/payload.part`
-  in the destination before manual recovery. A late answer from an old attempt cannot publish or remove
-  another attempt's files.
+  completion is uncertain. A status refusal alone does not release a staged writer. A recovered attempt
+  blocks a new stage for that job until reviewed. A late answer from an old attempt cannot publish or
+  remove another attempt's files.
 - No automatic daemon restart. When aria2 fails, the `engine` banner offers a retry, which runs
-  `EngineHost.retry()` (single-flight); `FileEngine.attach` releases the tracked jobs with a retryable error.
+  `EngineHost.retry()` (single-flight). A staged transfer that needs review does not retry automatically.
+
+## File recovery
+
+**Review files** shows the original path and proposes an unused name in the same folder. A confirmed
+completion keeps its extension. An uncertain file ends in `.part`. Choose Save, confirm Discard, or
+decide later for each file. The [journal](../persistence.md) identifies retained attempts across restarts.
+The app checks file identities again after the prompt and respects pending queue reservations.
+Unidentified sidecars can remain. Old folders without a journal entry are never swept. For those,
+check `.fetchly-<random>/payload.part` in the destination with Fetchly stopped and keep a copy
+before removing any old files. A file's size alone does not prove that the download finished.
 
 ## Stop
 

@@ -85,6 +85,7 @@ function world(over: { settings?: Partial<Settings>; fx?: IpcFixture; deps?: Par
       add: () => undefined,
       job: async () => ({ ok: true, value: null }),
       group: async () => ({ ok: true, value: null }),
+      retryFailed: async () => ({ ok: true, value: null }),
       confirmStraysGone: () => undefined,
       snapshot: () => ({ jobs: [], groups: [] }),
       setSettings: (s) => void queueSettings.push(s),
@@ -616,6 +617,7 @@ describe('setSettings: a failed save, then a retry (production save order)', () 
           add: () => undefined,
           job: async () => ({ ok: true, value: null }),
           group: async () => ({ ok: true, value: null }),
+          retryFailed: async () => ({ ok: true, value: null }),
           confirmStraysGone: () => undefined,
           snapshot: () => ({ jobs: [], groups: [] }),
           setSettings: () => {

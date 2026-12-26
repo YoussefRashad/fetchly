@@ -119,7 +119,9 @@ own rules: `extension/AGENTS.md`; its side of the protocol: `docs/api-convention
 - Full also accepts `fetchly:media { mediaUrl }` on trusted video clicks in a grid or a direct media frame.
   The URL is only a selector. The worker requires an exact recent media record in the same tab, document,
   frame and navigation epoch. The value may be the record's address or one that the browser saw redirected to it
-  (`firstUrls`, at most 4, latest record first). An `http` value with no record is tried as `https`. Only the record's address is sent, after the same host checks.
+  (`firstUrls`, at most 4, latest record first). Redirect associations expire with the observation or navigation
+  epoch. An unmatched `http` value is tried as `https` only for an HTTPS frame identified by the browser's
+  `sender.url`. Only the record's address is sent, after the same host checks.
   The worker rejects IP literals and local names. A miss sends nothing to the app.
   A full-sized grid player keeps its exact source even if it was covered or offscreen when first seen.
   Ineligible sources and excluded hosts receive the unsupported-link notice before any candidate lookup.
@@ -141,6 +143,8 @@ own rules: `extension/AGENTS.md`; its side of the protocol: `docs/api-convention
   request, the address it started from), which can include
   signed queries, in a second extension-origin IndexedDB, `fetchly-candidates` v1 (`tabs`, keyed by tab ID).
   Limits are 40 entries per tab and 50 tabs. An address-change event can store the tab's origin, path and query, only while the record holds a stream entry.
+  A response spanning an address change is eligible only when each intervening transaction confirms the
+  same page key. A hash change keeps that key. A retired request cannot supply addresses on later hops.
   Worker suspension preserves the database. Tab close removes the record. Browser startup and install events
   clear the store. Clicks exclude entries aged 30 minutes or stamped more than 5 minutes in the future.
   Sweeps run at worker start and on the next observed event when 5 minutes have elapsed or the clock goes back.

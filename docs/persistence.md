@@ -4,6 +4,21 @@ Fetchly stores core state in JSON files in the app data folder, `%APPDATA%\fetch
 (`app.getPath('userData')`, set in `src/main/index.ts`). This file plays the role a database guide plays in a
 backend project.
 
+## Staged file recovery
+
+`stages.json` is a separate, optional version 1 journal in the app data folder. Older profiles
+need no migration. The job list format is unchanged. An entry records the job ID, private folder,
+proposed filename and identities of the folder and payload before a non-resumable attempt starts.
+Verified completion adds the byte count and modification time. A saved hard link awaiting cleanup
+can also record its new leaf name. There are no source URLs, headers or cookies in this journal.
+
+The main process writes the journal atomically. It accepts at most 2048 entries and 4 MiB.
+An invalid or unreadable journal blocks new staged attempts and recovery without resetting the file.
+On restart, review waits for the automatic process check and a wired queue. A manual confirmation
+for resuming jobs does not authorize recovery. Check folder access and restart if the check failed.
+The review uses native prompts and never sends paths to the renderer. Removing a job does not
+remove its recovery record. See [file downloads](integrations/aria2.md).
+
 ## Renderer preferences and playlist history
 
 The workspace preview uses two independent, versioned local storage keys in the Electron profile.
@@ -133,7 +148,7 @@ the speed window to use the current base speed. Do not rewrite `jobs.json` or ch
 
 ## Change policy (migration-class)
 
-A change to the shape, keys, meaning or `version` of `jobs.json`, `settings.json` or `pairing.json` is a
+A change to the shape, keys, meaning or `version` of `jobs.json`, `settings.json`, `stages.json` or `pairing.json` is a
 migration:
 
 1. A file written by every earlier released version must still load: migrate it explicitly, or set it aside with

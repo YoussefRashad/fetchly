@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import type { Job } from '../../../shared/types';
 import type { QueueError } from '../errors';
 import { allowedVerbs } from '../format';
@@ -14,17 +14,21 @@ interface Props {
 /** Retries every failed download, playlist items included, in list order. Nothing when none failed. */
 export function RetryFailed({ jobs, onError }: Props) {
   const [sending, setSending] = useState(false);
+  const pending = useRef(false);
   const failed = jobs.filter((job) => allowedVerbs(job).includes('retry'));
   if (failed.length === 0) return null;
 
   async function retryAll() {
-    if (sending) return;
+    if (pending.current) return;
+    pending.current = true;
     setSending(true);
     try {
-      for (const { id } of failed) {
-        await runQueueCommand({ kind: 'job', id, jobIds: [id], verb: 'retry' }, () => window.fetchly.job(id, 'retry'), onError);
-      }
+      await runQueueCommand(
+        { kind: 'failed', jobIds: failed.map(job => job.id), verb: 'retry' },
+        () => window.fetchly.retryFailed(), onError,
+      );
     } finally {
+      pending.current = false;
       setSending(false);
     }
   }

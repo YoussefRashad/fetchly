@@ -86,6 +86,8 @@ export interface Click {
   tabUrl: string;
   /** The clicked player's address, before redirects. Never broaden this to other frames or documents. */
   mediaUrl?: string;
+  /** Derived by the worker from the browser's sending frame URL, never from the message or tab. */
+  httpsFrame?: boolean;
 }
 
 /**
@@ -271,18 +273,14 @@ function withDead(deadDocs: readonly string[], ids: readonly string[]): string[]
   return next.slice(Math.max(0, next.length - DEAD_DOCS_MAX));
 }
 
-/**
- * The first addresses of `o`'s stored entry: those of `stored` when it is the same document, then `o`'s own when new.
- * As a part to spread: nothing when there is none.
- */
-function firstUrlsOf(o: Observation, stored?: StoredEntry): { firstUrls?: string[] } {
-  const known = stored !== undefined && stored.documentId === o.documentId ? (stored.firstUrls ?? []) : [];
+/** Only an update to a live entry in the same document and epoch may supply earlier addresses. */
+function firstUrlsOf(o: Observation, known: readonly string[] = []): { firstUrls?: string[] } {
   const all = o.firstUrl === undefined || known.includes(o.firstUrl) ? known : [...known, o.firstUrl];
   const kept = all.filter((u) => u !== o.url).slice(-FIRST_URLS_MAX);
   return kept.length === 0 ? {} : { firstUrls: kept };
 }
 
-const entryOf = (o: Observation, epoch: number, firstSeen: number, stored?: StoredEntry): StoredEntry => ({
+const entryOf = (o: Observation, epoch: number, firstSeen: number): StoredEntry => ({
   url: o.url,
   kind: o.kind,
   referer: o.referer,
@@ -293,7 +291,7 @@ const entryOf = (o: Observation, epoch: number, firstSeen: number, stored?: Stor
   documentId: o.documentId,
   epoch,
   firstSeen,
-  ...firstUrlsOf(o, stored),
+  ...firstUrlsOf(o),
 });
 
 /** Y10, Y11, Y28, Y31, Y32: a candidate. */
@@ -322,7 +320,7 @@ function addEntry(record: CandidateRecord | null, o: Observation, now: number): 
       const addFirstUrl = o.firstUrl !== undefined && !known.includes(o.firstUrl);
       if (!fillReferer && !addFirstUrl) return none;
       const next = [...entries];
-      next[at] = { ...stored, ...(fillReferer ? { referer: o.referer, refererSeen: true } : {}), ...firstUrlsOf(o, stored) };
+      next[at] = { ...stored, ...(fillReferer ? { referer: o.referer, refererSeen: true } : {}), ...firstUrlsOf(o, known) };
       // A dropped first address may be in the recent set: that is not a plain fill.
       return { record: { ...record, writtenAt: now, entries: next }, effect: addFirstUrl && known.length >= FIRST_URLS_MAX ? 'other' : 'fill' };
     }
@@ -332,7 +330,7 @@ function addEntry(record: CandidateRecord | null, o: Observation, now: number): 
     // Y10 (b): another document, an older epoch, or outside the age rules: rebuilt from the observation (its kind too)
     // in the current epoch.
     const next = [...entries];
-    next[at] = entryOf(o, record.epoch, now, stored);
+    next[at] = entryOf(o, record.epoch, now);
     return { record: { ...record, writtenAt: now, entries: next }, effect: 'other' };
   }
   if (o.kind !== 'file') {
@@ -405,7 +403,13 @@ function readdress(record: CandidateRecord, url: string, now: number): Candidate
     pageKey: record.entries.length === 0 ? null : key,
     writtenAt: now,
     // Only frame-0 entries first seen in the NAV_SLACK_MS before the new epoch (never after it) move into it.
-    entries: record.entries.map((e) => (e.frameId === 0 && now - e.firstSeen >= 0 && now - e.firstSeen < NAV_SLACK_MS ? { ...e, epoch } : e)),
+    // The grace period applies to the response itself. Each new page must observe its own redirects.
+    entries: record.entries.map((e) => {
+      const next = { ...e };
+      delete next.firstUrls;
+      if (e.frameId === 0 && now - e.firstSeen >= 0 && now - e.firstSeen < NAV_SLACK_MS) next.epoch = epoch;
+      return next;
+    }),
   };
 }
 
@@ -436,11 +440,11 @@ export function recentFor(record: CandidateRecord | null, o: Observation): numbe
 
 /**
  * The one entry a player's address selects, among its own frame and document's: the entry with that URL, else, of
- * those that address was redirected to, the one first seen last (a server can answer the same address with a newly signed one each time). An http
- * address with no entry is tried as https: the browser upgrades it before sending, and the player still shows http.
+ * those that address was redirected to, the one first seen last. In an HTTPS frame the browser can
+ * upgrade an HTTP request before sending it while the player continues to report the HTTP address.
  */
-function forPlayer(own: readonly StoredEntry[], mediaUrl: string): StoredEntry[] {
-  const addresses = mediaUrl.startsWith('http://') ? [mediaUrl, 'https://' + mediaUrl.slice('http://'.length)] : [mediaUrl];
+function forPlayer(own: readonly StoredEntry[], mediaUrl: string, httpsFrame: boolean): StoredEntry[] {
+  const addresses = httpsFrame && mediaUrl.startsWith('http://') ? [mediaUrl, 'https://' + mediaUrl.slice('http://'.length)] : [mediaUrl];
   for (const address of addresses) {
     const exact = own.find((e) => e.url === address);
     if (exact !== undefined) return [exact];
@@ -460,7 +464,7 @@ export function select(record: CandidateRecord | null, click: Click, now: number
   const live = record.entries.filter((e) => isFresh(e.firstSeen, now) && e.epoch === record.epoch);
   const byFirstSeen = (list: StoredEntry[]): StoredEntry[] => list.toSorted((a, b) => a.firstSeen - b.firstSeen);
   const chosen = click.mediaUrl !== undefined
-    ? forPlayer(live.filter(e => e.frameId === click.frameId && e.documentId === doc), click.mediaUrl)
+    ? forPlayer(live.filter(e => e.frameId === click.frameId && e.documentId === doc), click.mediaUrl, click.httpsFrame === true)
     : click.frameId !== 0
       ? byFirstSeen(live.filter((e) => e.documentId === doc))
       : [...byFirstSeen(live.filter((e) => e.frameId === 0 && e.documentId === doc)), ...byFirstSeen(live.filter((e) => e.frameId !== 0))];
@@ -485,13 +489,19 @@ const exactKeys = (v: Record<string, unknown>, keys: readonly string[]): boolean
   return own.length === keys.length && own.every((k, i) => k === keys[i]);
 };
 
+/** IndexedDB can preserve holes, which Array.every skips. */
+function everySlot(list: readonly unknown[], valid: (v: unknown) => boolean): boolean {
+  for (let i = 0; i < list.length; i++) if (!Object.hasOwn(list, i) || !valid(list[i])) return false;
+  return true;
+}
+
 /** A stored `firstUrls`: 1 to FIRST_URLS_MAX distinct storable addresses, none of them the entry's own. */
 const isFirstUrls = (v: unknown, url: unknown): v is string[] =>
   Array.isArray(v) &&
   v.length >= 1 &&
   v.length <= FIRST_URLS_MAX &&
   new Set(v).size === v.length &&
-  v.every((u) => u !== url && candidateUrl(u) !== null);
+  everySlot(v, (u) => u !== url && candidateUrl(u) !== null);
 
 function parseEntry(raw: unknown, recordEpoch: number): StoredEntry | null {
   if (!isPlainObject(raw) || !(exactKeys(raw, ENTRY_KEYS) || exactKeys(raw, REDIRECTED_ENTRY_KEYS))) return null;
@@ -528,7 +538,7 @@ export function parseRecord(raw: unknown): CandidateRecord | null {
   if (v !== 1 || !isNonNegativeInteger(epoch) || !isNonNegativeInteger(epochAt) || !isNonNegativeInteger(navAt) || !isNonNegativeInteger(writtenAt)) return null;
   // A stored page key is its own reduction (origin + path + query, review-1 #13).
   if (pageKey !== null && (typeof pageKey !== 'string' || pageKey.length < 1 || pageKey.length > PAGE_KEY_MAX || pageKeyOf(pageKey) !== pageKey)) return null;
-  if (!Array.isArray(deadDocs) || deadDocs.length > DEAD_DOCS_MAX || !deadDocs.every(isDocumentId)) return null;
+  if (!Array.isArray(deadDocs) || deadDocs.length > DEAD_DOCS_MAX || !everySlot(deadDocs, isDocumentId)) return null;
   if (!Array.isArray(entries) || entries.length > TAB_ENTRIES_MAX) return null;
   const parsed: StoredEntry[] = [];
   for (const e of entries) {

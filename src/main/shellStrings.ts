@@ -6,6 +6,14 @@ import { fsi, type Lang } from '../shared/i18n';
  */
 const EN = {
   trayOpen: 'Open',
+  keptDownload: 'Fetchly kept this download',
+  keptPartial: 'This file may be incomplete. Save a copy with a .part extension or discard it.',
+  keptComplete: 'The download finished. You can keep it under a new name.',
+  keepAs: 'Save under a new name',
+  keepLater: 'Decide later',
+  discardStage: 'Discard file',
+  discardConfirm: 'Permanently discard this saved download?',
+  recoveryTarget: 'New location',
   trayPauseAll: 'Pause all',
   trayResumeAll: 'Resume all',
   trayQuit: 'Quit',
@@ -46,6 +54,14 @@ export type ShellStrings = typeof EN;
 
 const AR: ShellStrings = {
   trayOpen: 'فتح',
+  keptDownload: 'احتفظ Fetchly بهذا التنزيل',
+  keptPartial: 'قد يكون الملف غير مكتمل. يمكنك حفظه بامتداد ‎.part أو حذفه.',
+  keptComplete: 'اكتمل التنزيل. يمكنك حفظ الملف باسم جديد.',
+  keepAs: 'حفظ باسم جديد',
+  keepLater: 'لاحقًا',
+  discardStage: 'حذف الملف',
+  discardConfirm: 'هل تريد حذف ملف التنزيل المحفوظ نهائيًا؟',
+  recoveryTarget: 'الموقع الجديد',
   trayPauseAll: 'إيقاف الكل مؤقتًا',
   trayResumeAll: 'استئناف الكل',
   trayQuit: 'خروج',

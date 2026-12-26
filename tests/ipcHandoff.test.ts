@@ -164,6 +164,7 @@ function deps(): HandlerDeps {
             add: (r: unknown) => void added.push(r),
             job: async () => ({ ok: true as const, value: null }),
             group: async () => ({ ok: true as const, value: null }),
+            retryFailed: async () => ({ ok: true as const, value: null }),
             confirmStraysGone: () => undefined,
             snapshot: () => ({ jobs: [], groups: [] }),
             setSettings: () => undefined,

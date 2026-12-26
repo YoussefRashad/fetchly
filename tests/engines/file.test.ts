@@ -1,6 +1,6 @@
 import { cookie } from '../logins/fixtures';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import { createServer as createTcpServer, type AddressInfo, type Server as TcpServer, type Socket } from 'node:net';
 import { testScratch } from '../testScratch';
@@ -19,15 +19,22 @@ import {
   FileEngine,
   type Aria2Daemon,
   type Aria2Rpc,
+  type FileEngineOptions,
 } from '../../src/main/engines/file';
+import { moveStagedFile, supportsStageMove } from '../../src/main/engines/stagePublish';
 import type { Job } from '../../src/shared/types';
 import { active, complete, failed, FakeAria2, refusalMessage, waiting } from '../fakes/fake-aria2';
 import { makeJob, makeSettings } from '../helpers';
 import { sleep, waitFor } from '../wait';
 
+vi.mock('../../src/main/engines/stagePublish', () => ({
+  supportsStageMove: vi.fn(() => false),
+  moveStagedFile: vi.fn(),
+}));
+
 vi.mock('node:fs', async importOriginal => {
   const fs = await importOriginal<typeof import('node:fs')>();
-  return { ...fs, linkSync: vi.fn(fs.linkSync), lstatSync: vi.fn(fs.lstatSync), mkdirSync: vi.fn(fs.mkdirSync), existsSync: vi.fn(fs.existsSync), readdirSync: vi.fn(fs.readdirSync), rmSync: vi.fn(fs.rmSync) };
+  return { ...fs, linkSync: vi.fn(fs.linkSync), lstatSync: vi.fn(fs.lstatSync), mkdirSync: vi.fn(fs.mkdirSync), openSync: vi.fn(fs.openSync), existsSync: vi.fn(fs.existsSync), readdirSync: vi.fn(fs.readdirSync), rmdirSync: vi.fn(fs.rmdirSync), rmSync: vi.fn(fs.rmSync) };
 });
 vi.mock('node:child_process', async importOriginal => {
   const cp = await importOriginal<typeof import('node:child_process')>();
@@ -66,7 +73,7 @@ function listen(e: FileEngine): void {
   e.on((ev) => sink.push(ev));
 }
 
-function makeEngine(over: { pollMs?: number; daemonAlive?: () => boolean } = {}, on: Aria2Rpc = rpc): FileEngine {
+function makeEngine(over: FileEngineOptions = {}, on: Aria2Rpc = rpc): FileEngine {
   const e = new FileEngine(on, { pollMs: POLL, ...over });
   listen(e);
   return e;
@@ -359,6 +366,191 @@ describe('FileEngine', () => {
       expect(existsSync(staged)).toBe(false);
     });
 
+    it('keeps the staged control path under MAX_PATH for a 200-character folder', async () => {
+      const folder = join(dir, 'f'.repeat(200 - dir.length - 1));
+      job = fileJob({ resumable: false, dir: folder });
+      engine.start(job, ctx);
+      try {
+        expect((output() + '.aria2').length).toBeLessThan(260);
+        expect(dirname(output()).slice(folder.length + 1)).toMatch(/^\.fetchly-[A-Za-z0-9_-]{16}$/u);
+      } finally { await engine.stop(job.id); }
+    });
+
+    it.each(['refused', 'removed', 'error', 'published'])('retries transient cleanup after %s', async outcome => {
+      const fs = await vi.importActual<typeof import('node:fs')>('node:fs');
+      if (outcome === 'refused') rpc.refuse.add('aria2.addUri');
+      if (outcome === 'removed') rpc.script({ status: 'removed' });
+      if (outcome === 'error') rpc.script(failed(9, 'disk full'));
+      if (outcome === 'published') rpc.script(complete(7));
+      const changed = vi.fn();
+      engine = makeEngine({ stageChanged: changed });
+      engine.start(job, ctx);
+      const staged = output();
+      writeFileSync(staged, 'payload');
+      const remove = vi.mocked(rmSync).mockImplementationOnce((name, options) => {
+        if (name === staged) throw Object.assign(new Error('locked'), { code: 'EBUSY' });
+        fs.rmSync(name, options);
+      });
+      try {
+        await waitFor(ended);
+        await waitFor(() => !existsSync(dirname(staged)), 1600);
+        if (outcome === 'published') expect(readFileSync(path(), 'utf8')).toBe('payload');
+        expect(changed.mock.calls.map(([, , state]) => state)).toEqual(['started', 'released']);
+      } finally { remove.mockReset(); }
+    });
+
+    it('retries removal of a locked empty directory after unlink', async () => {
+      await receive();
+      const staged = output();
+      const locked = vi.mocked(rmdirSync).mockImplementationOnce(() => { throw new Error('locked'); });
+      try {
+        await engine.stop(job.id);
+        expect(existsSync(dirname(staged))).toBe(false);
+      } finally { locked.mockReset(); }
+    });
+
+    it('removes only the verified probe and payload after preflight cleanup failed once', async () => {
+      const locked = vi.mocked(rmSync).mockImplementationOnce(() => { throw new Error('locked'); });
+      try {
+        engine.start(job, ctx);
+        expect(rpc.calls).toEqual([]);
+        await waitFor(() => readdirSync(dir).length === 0, 1600);
+      } finally { locked.mockReset(); }
+    });
+
+    it('reviews retained data once a non-resumable Cancel is confirmed, without failing Cancel on a dialog error', async () => {
+      const review = vi.fn(async () => { throw new Error('dialog unavailable'); });
+      engine = makeEngine({ reviewDiscarded: review });
+      await receive();
+      const staged = output();
+      rpc.transportDown = true;
+      await expect(engine.discard(job)).rejects.toThrow(STOP_FAILED);
+      expect(review).not.toHaveBeenCalled();
+      expect(readFileSync(staged, 'utf8')).toBe('partial');
+      rpc.transportDown = false;
+      await expect(engine.discard(job)).resolves.toBeUndefined();
+      expect(review).toHaveBeenCalledExactlyOnceWith(job.id);
+      expect(readdirSync(dir)).toEqual([]);
+      await engine.discard(fileJob({ id: 'resumable', resumable: true }));
+      expect(review).toHaveBeenCalledOnce();
+    });
+
+    it('keeps an unrelated control file that appeared before registration failed', () => {
+      let foreign = '';
+      engine = makeEngine({ stageChanged: (_id, stage, state) => {
+        if (state !== 'started') return;
+        foreign = join(stage.dir, 'payload.part.aria2');
+        writeFileSync(foreign, 'someone else');
+        throw new Error('refused');
+      } });
+      engine.start(job, ctx);
+      expect(rpc.calls).toEqual([]);
+      expect(readFileSync(foreign, 'utf8')).toBe('someone else');
+      expect(readdirSync(dirname(foreign))).toEqual(['payload.part.aria2']);
+    });
+
+    it('keeps a replacement empty directory on failed reservation', () => {
+      let replacement = '';
+      const open = vi.mocked(openSync).mockImplementationOnce(file => {
+        replacement = dirname(String(file));
+        renameSync(replacement, join(dir, 'previous'));
+        mkdirSync(replacement);
+        throw new Error('refused');
+      });
+      try {
+        engine.start(job, ctx);
+        expect(rpc.calls).toEqual([]);
+        expect(existsSync(replacement)).toBe(true);
+      } finally { open.mockReset(); }
+    });
+
+    it('never starts a writer if the stage cannot be registered', async () => {
+      engine = makeEngine({ stageChanged: (_id, _stage, state) => { if (state === 'started') throw new Error('disk full'); } });
+      engine.start(job, ctx);
+      try {
+        expect(rpc.calls).toEqual([]);
+        expect(ended()).toMatchObject({ type: 'error', retryable: false });
+        expect(readdirSync(dir)).toEqual([]);
+      } finally { await engine.stop(job.id); }
+    });
+
+    it('distinguishes a pending recovery from failure to create a new stage', () => {
+      engine = makeEngine({ stageChanged: () => { throw new Error('review saved files'); } });
+      engine.start(job, ctx);
+      expect(ended()).toMatchObject({ type: 'error', reason: 'review saved files', retryable: false });
+      expect(rpc.calls).toEqual([]);
+      expect(readdirSync(dir)).toEqual([]);
+    });
+
+    it.each(['later complete', 'daemon exit'])('keeps a refused status private until %s', async terminal => {
+      let alive = true;
+      const changed = vi.fn();
+      engine = makeEngine({ daemonAlive: () => alive, stageChanged: changed });
+      rpc.refuse.add(TELL);
+      rpc.script(complete(7));
+      engine.start(job, ctx);
+      const staged = output();
+      writeFileSync(staged, 'payload');
+      try {
+        await waitFor(() => stalls().length || ended());
+        expect(ended()).toBeUndefined();
+        expect(changed.mock.calls.map(([, , state]) => state)).toEqual(['started']);
+        engine.start(job, ctx);
+        expect(count('aria2.addUri')).toBe(1);
+        if (terminal === 'later complete') rpc.refuse.delete(TELL);
+        else alive = false;
+        await waitFor(ended);
+        if (terminal === 'later complete') {
+          expect(ended()).toMatchObject({ type: 'done' });
+          expect(readFileSync(path(), 'utf8')).toBe('payload');
+          expect(changed.mock.calls.map(([, , state]) => state)).toEqual(['started', 'released']);
+        } else {
+          expect(ended()).toMatchObject({ type: 'error', reason: 'review saved files', retryable: false });
+          expect(readFileSync(staged, 'utf8')).toBe('payload');
+          expect(changed.mock.calls.map(([, , state]) => state)).toEqual(['started', 'recover']);
+        }
+      } finally { await engine.stop(job.id); }
+    });
+
+    it.each(['add', 'missing gid', 'transport', 'attach'])('suppresses automatic retry after a journalled loss at %s', async point => {
+      let alive = point !== 'add';
+      const changed = vi.fn();
+      engine = makeEngine({ daemonAlive: () => alive, stageChanged: changed });
+      rpc.failAddUri = point === 'add' || point === 'missing gid';
+      engine.start(job, ctx);
+      writeFileSync(output(), 'partial');
+      try {
+        if (point !== 'add') {
+          await waitFor(() => progress().length);
+          alive = false;
+          if (point === 'attach') engine.attach(daemonOn(new FakeAria2()));
+          else rpc.transportDown = true;
+        }
+        await waitFor(ended);
+        expect(ended()).toMatchObject({ type: 'error', reason: 'review saved files', retryable: false });
+        expect(readFileSync(output(), 'utf8')).toBe('partial');
+        expect(changed.mock.calls.map(([, , state]) => state)).toEqual(['started', 'recover']);
+      } finally { await engine.stop(job.id); }
+    });
+
+    it.each(['daemon lost', 'inconsistent counters', 'occupied', 'link failure'])('retains recovery identity after %s', async reason => {
+      const changed = vi.fn();
+      engine = makeEngine({ stageChanged: changed });
+      rpc.script(complete(reason === 'inconsistent counters' ? 9 : 7));
+      engine.start(job, ctx);
+      const staged = output();
+      writeFileSync(staged, 'payload');
+      if (reason === 'daemon lost') engine.attach(daemonOn(new FakeAria2()));
+      if (reason === 'occupied') writeFileSync(path(), 'other');
+      if (reason === 'link failure') vi.mocked(linkSync).mockImplementationOnce(() => { throw new Error('failed'); });
+      await waitFor(ended);
+      await engine.discard(job);
+      expect(readFileSync(staged, 'utf8')).toBe('payload');
+      const kind = reason === 'occupied' || reason === 'link failure' ? 'complete' : 'recover';
+      expect(changed.mock.calls.map(([, , state]) => state)).toEqual(['started', kind]);
+      expect(changed).toHaveBeenLastCalledWith(job.id, expect.objectContaining({ dir: dirname(staged) }), kind);
+    });
+
     function output(): string {
       const options = rpc.calls.filter(c => c.method === 'aria2.addUri').at(-1)!.params[1] as Record<string, string>;
       return join(options['dir']!, options['out']!);
@@ -561,7 +753,60 @@ describe('FileEngine', () => {
       expect(readFileSync(output(), 'utf8')).toBe('payload');
     });
 
-    it('refuses a volume without hard links before addUri', () => {
+    it.each(['finish', 'stop', 'attach', 'conflict', 'sidecar', 'changed'])('guards publication by exclusive move during %s', async during => {
+      vi.mocked(linkSync).mockImplementationOnce(() => { throw Object.assign(new Error(), { code: 'ENOTSUP' }); });
+      vi.mocked(supportsStageMove).mockReturnValueOnce(true);
+      const move = vi.mocked(moveStagedFile).mockClear();
+      let release!: () => void;
+      const gate = new Promise<void>(resolve => { release = resolve; });
+      move.mockImplementationOnce(async (source, dest, verify) => {
+        await gate;
+        if (!verify()) throw Object.assign(new Error('occupied'), { code: 'EEXIST' });
+        renameSync(source, dest);
+      });
+      const changed = vi.fn();
+      engine = makeEngine({ stageChanged: changed });
+      rpc.script(complete(7));
+      engine.start(job, ctx);
+      try {
+        expect(ended()).toBeUndefined();
+        writeFileSync(output(), 'payload');
+        if (during === 'sidecar') writeFileSync(output() + '.aria2', 'control');
+        await waitFor(() => move.mock.calls.length);
+        const stop = during === 'stop' ? track(engine.stop(job.id)) : null;
+        if (during === 'attach') engine.attach(daemonOn(new FakeAria2()));
+        if (during === 'conflict') writeFileSync(path(), 'another file');
+        if (during === 'changed') writeFileSync(output(), 'edited');
+        release();
+        await waitFor(ended);
+        if (during === 'changed') {
+          expect(ended()).toMatchObject({ type: 'error', retryable: false });
+          expect(changed.mock.calls.map(([, , state]) => state)).toEqual(['started', 'recover']);
+          expect(existsSync(path())).toBe(false);
+          expect(readFileSync(output(), 'utf8')).toBe('edited');
+        } else if (during === 'conflict') {
+          expect(ended()).toMatchObject({ type: 'error', reason: 'file already exists', retryable: false });
+          expect(readFileSync(path(), 'utf8')).toBe('another file');
+          expect(readFileSync(output(), 'utf8')).toBe('payload');
+        } else {
+          expect(ended()).toMatchObject({ type: 'done', finalBytes: 7 });
+          expect(readFileSync(path(), 'utf8')).toBe('payload');
+          expect(readdirSync(dir)).toEqual(['x.zip']);
+        }
+        if (stop) {
+          await stop.settled;
+          expect(stop.error).toBe(STOP_FAILED);
+          expect(count('aria2.remove')).toBe(0);
+        }
+        expect(move).toHaveBeenCalledOnce();
+      } finally {
+        release();
+        move.mockReset();
+        vi.mocked(supportsStageMove).mockReset();
+      }
+    });
+
+    it('refuses a volume without hard links or a safe move before addUri', () => {
       vi.mocked(linkSync).mockImplementationOnce(() => { throw Object.assign(new Error(), { code: 'ENOTSUP' }); });
       engine.start(job, ctx);
       expect(ended()).toMatchObject({ type: 'error', reason: 'cannot write to folder', retryable: false });
