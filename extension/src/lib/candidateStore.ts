@@ -10,9 +10,10 @@
  * covers the open and the transaction: past it, no transaction is created, and a created one is aborted.
  *
  * Every write reports `{ invalidate, recent }` once its transaction completed (Y10's recent set): `invalidate` is true
- * when it committed anything other than appending a new entry or filling a Referer; `recent` is the firstSeen of the
+ * when it committed anything other than appending a new entry, filling a Referer or adding a first address with none
+ * dropped; `recent` is the firstSeen of the
  * stored entry for the observation it was given, when that entry has its document, the record's current epoch and
- * `refererSeen: true`, else null. A failed or timed-out operation changes nothing and answers
+ * `refererSeen: true` and its first address (if any), else null. A failed or timed-out operation changes nothing and answers
  * `{ invalidate: false, recent: null }` (a read: `[]`). A record of the wrong shape is deleted by the next write or
  * sweep, never repaired; a click read leaves it alone.
  */

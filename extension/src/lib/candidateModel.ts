@@ -16,6 +16,8 @@ export const TABS_MAX = 50;
 export const SEND_MAX = 20;
 /** Y13: the most dead document ids per record. */
 export const DEAD_DOCS_MAX = 32;
+/** The most first addresses kept per entry; the oldest is dropped first. */
+export const FIRST_URLS_MAX = 4;
 /** Section 8: an entry is stale once `now - firstSeen` reaches this (ms, wall clock). */
 export const STALE_MS = 1_800_000;
 /** Section 8: an entry stamped more than this ahead of now (the clock stepped back) is dropped (ms). */
@@ -40,10 +42,24 @@ export interface ResponseDetails {
   responseHeaders?: { name: string; value?: string }[];
 }
 
-/** One response that is a candidate, with where it came from and whether its Referer was seen (Y7). */
-export type Observation = Candidate & { frameId: number; documentId: string; refererSeen: boolean };
-/** A stored entry: an observation with its epoch and the time it was first seen (Y13). */
-export type StoredEntry = Observation & { epoch: number; firstSeen: number };
+/** What the collector saw when the request was sent (Y7): its Referer, and the address it started from. */
+export interface SentRequest {
+  referer: string | null;
+  /** A media element's request: its address before any redirect. Null for another request, or when it cannot be stored. */
+  firstUrl?: string | null;
+}
+
+/**
+ * One response that is a candidate, with where it came from and whether its Referer was seen (Y7). `firstUrl` is there
+ * only when the request was redirected: a player's `currentSrc` keeps that address, not the one that answered.
+ */
+export type Observation = Candidate & { frameId: number; documentId: string; refererSeen: boolean; firstUrl?: string };
+/**
+ * A stored entry: an observation with its epoch and the time it was first seen (Y13). `firstUrls` holds the addresses
+ * that were redirected to `url` in its document, oldest first; it is absent when there is none. They select, and are
+ * never sent.
+ */
+export type StoredEntry = Omit<Observation, 'firstUrl'> & { epoch: number; firstSeen: number; firstUrls?: string[] };
 
 /** One tab's stored value, exactly (Y13). */
 export interface CandidateRecord {
@@ -68,13 +84,13 @@ export interface Click {
   frameId: number;
   documentId?: unknown;
   tabUrl: string;
-  /** Exact selection for a media grid. Never broaden this to other frames or documents. */
+  /** The clicked player's address, before redirects. Never broaden this to other frames or documents. */
   mediaUrl?: string;
 }
 
 /**
  * What a change did, for the recent set (Y10): `append` (a new entry and nothing else removed or moved), `fill` (a
- * Referer filled once), `other` (anything else that changed the record), `none` (nothing written).
+ * Referer filled once, or a first address added with none dropped), `other` (anything else that changed the record), `none` (nothing written).
  */
 export type Effect = 'none' | 'append' | 'fill' | 'other';
 
@@ -172,9 +188,9 @@ function sizeOf(status: number, headers: ResponseDetails['responseHeaders']): nu
 
 /**
  * Y1 to Y9: the candidate a response is, or null. `seen` is the Referer map's answer for this request (Y7): null when
- * the request was not seen; else the reduced Referer the browser sent, null when it sent none.
+ * the request was not seen; else the reduced Referer the browser sent, null when it sent none, and its first address.
  */
-export function classify(details: ResponseDetails, seen: { referer: string | null } | null): Observation | null {
+export function classify(details: ResponseDetails, seen: SentRequest | null): Observation | null {
   if (!isConsideredRequest(details)) return null;
   const status = details.statusCode;
   if (status !== 200 && status !== 206) return null;
@@ -200,6 +216,7 @@ export function classify(details: ResponseDetails, seen: { referer: string | nul
   else return null;
 
   const trimmed = rawType?.trim();
+  const firstUrl = seen?.firstUrl;
   return {
     url: details.url,
     kind,
@@ -209,6 +226,7 @@ export function classify(details: ResponseDetails, seen: { referer: string | nul
     size: sizeOf(status, details.responseHeaders),
     frameId,
     documentId: details.documentId as string,
+    ...(typeof firstUrl === 'string' && firstUrl !== details.url && candidateUrl(firstUrl) !== null ? { firstUrl } : {}),
   };
 }
 
@@ -253,7 +271,18 @@ function withDead(deadDocs: readonly string[], ids: readonly string[]): string[]
   return next.slice(Math.max(0, next.length - DEAD_DOCS_MAX));
 }
 
-const entryOf = (o: Observation, epoch: number, firstSeen: number): StoredEntry => ({
+/**
+ * The first addresses of `o`'s stored entry: those of `stored` when it is the same document, then `o`'s own when new.
+ * As a part to spread: nothing when there is none.
+ */
+function firstUrlsOf(o: Observation, stored?: StoredEntry): { firstUrls?: string[] } {
+  const known = stored !== undefined && stored.documentId === o.documentId ? (stored.firstUrls ?? []) : [];
+  const all = o.firstUrl === undefined || known.includes(o.firstUrl) ? known : [...known, o.firstUrl];
+  const kept = all.filter((u) => u !== o.url).slice(-FIRST_URLS_MAX);
+  return kept.length === 0 ? {} : { firstUrls: kept };
+}
+
+const entryOf = (o: Observation, epoch: number, firstSeen: number, stored?: StoredEntry): StoredEntry => ({
   url: o.url,
   kind: o.kind,
   referer: o.referer,
@@ -264,6 +293,7 @@ const entryOf = (o: Observation, epoch: number, firstSeen: number): StoredEntry 
   documentId: o.documentId,
   epoch,
   firstSeen,
+  ...firstUrlsOf(o, stored),
 });
 
 /** Y10, Y11, Y28, Y31, Y32: a candidate. */
@@ -286,11 +316,15 @@ function addEntry(record: CandidateRecord | null, o: Observation, now: number): 
   if (at !== -1) {
     const stored = entries[at] as StoredEntry;
     if (stored.documentId === o.documentId && stored.epoch === record.epoch && isFresh(stored.firstSeen, now)) {
-      // Y10 (a): nothing is written, except a Referer filled once.
-      if (stored.refererSeen || !o.refererSeen) return none;
+      // Y10 (a): nothing is written, except a Referer filled once and a new first address.
+      const fillReferer = !stored.refererSeen && o.refererSeen;
+      const known = stored.firstUrls ?? [];
+      const addFirstUrl = o.firstUrl !== undefined && !known.includes(o.firstUrl);
+      if (!fillReferer && !addFirstUrl) return none;
       const next = [...entries];
-      next[at] = { ...stored, referer: o.referer, refererSeen: true };
-      return { record: { ...record, writtenAt: now, entries: next }, effect: 'fill' };
+      next[at] = { ...stored, ...(fillReferer ? { referer: o.referer, refererSeen: true } : {}), ...firstUrlsOf(o, stored) };
+      // A dropped first address may be in the recent set: that is not a plain fill.
+      return { record: { ...record, writtenAt: now, entries: next }, effect: addFirstUrl && known.length >= FIRST_URLS_MAX ? 'other' : 'fill' };
     }
     // Y32 applies to a refresh too: a file is not moved into a document and epoch with a live manifest; the stored entry
     // stays as it was.
@@ -298,7 +332,7 @@ function addEntry(record: CandidateRecord | null, o: Observation, now: number): 
     // Y10 (b): another document, an older epoch, or outside the age rules: rebuilt from the observation (its kind too)
     // in the current epoch.
     const next = [...entries];
-    next[at] = entryOf(o, record.epoch, now);
+    next[at] = entryOf(o, record.epoch, now, stored);
     return { record: { ...record, writtenAt: now, entries: next }, effect: 'other' };
   }
   if (o.kind !== 'file') {
@@ -310,14 +344,11 @@ function addEntry(record: CandidateRecord | null, o: Observation, now: number): 
     if (same !== -1) {
       const stored = entries[same] as StoredEntry;
       const next = [...entries];
+      // The frame stays the stored one. The first addresses do not: another query can be another video, and a player
+      // must not select an address its own request did not lead to.
       next[same] = {
-        ...stored,
-        url: o.url,
-        referer: o.referer,
-        refererSeen: o.refererSeen,
-        contentType: o.contentType,
-        size: o.size,
-        firstSeen: isFresh(stored.firstSeen, now) ? stored.firstSeen : now,
+        ...entryOf(o, record.epoch, isFresh(stored.firstSeen, now) ? stored.firstSeen : now),
+        frameId: stored.frameId,
       };
       return { record: { ...record, writtenAt: now, entries: next }, effect: 'other' };
     }
@@ -394,12 +425,32 @@ export function change(record: CandidateRecord | null, event: Change, now: numbe
 
 /**
  * Y10: the recent-set answer after a change for `o`: the stored entry with that URL when it has that document, the
- * record's current epoch and `refererSeen: true`, its firstSeen; else null.
+ * record's current epoch, `refererSeen: true` and `o`'s first address (if any), its firstSeen; else null.
  */
 export function recentFor(record: CandidateRecord | null, o: Observation): number | null {
   if (record === null) return null;
   const e = record.entries.find((x) => x.url === o.url);
-  return e !== undefined && e.documentId === o.documentId && e.epoch === record.epoch && e.refererSeen ? e.firstSeen : null;
+  if (e === undefined || e.documentId !== o.documentId || e.epoch !== record.epoch || !e.refererSeen) return null;
+  return o.firstUrl === undefined || e.firstUrls?.includes(o.firstUrl) === true ? e.firstSeen : null;
+}
+
+/**
+ * The one entry a player's address selects, among its own frame and document's: the entry with that URL, else, of
+ * those that address was redirected to, the one first seen last (a server can answer the same address with a newly signed one each time). An http
+ * address with no entry is tried as https: the browser upgrades it before sending, and the player still shows http.
+ */
+function forPlayer(own: readonly StoredEntry[], mediaUrl: string): StoredEntry[] {
+  const addresses = mediaUrl.startsWith('http://') ? [mediaUrl, 'https://' + mediaUrl.slice('http://'.length)] : [mediaUrl];
+  for (const address of addresses) {
+    const exact = own.find((e) => e.url === address);
+    if (exact !== undefined) return [exact];
+    let latest: StoredEntry | undefined;
+    for (const e of own) {
+      if (e.firstUrls?.includes(address) === true && (latest === undefined || e.firstSeen >= latest.firstSeen)) latest = e;
+    }
+    if (latest !== undefined) return [latest];
+  }
+  return [];
 }
 
 /** Y16: the candidates a click sends, in selection order, at most SEND_MAX, as the five wire fields. */
@@ -409,7 +460,7 @@ export function select(record: CandidateRecord | null, click: Click, now: number
   const live = record.entries.filter((e) => isFresh(e.firstSeen, now) && e.epoch === record.epoch);
   const byFirstSeen = (list: StoredEntry[]): StoredEntry[] => list.toSorted((a, b) => a.firstSeen - b.firstSeen);
   const chosen = click.mediaUrl !== undefined
-    ? live.filter(e => e.frameId === click.frameId && e.documentId === doc && e.url === click.mediaUrl)
+    ? forPlayer(live.filter(e => e.frameId === click.frameId && e.documentId === doc), click.mediaUrl)
     : click.frameId !== 0
       ? byFirstSeen(live.filter((e) => e.documentId === doc))
       : [...byFirstSeen(live.filter((e) => e.frameId === 0 && e.documentId === doc)), ...byFirstSeen(live.filter((e) => e.frameId !== 0))];
@@ -425,6 +476,8 @@ export function select(record: CandidateRecord | null, click: Click, now: number
 
 const RECORD_KEYS = ['deadDocs', 'entries', 'epoch', 'epochAt', 'navAt', 'pageKey', 'v', 'writtenAt'];
 const ENTRY_KEYS = ['contentType', 'documentId', 'epoch', 'firstSeen', 'frameId', 'kind', 'referer', 'refererSeen', 'size', 'url'];
+/** The same with `firstUrls`, which only a redirected request's entry has. */
+const REDIRECTED_ENTRY_KEYS = [...ENTRY_KEYS, 'firstUrls'].sort();
 
 const isPlainObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const exactKeys = (v: Record<string, unknown>, keys: readonly string[]): boolean => {
@@ -432,10 +485,19 @@ const exactKeys = (v: Record<string, unknown>, keys: readonly string[]): boolean
   return own.length === keys.length && own.every((k, i) => k === keys[i]);
 };
 
+/** A stored `firstUrls`: 1 to FIRST_URLS_MAX distinct storable addresses, none of them the entry's own. */
+const isFirstUrls = (v: unknown, url: unknown): v is string[] =>
+  Array.isArray(v) &&
+  v.length >= 1 &&
+  v.length <= FIRST_URLS_MAX &&
+  new Set(v).size === v.length &&
+  v.every((u) => u !== url && candidateUrl(u) !== null);
+
 function parseEntry(raw: unknown, recordEpoch: number): StoredEntry | null {
-  if (!isPlainObject(raw) || !exactKeys(raw, ENTRY_KEYS)) return null;
-  const { url, kind, referer, refererSeen, contentType, size, frameId, documentId, epoch, firstSeen } = raw;
+  if (!isPlainObject(raw) || !(exactKeys(raw, ENTRY_KEYS) || exactKeys(raw, REDIRECTED_ENTRY_KEYS))) return null;
+  const { firstUrls, url, kind, referer, refererSeen, contentType, size, frameId, documentId, epoch, firstSeen } = raw;
   if (candidateUrl(url) === null) return null;
+  if ('firstUrls' in raw && !isFirstUrls(firstUrls, url)) return null;
   if (!(CANDIDATE_KINDS as readonly unknown[]).includes(kind)) return null;
   if (typeof refererSeen !== 'boolean') return null;
   if (referer !== null && (typeof referer !== 'string' || reduceReferer(referer) !== referer)) return null;
@@ -455,6 +517,7 @@ function parseEntry(raw: unknown, recordEpoch: number): StoredEntry | null {
     documentId,
     epoch,
     firstSeen,
+    ...('firstUrls' in raw ? { firstUrls: [...(firstUrls as string[])] } : {}),
   };
 }
 

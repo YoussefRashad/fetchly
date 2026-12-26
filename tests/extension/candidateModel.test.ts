@@ -4,7 +4,8 @@
  * select(record: CandidateRecord | null, click: Click, now: number): Candidate[]
  * Observation = Candidate & { frameId: number; documentId: string; refererSeen: boolean }.
  * CandidateRecord = { v: 1; epoch: number; epochAt: number; pageKey: string | null; navAt: number;
- * writtenAt: number; deadDocs: string[]; entries: (Observation & { epoch: number; firstSeen: number })[] }.
+ * writtenAt: number; deadDocs: string[]; entries: (Observation & { epoch: number; firstSeen: number })[] };
+ * a redirected request's entry has firstUrls: string[] in place of the observation's firstUrl.
  * Change is { type: 'add', entry: Observation }, { type: 'main_frame' | 'sub_frame', frameId: number,
  * documentLifecycle?: string } or { type: 'address', url: string }. Click has frameId, tabUrl and optional
  * unknown documentId. ResponseDetails = { type: string; method: string; url: string; tabId: number;
@@ -12,7 +13,7 @@
  * responseHeaders?: { name: string; value?: string }[] }. Click.tabUrl is a string.
  */
 import { describe, expect, it } from 'vitest';
-import { change, classify, select, type CandidateRecord, type Observation } from '../../extension/src/lib/candidateModel';
+import { change, classify, parseRecord, select, type CandidateRecord, type Observation } from '../../extension/src/lib/candidateModel';
 
 const time = 4_000_000;
 const base = 'https://cdn.example/';
@@ -402,4 +403,92 @@ it('review-1 #10: address events advance an empty record without retaining the a
   const next = address(empty, click.tabUrl, time + 1);
   expect(next).toMatchObject({ epoch: 1, epochAt: time + 1, pageKey: null, entries: [], deadDocs: ['child'] });
   expect(address(next, click.tabUrl, time + 2)).toMatchObject({ epoch: 2, epochAt: time + 2, pageKey: null, deadDocs: ['child'] });
+});
+
+describe('a redirected player keeps its first address', () => {
+  const page = 'https://page.example/play/1';
+  const child = { ...file, frameId: 2, documentId: 'child' };
+  const player = (mediaUrl: string, over: object = {}) => ({ ...click, frameId: 2, documentId: 'child', mediaUrl, ...over });
+
+  it('records a first address only when it differs from the answering one and can be stored', () => {
+    const seen = (firstUrl?: string | null) => classify(details, { referer: null, firstUrl });
+    expect(seen(page)).toMatchObject({ url, firstUrl: page });
+    for (const none of [undefined, null, url, 'ftp://cdn.example/a', 'https://u:p@cdn.example/a', 'not an address', base + 'a b', base.padEnd(4097, 'a')])
+      expect(seen(none), String(none)).not.toHaveProperty('firstUrl');
+    expect(classify(details, null)).not.toHaveProperty('firstUrl');
+  });
+
+  it('selects the observed address by either address, in the same frame, document, epoch and age only', () => {
+    const record = add(null, { ...child, firstUrl: page });
+    expect(select(record, player(page), time)).toStrictEqual([{ url: file.url, kind: 'file', referer: null, contentType: null, size: null }]);
+    expect(urls(record, player(file.url))).toEqual([file.url]);
+    expect(urls(record, player(page + '?other'))).toEqual([]);
+    expect(urls(record, player(page, { frameId: 1 }))).toEqual([]);
+    expect(urls(record, player(page, { documentId: 'other' }))).toEqual([]);
+    expect(urls(record, player(page), time + 1_800_000)).toEqual([]);
+    expect(urls(address(record, 'https://page.example/next', time + 1), player(page), time + 1)).toEqual([]);
+  });
+
+  it('prefers the exact address, then the latest one the first address led to', () => {
+    let record = add(null, { ...child, url: base + 'a.mp4', firstUrl: page });
+    record = add(record, { ...child, url: base + 'b.mp4', firstUrl: page }, time + 1);
+    expect(urls(record, player(page), time + 1)).toEqual([base + 'b.mp4']);
+    expect(urls(record, player(base + 'a.mp4'), time + 1)).toEqual([base + 'a.mp4']);
+    record = add(record, { ...child, url: page }, time + 2);
+    record = add(record, { ...child, url: base + 'c.mp4', firstUrl: page }, time + 3);
+    expect(urls(record, player(page), time + 3)).toEqual([page]);
+  });
+
+  it('finds an http player the browser upgraded to https, never the other way round', () => {
+    const http = (u: string) => u.replace('https:', 'http:');
+    let record = add(null, { ...child, firstUrl: page });
+    expect(urls(record, player(http(file.url)))).toEqual([file.url]);
+    expect(urls(record, player(http(page)))).toEqual([file.url]);
+    expect(urls(record, player(http(file.url), { frameId: 1 }))).toEqual([]);
+    record = add(record, { ...child, url: http(file.url) }, time + 1);
+    expect(urls(record, player(http(file.url)), time + 1)).toEqual([http(file.url)]);
+    expect(urls(add(null, { ...child, url: http(file.url) }), player(file.url))).toEqual([]);
+  });
+
+  it('adds each new first address to a stored entry once, keeps the newest four and leaves the rest as it was', () => {
+    const first = add(null, child);
+    const at = (i: number) => page + '?t=' + i;
+    let record = add(first, { ...child, firstUrl: at(0), size: 9 }, time + 1);
+    expect(record.entries).toStrictEqual([{ ...entry(child), epoch: 0, firstSeen: time, firstUrls: [at(0)] }]);
+    expect(add(record, { ...child, firstUrl: at(0) }, time + 2)).toBe(record);
+    expect(add(record, child, time + 2)).toBe(record);
+    for (let i = 1; i < 6; i++) record = add(record, { ...child, firstUrl: at(i) }, time + 2);
+    expect(record.entries[0]?.firstUrls).toEqual([2, 3, 4, 5].map(at));
+  });
+
+  it('keeps first addresses across a renewal by the same document, never by another one', () => {
+    const record = add(null, { ...child, firstUrl: page });
+    const moved = address(record, 'https://page.example/next', time + 1)!;
+    expect(urls(add(moved, child, time + 2), player(page), time + 2)).toEqual([file.url]);
+    expect(add(moved, { ...child, documentId: 'other' }, time + 2).entries[0]).not.toHaveProperty('firstUrls');
+  });
+
+  it('drops them when a manifest is replaced in place: another query can be another player\'s video', () => {
+    const list = base + 'list.m3u8';
+    const top = (mediaUrl: string) => ({ ...click, mediaUrl });
+    let record = add(null, { url: list + '?video=1', firstUrl: page });
+    record = add(record, { url: list + '?video=2', firstUrl: page + '2' }, time + 1);
+    expect(record.entries).toStrictEqual([{ ...entry({ url: list + '?video=2' }), epoch: 0, firstSeen: time, firstUrls: [page + '2'] }]);
+    expect(urls(record, top(page), time + 1)).toEqual([]);
+    expect(urls(record, top(page + '2'), time + 1)).toEqual([list + '?video=2']);
+    record = add(record, { url: list + '?video=2&sig=b', firstUrl: page + '2' }, time + 2);
+    expect(urls(record, top(page + '2'), time + 2)).toEqual([list + '?video=2&sig=b']);
+    expect(add(record, { url: list + '?video=3' }, time + 3).entries[0]).not.toHaveProperty('firstUrls');
+  });
+
+  it('loads records with and without first addresses, and refuses a malformed list', () => {
+    const plain = add(null, child);
+    const redirected = add(null, { ...child, firstUrl: page });
+    expect(parseRecord(structuredClone(plain))).toStrictEqual(plain);
+    expect(parseRecord(structuredClone(redirected))).toStrictEqual(redirected);
+    const five = [1, 2, 3, 4, 5].map((i) => page + i);
+    expect(parseRecord({ ...plain, entries: [{ ...plain.entries[0], firstUrls: five.slice(1) }] })).not.toBeNull();
+    for (const firstUrls of [undefined, null, page, [], five, [page, page], [file.url], [7], ['ftp://a.example/'], ['https://u@a.example/']])
+      expect(parseRecord({ ...plain, entries: [{ ...plain.entries[0], firstUrls }] }), JSON.stringify(firstUrls)).toBeNull();
+  });
 });

@@ -309,8 +309,9 @@ export function registerHandoff(deps: HandoffDeps): HandoffProbe {
     return picked
       .then((candidates) => {
         if (click?.mediaUrl !== undefined) {
-          // DOM input is a selector only. Use the browser-observed record for this exact document.
-          const match = candidates.find(item => item.url === click.mediaUrl);
+          // DOM input is a selector only. Use the browser-observed record for this exact document. A redirected
+          // player's record has another address: it is taken only when the selection is that one record.
+          const match = candidates.find(item => item.url === click.mediaUrl) ?? (candidates.length === 1 ? candidates[0] : undefined);
           if (!pending.has(delivery)) return null;
           if (!match || !eligibleMedia(match.url)) return { ok: false, kind: 'unmatched_media' };
           const target = buildHandoff({ source: 'button', tabUrl: match.url, tabTitle: null }, null);

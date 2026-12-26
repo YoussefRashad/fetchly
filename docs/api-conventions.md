@@ -90,7 +90,9 @@ The store edition rejects this message. Both ordinary clicks and previews share 
 
 For media grids and direct embedded videos, Full can send `fetchly:media { mediaUrl }` on a trusted
 click. The worker uses the value only to select an exact recent browser observation in the same tab,
-frame, document and navigation epoch. A match sends the observed URL via the existing handoff route
+frame, document and navigation epoch. A redirected player keeps its first address, so the value can match either
+the observed URL or an address the browser saw redirected to it. An `http` value with no record is tried as `https`, because the
+browser upgrades such a request before sending it. A match sends the observed URL via the existing handoff route
 without page metadata, cookies or other candidates. An eligible URL missing from the observations
 reports `mediaUnavailable` and sends nothing to the desktop. An unsupported selector (including a
 blob in a grid), excluded segment, subtitle or key path, excluded host or selector of 4097 to 8192 UTF-16 units returns `badLink` without

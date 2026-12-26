@@ -656,3 +656,93 @@ it.each([
   expect(w.apply).not.toHaveBeenCalled();
   expect(serializedUrl).toBe(false);
 });
+
+describe('a redirected player', () => {
+  const first = 'https://page.example/play/1',
+    middle = 'https://hop.example/2',
+    last = base + 'movie.mp4?sig=1';
+  const media = { url: last, frameId: 3, documentId: 'child', responseHeaders: [{ name: 'Content-Type', value: 'video/mp4' }] };
+  /** One request through every address, as the browser reports it: each hop is sent, only the last one answers 200. */
+  async function redirected(w: World, addresses: string[], over: Partial<RequestDetails> = {}) {
+    for (const url of addresses) {
+      const d = event({ ...media, ...over, url });
+      w.events.webRequest.onSendHeaders.dispatch(d);
+      w.events.webRequest.onHeadersReceived.dispatch({ ...d, statusCode: url === addresses.at(-1) ? 200 : 302 });
+    }
+    w.events.webRequest.onCompleted.dispatch(event({ ...media, ...over, url: addresses.at(-1)! }));
+    await flush(1);
+  }
+  const chosen = async (w: World, mediaUrl: string, over: object = {}) =>
+    (await w.store.read(7, { ...click, frameId: 3, documentId: 'child', mediaUrl, ...over }, w.clock.wallNow())).map((c) => c.url);
+
+  it('is found by its first address through several hops, and answers with the last', async () => {
+    const w = world();
+    await redirected(w, [first, middle, last]);
+    expect(await chosen(w, first)).toEqual([last]);
+    expect(await chosen(w, last)).toEqual([last]);
+    expect(await chosen(w, middle)).toEqual([]);
+    expect(await chosen(w, first, { frameId: 0 })).toEqual([]);
+    expect(await chosen(w, first, { documentId: 'other' })).toEqual([]);
+  });
+  it('keeps two players of one grid apart', async () => {
+    const w = world();
+    await redirected(w, [first, last], { requestId: 'a' });
+    await redirected(w, [first + '2', base + 'second.mp4'], { requestId: 'b' });
+    expect(await chosen(w, first)).toEqual([last]);
+    expect(await chosen(w, first + '2')).toEqual([base + 'second.mp4']);
+  });
+  it('stores a new first address for a known stream, and writes nothing for a repeat', async () => {
+    const w = world();
+    await redirected(w, [last]);
+    await redirected(w, [first, last]);
+    expect(await chosen(w, first)).toEqual([last]);
+    await redirected(w, [first, last]);
+    const before = w.apply.mock.calls.length;
+    await redirected(w, [first, last]);
+    await redirected(w, [last]);
+    expect(w.apply).toHaveBeenCalledTimes(before);
+  });
+  it('stores a dropped first address again when it comes back', async () => {
+    const w = world();
+    for (let i = 0; i < 5; i++) await redirected(w, [first + '?t=' + i, last]);
+    expect(await chosen(w, first + '?t=0')).toEqual([]);
+    await redirected(w, [first + '?t=0', last]);
+    expect(await chosen(w, first + '?t=0')).toEqual([last]);
+  });
+  it('keeps no first address for a script request, so polling writes nothing new', async () => {
+    const w = world();
+    const manifest = { type: 'xmlhttprequest' as const, responseHeaders: [] };
+    await redirected(w, [first, base + 'live.m3u8'], manifest);
+    const before = w.apply.mock.calls.length;
+    for (let i = 0; i < 6; i++) await redirected(w, [first + '?t=' + i, base + 'live.m3u8'], manifest);
+    expect(w.apply).toHaveBeenCalledTimes(before);
+    expect(w.record()?.entries[0]).not.toHaveProperty('firstUrls');
+  });
+  it('finds only an observed address when the worker restarts between hops', async () => {
+    const w = world();
+    w.events.webRequest.onSendHeaders.dispatch(event({ ...media, url: first }));
+    const next = w.start();
+    next.webRequest.onSendHeaders.dispatch(event(media));
+    next.webRequest.onHeadersReceived.dispatch(event(media));
+    await flush(1);
+    expect(await chosen(w, first)).toEqual([]);
+    expect(await chosen(w, last)).toEqual([last]);
+  });
+  it('does not take a later hop for the first address when the first cannot be stored', async () => {
+    const w = world();
+    await redirected(w, ['https://page.example/'.padEnd(4097, 'a'), middle, last]);
+    expect(await chosen(w, middle)).toEqual([]);
+    expect(await chosen(w, last)).toEqual([last]);
+  });
+  it('forgets the first address with its request, and falls back to the last after a worker restart', async () => {
+    const w = world();
+    await redirected(w, [first, last]);
+    await redirected(w, [base + 'other.mp4']);
+    expect(await chosen(w, first)).toEqual([last]);
+    const restarted = world();
+    restarted.events.webRequest.onHeadersReceived.dispatch(event(media));
+    await flush(1);
+    expect(await chosen(restarted, first)).toEqual([]);
+    expect(await chosen(restarted, last)).toEqual([last]);
+  });
+});
