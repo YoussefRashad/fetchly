@@ -2473,7 +2473,7 @@ describe('FileEngine headers (A3)', () => {
   /** PA3-6: every character a shell could treat as special, accepted and passed byte for byte. */
   const PA3_6 = 'Mozilla/5.0 "q" \\ %PATH% ^ & | < > ` $(x) ; --output=evil -o x';
   /** The only keys an addUri of A3 may hold: the three of today and the two header options. */
-  const ALLOWED_KEYS = ['dir', 'max-download-limit', 'out', 'referer', 'user-agent'];
+  const ALLOWED_KEYS = ['continue', 'dir', 'max-download-limit', 'out', 'referer', 'user-agent'];
   const extrasOf = (referer: unknown, userAgent: unknown): RunExtras => ({ referer, userAgent, cookies: null }) as unknown as RunExtras;
   const withExtras = (extras: RunExtras | null): StartContext => ({ ...ctx, extras });
 
@@ -2495,6 +2495,8 @@ describe('FileEngine headers (A3)', () => {
   async function addWith(extras: RunExtras | null, over: Partial<Job> = {}): Promise<Record<string, unknown>> {
     rpc.script(complete(8));
     const before = events.length;
+    // An earlier download of the same name would be refused as someone else's file.
+    rmSync(join(dir, over.fileName ?? 'x.zip'), { force: true });
     savesFile(over.fileName ?? undefined);
     engine.start(fileJob(over), withExtras(extras));
     await waitFor(() => events.slice(before).some((e) => e.type === 'done' || e.type === 'error'));
@@ -2537,7 +2539,7 @@ describe('FileEngine headers (A3)', () => {
     expect(none).toStrictEqual({ dir, out: 'x.zip', 'max-download-limit': '0', continue: 'false' });
   });
 
-  it('never has the key header, whatever the extras are, and no other key outside the five', async () => {
+  it('never has the key header, whatever the extras are, and no other key outside the allowed ones', async () => {
     const combos = [null, extrasOf(null, null), extrasOf(REFERER, null), extrasOf(null, UA), extrasOf(REFERER, UA), extrasOf(REFERER, PA3_6)];
     for (const extras of combos) {
       const options = await addWith(extras);
