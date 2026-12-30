@@ -191,7 +191,7 @@ describe('FileEngine', () => {
     expect(events).toEqual([
       { jobId: job.id, type: 'progress', bytesDone: 250, bytesTotal: 1000, speed: 250, eta: 3 },
       { jobId: job.id, type: 'progress', bytesDone: 500, bytesTotal: 1000, speed: 0, eta: null },
-      { jobId: job.id, type: 'done', fileName: 'x.zip', actualHeight: null },
+      { jobId: job.id, type: 'done', fileName: 'x.zip', actualHeight: null, finalBytes: 8 },
     ]);
   });
 
@@ -309,14 +309,14 @@ describe('FileEngine', () => {
   it('discard deletes the partial file and its control file', async () => {
     writeFileSync(join(dir, 'x.zip'), 'partial');
     writeFileSync(join(dir, 'x.zip.aria2'), 'control');
-    await engine.discard(fileJob());
+    await engine.discard(fileJob({ bytesDone: 4 }));
     expect(existsSync(join(dir, 'x.zip'))).toBe(false);
     expect(existsSync(join(dir, 'x.zip.aria2'))).toBe(false);
   });
 
   it('discard never deletes a finished file', async () => {
     writeFileSync(join(dir, 'x.zip'), 'finished');
-    await engine.discard(fileJob());
+    await engine.discard(fileJob({ bytesDone: 4 }));
     expect(existsSync(join(dir, 'x.zip'))).toBe(true);
   });
 
@@ -1473,7 +1473,7 @@ describe('FileEngine on a controlled clock', () => {
     it('discard deletes nothing when the stop is not confirmed', async () => {
       writeBoth();
       rpc.script(active(10, 100, 5));
-      const job = fileJob();
+      const job = fileJob({ bytesDone: 4 });
       engine.start(job, ctx);
       await untilProgress();
       rpc.transportDown = true;
@@ -1490,7 +1490,7 @@ describe('FileEngine on a controlled clock', () => {
     it('discard waits for a stop that is pending and deletes after it', async () => {
       writeBoth();
       rpc.script(active(10, 100, 5));
-      const job = fileJob();
+      const job = fileJob({ bytesDone: 4 });
       engine.start(job, ctx);
       await untilProgress();
       const release = rpc.hold('aria2.remove');
@@ -1509,7 +1509,7 @@ describe('FileEngine on a controlled clock', () => {
     it('discard deletes the files when aria2 answered remove with an error', async () => {
       writeBoth();
       rpc.script(active(10, 100, 5));
-      const job = fileJob();
+      const job = fileJob({ bytesDone: 4 });
       engine.start(job, ctx);
       await untilProgress();
       rpc.refuse.add('aria2.remove').add(TELL);
@@ -1521,7 +1521,7 @@ describe('FileEngine on a controlled clock', () => {
       writeBoth();
       engine = makeEngine({ daemonAlive: () => false });
       rpc.script(active(10, 100, 5));
-      const job = fileJob();
+      const job = fileJob({ bytesDone: 4 });
       engine.start(job, ctx);
       await untilProgress();
       rpc.transportDown = true;
@@ -2710,7 +2710,7 @@ describe('aria2 stored folder', () => {
       engine.start(job, ctx);
       await waitFor(ended);
       expect(lookup.mock.calls).toEqual(
-        ['x.zip', 'x.zip.aria2', 'x.zip'].map(leaf => [join(resolved, leaf)]));
+        ['x.zip', 'x.zip.aria2', 'x.zip', 'x.zip', 'x.zip.aria2'].map(leaf => [join(resolved, leaf)]));
       expect(read.mock.calls).toEqual([[resolved]]);
       expect(ended()).toMatchObject({ type: 'error', reason: 'finished without a file' });
     } finally { read.mockReset(); lookup.mockReset(); }

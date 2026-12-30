@@ -305,10 +305,10 @@ function canWriteOutput(dir: string, fileName: string): boolean {
 
 /**
  * What is at a resumable download's name: nothing or our partial (`open`), our complete file (`whole`),
- * or a file someone else saved there (`taken`). While a transfer is unfinished aria2 keeps a control file
+ * a file someone else saved there (`taken`), or no answer from the disk (`unreadable`). While a transfer is unfinished aria2 keeps a control file
  * beside the payload. The exception is a crash while it still reserves disk space: that payload holds no data.
  */
-function outputState(job: Job, target: string): 'open' | 'whole' | 'taken' {
+function outputState(job: Job, target: string): 'open' | 'whole' | 'taken' | 'unreadable' {
   try {
     const size = sizeAt(target);
     if (size === null) return 'open';
@@ -320,7 +320,7 @@ function outputState(job: Job, target: string): 'open' | 'whole' | 'taken' {
     // Finished just before a crash: nothing is left to write.
     return job.bytesDone > 0 && size === job.bytesTotal ? 'whole' : 'taken';
   } catch {
-    return 'taken';
+    return 'unreadable';
   }
 }
 
@@ -343,6 +343,8 @@ export class FileEngine implements Engine {
   private readonly partials = new Map<string, Set<Stage>>();
   /** Jobs whose name held someone else's file. Retry clears the job's reason, so this outlives it. */
   private readonly refused = new Set<string>();
+  /** Jobs handed to aria2 in this session: files at their name can be ours before any progress is reported. */
+  private readonly added = new Set<string>();
   private readonly stageChanged: FileEngineOptions['stageChanged'];
   private readonly reviewDiscarded: FileEngineOptions['reviewDiscarded'];
 
@@ -375,18 +377,26 @@ export class FileEngine implements Engine {
     }
     let stage: Stage | null = null;
     if (job.resumable) {
-      const output = this.outputOf(job, win32.join(dir, job.fileName));
-      // Complete already: aria2 could only write over it. Told after the queue has finished starting its jobs.
-      const whole = output === 'whole' ? finishedLeaf(dir, job.fileName) : null;
-      if (whole !== null) {
-        queueMicrotask(() => this.emit({ jobId, type: 'done', fileName: whole, actualHeight: null }));
+      const target = win32.join(dir, job.fileName);
+      const output = outputState(job, target);
+      if (output === 'unreadable') {
+        this.emit({ jobId, type: 'error', outcome: 'failed', reason: CANNOT_WRITE, retryable: false });
         return;
       }
-      if (output !== 'open') {
+      if (output === 'taken' || (this.foreign(job) && !(absent(target) && absent(target + '.aria2')))) {
         this.emit({ jobId, type: 'error', outcome: 'failed', reason: NAME_TAKEN, retryable: false });
         return;
       }
+      // Complete already: aria2 could only write over it. Told after the queue has finished starting its jobs.
+      if (output === 'whole') {
+        const fileName = finishedLeaf(dir, job.fileName);
+        queueMicrotask(() => this.emit(fileName === null
+          ? { jobId, type: 'error', outcome: 'failed', reason: 'finished without a file', retryable: false }
+          : { jobId, type: 'done', fileName, actualHeight: null }));
+        return;
+      }
       this.refused.delete(jobId);
+      this.added.add(jobId);
     } else {
       // Without a daemon nothing can be written, so there is no staged file to keep for review.
       if (!this.daemonAlive()) {
@@ -498,15 +508,20 @@ export class FileEngine implements Engine {
       return;
     }
     // Files that may not be ours stay, the control file included.
-    if (this.outputOf(job, win32.join(job.dir, job.fileName)) !== 'open') return;
-    // Only a verified control file identifies a partial. The payload needs its own proof.
+    const target = win32.join(job.dir, job.fileName);
+    if (this.foreign(job) || outputState(job, target) !== 'open') return;
+    try {
+      if (ownedLeaf(job.dir, job.fileName, listed) === null && !absent(target)) return;
+    } catch {
+      return;
+    }
+    // Only a verified control file identifies a partial.
     if (discardLeaf(job.dir, job.fileName + '.aria2', listed)) discardLeaf(job.dir, job.fileName, listed);
   }
 
-  /** A name refused before stays refused while any file is there: a control file added since is not ours either. */
-  private outputOf(job: Job, target: string): ReturnType<typeof outputState> {
-    const output = outputState(job, target);
-    return output === 'open' && this.refused.has(job.id) && !absent(target) ? 'taken' : output;
+  /** Files at the job's name cannot be its own: the name was refused, or aria2 never received the job. */
+  private foreign(job: Job): boolean {
+    return this.refused.has(job.id) || (job.bytesDone === 0 && !this.added.has(job.id));
   }
 
   /**
@@ -642,17 +657,21 @@ export class FileEngine implements Engine {
   private completeInPlace(jobId: string, entry: Tracked, result: Record<string, unknown>): void {
     if (entry.released || this.tracked.get(jobId) !== entry) return;
     void entry.rpc.call('aria2.removeDownloadResult', [entry.gid]).catch(() => undefined);
+    this.settleCompleted(jobId, entry, this.finished(jobId, entry, result['completedLength']));
+  }
+
+  private finished(jobId: string, entry: Tracked, reported: unknown): EngineEvent {
+    const failure = (reason: string): EngineEvent => ({ jobId, type: 'error', outcome: 'failed', reason, retryable: false });
     const fileName = finishedLeaf(entry.dir, entry.fileName);
-    let reason: string | null = fileName === null ? 'finished without a file' : null;
+    if (fileName === null) return failure('finished without a file');
     try {
+      const size = sizeAt(win32.join(entry.dir, fileName));
       // Another size means that another program replaced the file after aria2 closed it.
-      if (fileName !== null && String(sizeAt(win32.join(entry.dir, fileName))) !== result['completedLength']) reason = NAME_TAKEN;
+      if (size === null || String(size) !== reported) return failure(NAME_TAKEN);
+      return { jobId, type: 'done', fileName, actualHeight: null, finalBytes: size };
     } catch {
-      reason = 'finished without a file';
+      return failure('finished without a file');
     }
-    this.settleCompleted(jobId, entry, fileName === null || reason !== null
-      ? { jobId, type: 'error', outcome: 'failed', reason: reason ?? 'finished without a file', retryable: false }
-      : { jobId, type: 'done', fileName, actualHeight: null });
   }
 
   /** Emits the result first, then tells a pending stop that the transfer had already ended. */

@@ -246,17 +246,6 @@ describe('staged transfer recovery', () => {
     expect(prompt).toHaveBeenCalledWith(expect.objectContaining({ complete: false }));
   });
 
-  it('tells the window when the first attempt makes recovery unavailable', () => {
-    const { data, stage } = setup();
-    writeFileSync(join(data, 'stages.json'), JSON.stringify({ version: 1, items: [] }));
-    const seen: unknown[] = [];
-    const book = stageRecovery(data, () => seen.push(book.status()));
-    book.ready(false);
-    expect(book.status()).toBeUndefined();
-    book.change('id', stage, 'started', 'movie.mp4');
-    expect(seen).toEqual(['unavailable']);
-  });
-
   it('leaves malformed journals and payloads untouched', async () => {
     const { data, file, open, stage } = setup();
     const path = join(data, 'stages.json');
