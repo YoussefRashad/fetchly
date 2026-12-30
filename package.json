@@ -28,9 +28,9 @@
     "@electron/rebuild": {
       "node-gyp": "13.2.0"
     },
-    "minimatch@>=9": "11.0.23",
+    "minimatch@>=9": "11.0.31",
     "app-builder-lib": {
-      "tar": "8.2.1",
+      "tar": "8.2.3",
       "semver": "7.8.6"
     }
   },
@@ -50,7 +50,7 @@
     "@types/react-dom": "^19.3.0",
     "@types/yauzl": "^3.4.0",
     "@vitejs/plugin-react": "^6.3.0",
-    "electron": "^45.8.2",
+    "electron": "^45.8.3",
     "electron-builder": "^26.18.0",
     "electron-vite": "^6.0.0",
     "eslint": "^10.15.0",

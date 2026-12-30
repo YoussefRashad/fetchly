@@ -6,6 +6,9 @@
 
 - [x] Address local audit and review findings, including non-blocking feedback on final sizes, counter validation, shutdown assertions, stop semantics and batch profile creation order. See [local verification](docs/releases/beta-3-local-verification.md).
 - [x] Complete the owner-delegated sensitive review for integration into `dev`. Resolve the non-blocking RPC finding by checking the envelope, transfer ID and status fields before cleanup. Preserve the staged bytes when confirmation is missing.
+- [x] Refresh Electron, minimatch and tar, and run CI on pushes to `dev`. See the [dependency refresh](docs/releases/beta-3-local-verification.md#dependency-refresh--2026-12-30).
+- [ ] Rebuild the Portable with Electron 45.8.3 and repeat the packaged Windows checks, including the Mini Player and Dock.
+- [ ] Upgrade a copy of a populated Beta 1 profile to the rebuilt Beta 3. Confirm the queue, settings and pairing survive.
 - [ ] Verify the final distribution files and confirm release approval separately from integration into `dev`.
 
 ## Pending owner review · 2026-12-21
