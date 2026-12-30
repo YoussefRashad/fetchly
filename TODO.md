@@ -24,17 +24,6 @@ Automated checks, delegated engineering review and a Git merge do not count as o
 - [ ] **Browser extension** — Check [drag versus click](docs/manual-checklist-video-button.md) on a playing video and a preview. Verify that the selected video reaches Add in both editions where supported.
 - [ ] **Smart Folders and Scheduler** — Check [channel matching, saving and reopening rules, and literal folder names](docs/releases/smart-folders-preview.md). Review [scheduling and wake behavior](docs/manual-checklist-organization.md) on Windows.
 
-## Security Scan — 2026-12-25
-
-See the [local repair matrix](docs/security/scan-report-2026-12-25.md#remediation-follow-up) for all 19 items. The original findings below link to the initial snapshot.
-
-- [x] **NON-BLOCKING** — Allow independent work in a single slot during a failed replacement save. Cover a lazy grid source that becomes available only after its neighbour disappears.
-
-- [x] [AUD-2026-0001](docs/security/scan-report-2026-12-25.md#aud-2026-0001--high--blocking--open) Prevent a second writer after a failed admission save, crash and inconclusive process cleanup.
-- [x] [AUD-2026-0002](docs/security/scan-report-2026-12-25.md#aud-2026-0002--high--blocking--open) Preserve exact video identity through offscreen and overlapping grid changes.
-- [x] [AUD-2026-0003](docs/security/scan-report-2026-12-25.md#aud-2026-0003--high--blocking-for-shared-real-e2e--open) Require proven process ownership and exact profile matching before shared real-app tests.
-- [x] [AUD-2026-0004](docs/security/scan-report-2026-12-25.md#aud-2026-0004--high--blocking-for-release-build-review--needs-manual-review) Review and remediate build-time cross-spawn and tar advisories before packaging for distribution.
-
 ## Beta 2 local candidate · 2026-12-25
 
 [Verification record and release limits](docs/releases/beta-2-local-verification.md)
