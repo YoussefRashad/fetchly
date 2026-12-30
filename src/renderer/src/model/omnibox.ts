@@ -53,14 +53,14 @@ function withoutClosing(link: string, marks = ''): string {
   return link.slice(0, end);
 }
 
-/** Put spaces around the address of each Markdown link, [text](https://…), which ends at its own closing bracket. */
+/** Set apart the address of each Markdown link, [text](https://…). It ends at its own closing bracket, so mark that end. */
 function spaceMarkdown(text: string): string {
   const [before = '', ...targets] = text.split(/\]\((?=https?:)/iu);
   return [before, ...targets.map(target => {
     let depth = 0;
     for (let i = 0; i < target.length; i++) {
       if (target[i] === '(') depth++;
-      else if (target[i] === ')' && --depth < 0) return target.slice(0, i) + ' ' + target.slice(i + 1);
+      else if (target[i] === ')' && --depth < 0) return target.slice(0, i) + '>' + target.slice(i + 1);
     }
     return target;
   })].join(' ');
@@ -92,7 +92,8 @@ function firstLink(text: string, marks: string): string | null {
       if (!isFileName(word.split(/[?#]/u, 1)[0] ?? '')) continue;
       const named = words.slice(0, i).join('') + word;
       // Only the host can make it invalid, so a longer cut would fail too.
-      if (URL.canParse(named)) return named;
+      // An open bracket starts the label of the next Markdown link.
+      if (named.split('[').length <= named.split(']').length && URL.canParse(named)) return named;
       break;
     }
   }

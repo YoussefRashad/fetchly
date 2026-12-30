@@ -39,6 +39,8 @@ describe('readOmnibox', () => {
     ['see {https://example.org/a}', 'https://example.org/a'],
     ['see https://example.org/a[1]{2}', 'https://example.org/a[1]{2}'],
     ['[a/b](https://example.org/a)', 'https://example.org/a'],
+    ['[Video](https://example.org/a) and notes.pdf', 'https://example.org/a'],
+    ['[a](https://example.org/a)b.zip', 'https://example.org/a'],
     ['_https://example.org/a_', 'https://example.org/a'],
     ['see ~~https://example.org/a~~ or ||https://example.org/a||.', 'https://example.org/a'],
     ['see https://example.org/a_', 'https://example.org/a_'],
@@ -116,6 +118,10 @@ describe('readOmnibox', () => {
     ['[a](https://example.org/a),[b c](https://example.net/b)', ['https://example.org/a', 'https://example.net/b']],
     ['|[a [x]](https://example.org/a)|[b [y]](https://example.net/F_(x))|', ['https://example.org/a', 'https://example.net/F_(x)']],
     ['[![Video](https://example.org/a.jpg)](https://example.net/b)', ['https://example.org/a.jpg', 'https://example.net/b']],
+    ['[Lecture 1.pdf](https://example.org/1/view) [Lecture 2.pdf](https://example.org/2/view)', ['https://example.org/1/view', 'https://example.org/2/view']],
+    ['[1.pdf](https://example.org/1/view), [2.pdf](https://example.org/2/view)', ['https://example.org/1/view', 'https://example.org/2/view']],
+    ['[1.pdf](https://example.org/1/view)[2.pdf](https://example.org/2/view)', ['https://example.org/1/view', 'https://example.org/2/view']],
+    ['https://example.org/view and [Lecture 2.pdf](https://example.net/b)', ['https://example.org/view', 'https://example.net/b']],
     ['[https://example.org/a](https://example.net/b)', ['https://example.org/a', 'https://example.net/b']],
   ])('never merges or cuts one of several links: %j', (text, urls) => {
     expect(read(text)).toEqual({ kind: 'links', text: urls.join('\n') });
