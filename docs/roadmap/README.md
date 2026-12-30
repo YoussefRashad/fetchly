@@ -6,6 +6,8 @@ Living feature index · Local preview status · No release commitment
 
 [Interactive preview](prototypes/index.html) · [Design critique](prototypes/critique.md) · [Implementation plan](../plans/2026-12-20-smart-paste-dock.md)
 
+[One Downloads view](prototypes/one-downloads-view/README.md), approved on 2026-12-30 · [Implementation plan](../plans/2026-12-30-one-downloads-view.md)
+
 [Library and media workflows](media-workflows-draft.md) · [Interactive Library prototype](prototypes/library.html) · [Local clipping](video-clipping-draft.md) · [Floating Mini Player](floating-mini-player-draft.md)
 
 [Smart Paste](smart-paste.md) and [Fetchly Dock](fetchly-dock.md) share a link review flow in the local implementation. See [verification and remaining hardware checks](../manual-checklist-smart-paste-dock.md). [Smart Folders and Download Scheduler](../manual-checklist-organization.md) are now in local testing. The [Library preview checks](../manual-checklist-library.md) cover direct-file batches, link clips, local copies and public page scans. The [workspace preview](../releases/workspace-preview.md) adds the remaining five workflows below. [Video button movement](../manual-checklist-video-button.md) ships separately in the local extension build.

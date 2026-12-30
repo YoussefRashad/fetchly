@@ -11,6 +11,17 @@
 - [ ] Upgrade a copy of a populated Beta 1 profile to the rebuilt Beta 3. Confirm the queue, settings and pairing survive.
 - [ ] Verify the final distribution files and confirm release approval separately from integration into `dev`.
 
+## One Downloads view · approved 2026-12-30
+
+[Frozen plan](docs/plans/2026-12-30-one-downloads-view.md) · [Approved screens](docs/roadmap/prototypes/one-downloads-view/README.md).
+Four pull requests to `dev`. None merges before Beta 3 is tagged.
+
+- [ ] Phase 1 — Rules for sections, links and search, with no visible change
+- [ ] Phase 2 — One field for links, search and tools. The owner tries a Windows build after it.
+- [ ] Phase 3 — One Downloads screen instead of Pulse, Atlas and Library. The owner tries a Windows build before it merges.
+- [ ] Phase 4 — Top bar, density and Grid. Then test a Windows build by hand with Narrator, high contrast, 125% and
+  150% scaling, a real Arabic keyboard and 1,000 downloads.
+
 ## Pending owner review · 2026-12-21
 
 The owner has not reviewed this batch. Keep each item open until the owner checks it and records a decision.

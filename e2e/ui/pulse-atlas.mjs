@@ -36,6 +36,7 @@ import { insights } from './insights.mjs';
 import { registerStudio } from './studio.mjs';
 import { playlistSync } from './playlist-sync.mjs';
 import { commandPalette } from './command-palette.mjs';
+import { density } from './density.mjs';
 
 const cases = new Map([
   ['studio', registerStudio], ['playlist-sync', playlistSync], ['commands', commandPalette], ['insights', insights],
@@ -46,6 +47,7 @@ const cases = new Map([
   ['motion', motion], ['startup', startup], ['smart-paste', smartPaste], ['dock', dock], ['layout', layout], ['workflows', workflows],
   ['settings-recovery', settingsRecovery], ['link-checks', linkChecks],
   ['toast-actions', toastActions], ['appearance-preview', appearancePreview], ['delete-confirm', deleteConfirm],
+  ['density', density],
 ]);
 const required = [...cases.keys()];
 const [option, selected, ...extra] = process.argv.slice(2);

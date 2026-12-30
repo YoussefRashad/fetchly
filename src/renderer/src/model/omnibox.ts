@@ -1,0 +1,118 @@
+import { safeHost } from './smartPaste';
+
+/** What the text of the one field asks for. */
+export type Intent =
+  | { kind: 'empty' }
+  /** `url` is the one value to label, block, check and add. `host` is all a label may show, null for none. */
+  | { kind: 'link'; url: string; host: string | null }
+  /** Text for Smart Paste, one link on each line. */
+  | { kind: 'links'; text: string }
+  /** A link that Fetchly cannot open: another scheme, or a web link with no usable address. */
+  | { kind: 'badLink' }
+  | { kind: 'search'; query: string };
+
+const pasteLimit = 65536;
+const invisible = /[\s\p{Cf}]/u;
+const webScheme = /^https?:/iu;
+const otherScheme = /^(?:[a-z][a-z\d+.-]*:\/\/|(?:blob|data|file|javascript|magnet|mailto):)/iu;
+const siteAddress = /^(?:[a-z\d-]+\.)+[a-z]{2,}(?::\d{1,5})?([/?#].*)?$/iu;
+const fileEndings = new Set(['3gp', '7z', 'aac', 'aiff', 'apk', 'ass', 'avi', 'bin', 'bmp', 'csv', 'deb',
+  'dmg', 'doc', 'docx', 'epub', 'exe', 'flac', 'flv', 'gif', 'gz', 'heic', 'iso', 'jar', 'jpeg', 'jpg', 'json',
+  'm2ts', 'm4a', 'm4b', 'm4v', 'mkv', 'mov', 'mp3', 'mp4', 'mpeg', 'mpg', 'msi', 'mts', 'odt', 'oga', 'ogg',
+  'ogv', 'opus', 'pdf', 'png', 'ppt', 'pptx', 'psd', 'rar', 'rpm', 'rtf', 'srt', 'svg', 'tar', 'tgz',
+  'torrent', 'ts', 'txt', 'txz', 'vtt', 'wav', 'weba', 'webm', 'webp', 'wma', 'wmv', 'xls', 'xlsx', 'xz',
+  'zip', 'zst']);
+const isFileName = (text: string) => fileEndings.has(/\.([a-z\d]+)$/iu.exec(text)?.[1]?.toLowerCase() ?? '');
+
+/** Drop spaces and direction marks from both ends. Messaging apps add the marks around links in Arabic text. */
+function trimEdges(text: string): string {
+  let start = 0;
+  let end = text.length;
+  while (start < end && invisible.test(text.charAt(start))) start++;
+  while (end > start && invisible.test(text.charAt(end - 1))) end--;
+  return text.slice(start, end);
+}
+
+const openers = new Map([[')', '('], [']', '['], ['}', '{']]);
+
+/** Drop the punctuation that closes a sentence, but keep a bracket that the link itself opened. */
+function withoutClosing(link: string): string {
+  const counts = new Map<string, number>();
+  for (const char of link) counts.set(char, (counts.get(char) ?? 0) + 1);
+  let end = link.length;
+  for (; end > 0; end--) {
+    const last = link.charAt(end - 1);
+    const opener = openers.get(last);
+    const closers = counts.get(last) ?? 0;
+    if (opener ? closers <= (counts.get(opener) ?? 0) : !/[.,;:!?'’…،؛؟`*\p{Cf}]/u.test(last)) break;
+    counts.set(last, closers - 1);
+  }
+  return link.slice(0, end);
+}
+
+// A word can glue something to the front of its link, as in "Mirror:https://". A second link in the same word is part
+// of the first one, as in an archive address.
+const linkStart = /(?:^|[\s<>"“”«»])[^\s<>"“”«»]*?(https?:\/\/)/giu;
+
+/**
+ * The link at the start of a text, or null when it is not safe to cut. A file name with spaces runs to its first word
+ * with a file ending. Any other link ends at the first space.
+ */
+function firstLink(text: string): string | null {
+  // A space in a login would leave its user name as the host.
+  const authority = text.slice(text.indexOf('//') + 2).split(/[/?#\\]/u, 1)[0] ?? '';
+  if (/[\s<>"“”«»]/u.test(authority.slice(0, Math.max(0, authority.lastIndexOf('@'))))) return null;
+
+  const [body = ''] = text.split(/[<>"“”«»]|\]\(/u, 1);
+  const words = body.split(/(\s+)/u);
+  const plain = withoutClosing(words[0] ?? '');
+  if (words.length > 1) {
+    // "https://www. example.org" is a broken link, not a site named www.
+    if (/^https?:\/\/[^./?#]*$/iu.test(plain)) return null;
+    for (let i = 0; i < words.length && !/[?#]/u.test(plain); i += 2) {
+      const word = withoutClosing(words[i] ?? '');
+      if (!isFileName(word.split(/[?#]/u, 1)[0] ?? '')) continue;
+      const named = words.slice(0, i).join('') + word;
+      if (URL.canParse(named)) return named;
+    }
+  }
+  return URL.canParse(plain) ? plain : null;
+}
+
+const link = (url: string): Intent => ({ kind: 'link', url, host: safeHost(url) });
+
+/**
+ * `isDownload` tells whether a text already finds a download by name, so that name is searched and not opened as a site.
+ */
+export function readOmnibox(raw: string, isDownload: (text: string) => boolean): Intent {
+  // Smart Paste reports invalid lines, line numbers and its own limits, so it needs the text as it was pasted.
+  // A trailing line break on one copied link still belongs here.
+  if (/[\r\n]/u.test(raw)) {
+    const lines = raw.length <= pasteLimit ? raw.split(/\r\n?|\n/u).filter(line => line.trim()).length : 0;
+    if (lines !== 1 || new TextEncoder().encode(raw).length > pasteLimit) return { kind: 'links', text: raw };
+  }
+
+  const text = trimEdges(raw);
+  if (!text) return { kind: 'empty' };
+
+  if (!/\s/u.test(text)) {
+    if (webScheme.test(text) && URL.canParse(text)) return link(text);
+    if (!webScheme.test(text) && otherScheme.test(text)) return { kind: 'badLink' };
+    // A bare name such as report.pdf is a search. Checking it as a site would send a file name to the network.
+    const site = siteAddress.exec(text);
+    if (site && (site[1] || !isFileName(text)) && URL.canParse('https://' + text) && !isDownload(text)) return link('https://' + text);
+  } else if (/^https?:(?!\/\/)/iu.test(text) && URL.canParse(text)) {
+    return { kind: 'badLink' }; // The app would have to repair this link, so it cannot tell where it ends.
+  }
+
+  const starts = [...text.matchAll(linkStart)].map(match => match.index + match[0].length - (match[1] ?? '').length);
+  const links = new Set<string>();
+  for (const [i, start] of starts.entries()) {
+    const found = firstLink(text.slice(start, starts[i + 1]));
+    if (!found) return { kind: 'badLink' };
+    links.add(found);
+  }
+  const [first] = links;
+  if (first) return links.size > 1 ? { kind: 'links', text: [...links].join('\n') } : link(first);
+  return { kind: 'search', query: text };
+}
