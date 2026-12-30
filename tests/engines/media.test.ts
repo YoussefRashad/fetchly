@@ -8,13 +8,14 @@ import { parseSnapshotFile } from '../../src/main/jobs/validate';
 import { GENERIC_FAILURE, SIGN_IN_HIDDEN, WEB_PAGE } from '../../src/main/appReason';
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { createWorkFolder } from '../../src/main/workFolder';
-import { existsSync, renameSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, renameSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { testScratch } from '../testScratch';
 import { join, resolve, win32 } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { EngineEvent, RunExtras, StartContext } from '../../src/main/engines/engine';
-import { isPartialOf, MediaEngine, type Exe } from '../../src/main/engines/media';
+import { MediaEngine, type Exe } from '../../src/main/engines/media';
+import { privateFolder } from '../../src/main/privateFolder';
 import { heightProbeArgs, literalTemplate } from '../../src/main/ytdlp/args';
 import * as parser from '../../src/main/ytdlp/parse';
 import type { Job } from '../../src/shared/types';
@@ -233,131 +234,6 @@ afterEach(async () => {
   if (children.size) await waitFor(() => children.size === 0);
 });
 
-describe('FR17.3 media completion on disk', () => {
-  function report(name: string, baseName: string = 'Clip') {
-    // Simulate the clean process exit with a lossy or misleading after_move line.
-    makeEngine({}, {
-      command: process.execPath,
-      prefixArgs: ['-e', 'console.log(process.argv[1])', '--', 'FETCHLY_FILE 720 ' + join(dir, name)],
-    });
-    start('ok', { baseName, quality: { kind: 'max', height: 720 } });
-    return waitFor(ended);
-  }
-
-  it.each(['mp4', 'm4a'])('recovers the real Arabic %s name when stdout lost its letters', async ext => {
-    const base = 'تجربة اسم عربي (2)';
-    const blank = '   (2).' + ext;
-    writeFileSync(join(dir, base + '.' + ext), 'payload');
-    writeFileSync(join(dir, blank), '');
-    expect(await report(blank, base)).toMatchObject({ type: 'done', fileName: base + '.' + ext, actualHeight: 720 });
-  });
-
-  it('recovers a one-word Arabic stem when the reported name is just the extension', async () => {
-    writeFileSync(join(dir, 'فيديو.mp4'), 'payload');
-    expect(await report('.mp4', 'فيديو')).toMatchObject({ type: 'done', fileName: 'فيديو.mp4' });
-  });
-
-  it.each(['avi', 'aac', 'm4v', 'ts'])('keeps an explicitly reported single-stream %s file', async ext => {
-    const name = 'Clip.' + ext;
-    writeFileSync(join(dir, name), 'payload');
-    expect(await report(name)).toMatchObject({ type: 'done', fileName: name });
-  });
-
-  it('prefers the exact reported extension for an Arabic name containing literal template characters', async () => {
-    const base = '03 - عرض 100% $5';
-    writeFileSync(join(dir, base + '.m4a'), 'audio');
-    writeFileSync(join(dir, base + '.mp4'), 'video');
-    expect(await report(base + '.mp4', base)).toMatchObject({ type: 'done', fileName: base + '.mp4', actualHeight: 720 });
-  });
-
-  it.each(['Clip.mp4', 'Clip.f137.mp4', 'Clip.mp4.part', 'Clip.extra.mp4', 'Other.mp4', 'Clip.exe'])(
-    'rejects empty, partial or unrelated reported files (%s)', async name => {
-      writeFileSync(join(dir, name), name === 'Clip.mp4' ? '' : 'unrelated');
-      expect(await report(name)).toMatchObject({ type: 'error', reason: 'finished without a file' });
-    },
-  );
-
-  it.each(['.mp4', 'Else.mp4', 'فيديو.exe'])('rejects conflicting Arabic output evidence for %s', async printed => {
-    writeFileSync(join(dir, 'فيديو.mp4'), 'prior file');
-    writeFileSync(join(dir, printed), 'different file');
-    expect(await report(printed, 'فيديو')).toMatchObject({ type: 'error', reason: 'finished without a file' });
-  });
-
-  it('does not accept a missing reported file on a clean exit', async () => {
-    expect(await report('Clip.mp4')).toMatchObject({ type: 'error', reason: 'finished without a file' });
-    expect(existsSync(join(dir, 'Clip.mp4'))).toBe(false);
-  });
-
-  it('never substitutes a different format for a missing or empty reported output', async () => {
-    writeFileSync(join(dir, 'Clip.mp3'), 'other format');
-    writeFileSync(join(dir, 'Clip.mp4'), '');
-    expect(await report('Clip.mp4')).toMatchObject({ type: 'error', reason: 'finished without a file' });
-  });
-
-  it('keeps a collision suffix when checking an Arabic audio title', async () => {
-    writeFileSync(join(dir, 'فيديو.m4a'), 'other job');
-    writeFileSync(join(dir, 'فيديو (2).m4a'), 'mine');
-    expect(await report(' (2).m4a', 'فيديو (2)')).toMatchObject({ type: 'done', fileName: 'فيديو (2).m4a' });
-  });
-
-  it('does not treat a nested file as one in the destination directory', async () => {
-    mkdirSync(join(dir, 'other'));
-    writeFileSync(join(dir, 'other', 'Clip.mp4'), 'other');
-    expect(await report(join('other', 'Clip.mp4'))).toMatchObject({ type: 'error', reason: 'finished without a file' });
-  });
-
-  it('skips empty files when the tool prints no path', async () => {
-    writeFileSync(join(dir, 'Clip.mkv'), '');
-    writeFileSync(join(dir, 'Clip.mp4'), 'finished');
-    start('nofile');
-    expect(await waitFor(ended)).toMatchObject({ type: 'done', fileName: 'Clip.mp4' });
-  });
-});
-
-describe('isPartialOf', () => {
-  it.each([
-    'Clip.mp4.part',
-    'Clip.f137.mp4',
-    'Clip.f140.m4a.part',
-    'Clip.mp4.ytdl',
-    'Clip.mp4.part-Frag3',
-    'Clip.mp4.part-Frag3.part',
-    'clip.MP4.PART',
-    'CLIP.f137.MP4',
-    'Clip.mp4.part.ytdl',
-    'Clip.f137.mp4.part-Frag12',
-    'Clip.abcde.part',
-  ])('%s is a partial-name candidate for Clip', (name) => {
-    expect(isPartialOf(name, 'Clip')).toBe(true);
-  });
-
-  it.each([
-    'Clip.extra.mp4.part',
-    'Clip.mp4',
-    'Clip.en.vtt',
-    'Clip 2.mp4.part',
-    'Clip.temp.mp4',
-    'Clip.f137.x.mp4',
-    'Clip.toolongext.part',
-    'Clip.abcdef.part',
-    'Clip.part',
-    'Clip.f.mp4',
-    'Clip.mp4.part-Frag',
-    'Clip.mp4.partial',
-    'Clip.mp4.part.extra',
-    'Clip',
-    'Cli.mp4.part',
-  ])('%s does not belong to job Clip', (name) => {
-    expect(isPartialOf(name, 'Clip')).toBe(false);
-  });
-
-  it('reads the base name literally, not as a pattern', () => {
-    expect(isPartialOf('a+b.mp4.part', 'a+b')).toBe(true);
-    expect(isPartialOf('aab.mp4.part', 'a+b')).toBe(false);
-    expect(isPartialOf('x.mp4.part', '.')).toBe(false);
-  });
-});
-
 describe('MediaEngine', () => {
   it('runs the height check and download in the getter’s folder', async () => {
     const work = mkdtempSync(join(dir, 'ytdlp-work-'));
@@ -417,14 +293,15 @@ describe('MediaEngine', () => {
   });
 
   it('reports a dropped connection as a retryable failure and keeps the partial file', async () => {
-    start('drop');
+    const job = start('drop');
     expect(await waitFor(ended)).toMatchObject({
       type: 'error',
       outcome: 'failed',
       retryable: true,
       reason: 'unable to download video data: HTTP Error 503',
     });
-    expect(existsSync(join(dir, 'Clip.mp4.part'))).toBe(true);
+    expect(readdirSync(privateFolder(job))).toEqual(['media.mp4.part']);
+    expect(existsSync(join(dir, 'Clip.mp4.part'))).toBe(false);
   });
 
   it('reports a private video as skipped', async () => {
@@ -447,7 +324,7 @@ describe('MediaEngine', () => {
     await sleep(200);
     expect(events.length).toBe(seen); // the process is gone: no more progress
     expect(ended()).toBeUndefined();
-    expect(existsSync(join(dir, 'Clip.mp4.part'))).toBe(true);
+    expect(readdirSync(privateFolder(job))).toEqual(['media.mp4.part']);
   });
 
   it('can start the same job again after a stop', async () => {
@@ -463,23 +340,14 @@ describe('MediaEngine', () => {
     await expect(engine.stop('nobody')).resolves.toBeUndefined();
   });
 
-  it('discard removes only the partial files of that job', async () => {
-    writeFileSync(join(dir, 'notes.txt'), 'mine');
-    writeFileSync(join(dir, 'Clip.mp4'), 'finished earlier');
-    writeFileSync(join(dir, 'Clip.f137.mp4'), 'video stream');
-    writeFileSync(join(dir, 'Clip.f140.m4a.part'), 'audio stream');
-    writeFileSync(join(dir, 'Clip.mp4.ytdl'), 'state');
-    writeFileSync(join(dir, 'Clip 2.mp4.part'), 'another job');
+  it('discard removes only the private folder of that job', async () => {
+    const others = ['notes.txt', 'Clip.mp4', 'Clip.f137.mp4', 'Clip.f140.m4a.part', 'Clip.mp4.ytdl', 'Clip 2.mp4.part'];
+    for (const name of others) writeFileSync(join(dir, name), 'not ours');
     const job = start('hang');
     await waitFor(() => events.some((e) => e.type === 'progress'));
+    writeFileSync(join(privateFolder(job), 'media.f137.mp4'), 'stream');
     await engine.discard(job);
-    expect(existsSync(join(dir, 'Clip.mp4.part'))).toBe(false);
-    expect(existsSync(join(dir, 'Clip.f137.mp4'))).toBe(false);
-    expect(existsSync(join(dir, 'Clip.f140.m4a.part'))).toBe(false);
-    expect(existsSync(join(dir, 'Clip.mp4.ytdl'))).toBe(false);
-    expect(readFileSync(join(dir, 'notes.txt'), 'utf8')).toBe('mine');
-    expect(readFileSync(join(dir, 'Clip.mp4'), 'utf8')).toBe('finished earlier');
-    expect(existsSync(join(dir, 'Clip 2.mp4.part'))).toBe(true);
+    expect(readdirSync(dir).sort()).toEqual([...others].sort());
     expect(ended()).toBeUndefined();
   });
 
@@ -497,11 +365,14 @@ describe('MediaEngine', () => {
     });
   });
 
-  it('treats a clean exit as done when the finished file is already there', async () => {
-    writeFileSync(join(dir, 'Clip.mkv'), 'already downloaded');
-    writeFileSync(join(dir, 'Clip.en.vtt'), 'subtitles');
-    start('nofile');
+  it('treats a clean exit as done when the private folder already holds the finished file', async () => {
+    const job = makeJob({ dir, baseName: 'Clip' });
+    mkdirSync(privateFolder(job));
+    writeFileSync(join(privateFolder(job), 'media.mkv'), 'already downloaded');
+    writeFileSync(join(privateFolder(job), 'media.en.vtt'), 'subtitles');
+    start('nofile', job);
     expect(await waitFor(ended)).toMatchObject({ type: 'done', fileName: 'Clip.mkv', actualHeight: null });
+    expect(readFileSync(join(dir, 'Clip.en.vtt'), 'utf8')).toBe('subtitles');
   });
 
   it('says so when yt-dlp is not installed', async () => {
@@ -548,81 +419,6 @@ describe('MediaEngine', () => {
       reason: 'yt-dlp is not installed',
       retryable: false,
     });
-  });
-});
-
-describe('MediaEngine partial and finished files', () => {
-  it('discard leaves the partial file of a job whose name extends this one', async () => {
-    writeFileSync(join(dir, 'Clip.mp4.part'), 'mine');
-    writeFileSync(join(dir, 'Clip.extra.mp4.part'), 'job Clip.extra');
-    await engine.discard(makeJob({ dir, baseName: 'Clip' }));
-    expect(existsSync(join(dir, 'Clip.mp4.part'))).toBe(false);
-    expect(readFileSync(join(dir, 'Clip.extra.mp4.part'), 'utf8')).toBe('job Clip.extra');
-  });
-
-  it('discard removes a case-renamed partial through its expected spelling', async () => {
-    writeFileSync(join(dir, 'clip.MP4.PART'), 'mine');
-    writeFileSync(join(dir, 'CLIP.mp4'), 'finished');
-    await engine.discard(makeJob({ dir, baseName: 'Clip' }));
-    expect(rmSync).toHaveBeenCalledWith(join(dir, 'Clip.mp4.part'), expect.anything());
-    expect(existsSync(join(dir, 'clip.MP4.PART'))).toBe(false);
-    expect(existsSync(join(dir, 'CLIP.mp4'))).toBe(true);
-  });
-
-  it('does not take an unrelated file for the finished download', async () => {
-    writeFileSync(join(dir, 'Clip.txt'), 'notes');
-    start('nofile');
-    expect(await waitFor(ended)).toMatchObject({ type: 'error', outcome: 'failed', reason: 'finished without a file', retryable: false });
-  });
-
-  it('does not take a folder for the finished download', async () => {
-    mkdirSync(join(dir, 'Clip.mp4'));
-    start('nofile');
-    expect(await waitFor(ended)).toMatchObject({ type: 'error', outcome: 'failed', reason: 'finished without a file', retryable: false });
-  });
-
-  it('does not take a stream file or a longer name for the finished download', async () => {
-    writeFileSync(join(dir, 'Clip.f137.mp4'), 'stream');
-    writeFileSync(join(dir, 'Clip.extra.mp4'), 'another job');
-    writeFileSync(join(dir, 'Clip.mp4.part'), 'partial');
-    start('nofile');
-    expect(await waitFor(ended)).toMatchObject({ type: 'error', reason: 'finished without a file' });
-  });
-
-  it('takes the first finished file by lower-cased name', async () => {
-    writeFileSync(join(dir, 'Clip.mp4'), 'a');
-    writeFileSync(join(dir, 'Clip.MKV'), 'b');
-    start('nofile');
-    expect(await waitFor(ended)).toMatchObject({ type: 'done', fileName: 'Clip.mkv', actualHeight: null });
-  });
-
-  it('sorts eligible exact spellings by lower-cased name', async () => {
-    writeFileSync(join(dir, 'Clip.mp4'), 'a');
-    writeFileSync(join(dir, 'Clip.mkv'), 'b');
-    vi.mocked(readdirSync).mockReturnValueOnce(['Clip.mp4', 'Clip.mkv'] as unknown as ReturnType<typeof readdirSync>);
-    start('nofile');
-    expect(await waitFor(ended)).toMatchObject({ type: 'done', fileName: 'Clip.mkv' });
-  });
-
-  it('takes a case-renamed finished file through its expected spelling', async () => {
-    writeFileSync(join(dir, 'CLIP.webm'), 'a');
-    start('nofile');
-    expect(await waitFor(ended)).toMatchObject({ type: 'done', fileName: 'Clip.webm' });
-  });
-
-  it.each(['mp4', 'mkv', 'webm', 'm4a', 'mp3', 'opus', 'ogg', 'flac', 'wav', 'mov', 'FLAC'])(
-    'takes Clip.%s as the finished download',
-    async (ext) => {
-      writeFileSync(join(dir, `Clip.${ext}`), 'a');
-      start('nofile');
-      expect(await waitFor(ended)).toMatchObject({ type: 'done', fileName: `Clip.${ext.toLowerCase()}` });
-    },
-  );
-
-  it.each(['avi', 'mp44', 'json', 'part'])('does not take Clip.%s as the finished download', async (ext) => {
-    writeFileSync(join(dir, `Clip.${ext}`), 'a');
-    start('nofile');
-    expect(await waitFor(ended)).toMatchObject({ type: 'error', reason: 'finished without a file' });
   });
 });
 
@@ -1197,17 +993,13 @@ describe('MediaEngine stop and discard', () => {
   it('discard deletes nothing when the stop is not confirmed', async () => {
     makeEngine({ stopTimeoutMs: 200 });
     killWorks = false;
-    writeFileSync(join(dir, 'Clip.f137.mp4'), 'stream');
     const job = start('hang');
     await waitFor(() => events.some((e) => e.type === 'progress'));
-    expect(existsSync(join(dir, 'Clip.mp4.part'))).toBe(true);
     await expect(engine.discard(job)).rejects.toThrow(UNCONFIRMED);
-    expect(existsSync(join(dir, 'Clip.mp4.part'))).toBe(true);
-    expect(existsSync(join(dir, 'Clip.f137.mp4'))).toBe(true);
+    expect(readdirSync(privateFolder(job))).toEqual(['media.mp4.part']);
     killWorks = true;
     await expect(engine.discard(job)).resolves.toBeUndefined();
-    expect(existsSync(join(dir, 'Clip.mp4.part'))).toBe(false);
-    expect(existsSync(join(dir, 'Clip.f137.mp4'))).toBe(false);
+    expect(existsSync(privateFolder(job))).toBe(false);
   });
 });
 
@@ -1238,10 +1030,13 @@ describe('MediaEngine headers (A3)', () => {
   async function runBest(extras: RunExtras | null, over: Partial<Job> = {}): Promise<{ check: string[]; download: string[] }> {
     const lines = argsLog();
     const before = events.length;
-    start('ok', over, withExtras(extras));
+    const job = start('ok', over, withExtras(extras));
     await waitFor(() => events.slice(before).some((e) => e.type === 'done' || e.type === 'error'));
     const all = lines();
-    return { check: all[all.length - 2] ?? [], download: all[all.length - 1] ?? [] };
+    // The private folder differs for every job. Everything else must be equal.
+    const own = literalTemplate(privateFolder(job));
+    const download = (all[all.length - 1] ?? []).map(arg => arg.replace(own, 'PRIVATE'));
+    return { check: all[all.length - 2] ?? [], download };
   }
 
   beforeEach(() => {
@@ -1580,33 +1375,34 @@ describe('C24-C28 one-shot media and plain-file runs', () => {
     async function expectOutput(jobDir: string, expectedDir: string): Promise<void> {
       const lines = argsLog();
       // This scenario exits unsuccessfully without writing a download or triggering a finished-file lookup.
+      let job: Job;
       if (kind === 'plain-file') {
         makeEngine({ cookieFiles: testCookieFiles(dir) });
-        start('private', { ...plain, dir: jobDir }, signed);
+        job = start('private', { ...plain, dir: jobDir }, signed);
       } else {
-        start('private', { dir: jobDir, sourceHeight: 720 });
+        job = start('private', { dir: jobDir, sourceHeight: 720 });
       }
       await waitFor(() => !!ended());
       const runs = lines();
       expect(runs).toHaveLength(1);
       const template = valueOf(lastLine(runs), '-o');
-      const name = kind === 'media' ? 'Clip.%(ext)s' : '50%%.zip';
+      const name = kind === 'media' ? 'media.%(ext)s' : 'payload.bin';
+      const folder = privateFolder(job);
+      expect(win32.dirname(folder)).toBe(expectedDir);
       expect(template?.startsWith('%(fetchly_nothing|)s%(fetchly_nothing|)s')).toBe(true);
-      expect(template).toBe(literalTemplate(expectedDir) + '\\' + name);
+      expect(template).toBe(literalTemplate(folder) + '\\' + name);
     }
 
-    it('resolves a drive-rooted folder in the main process', async () => {
-      const folder = '\\Downloads';
-      await expectOutput(folder, win32.resolve(folder));
+    it('uses a fully qualified folder as it is', async () => {
+      await expectOutput(dir, dir);
     });
 
-    it('resolves the shareless UNC folder in the main process', async () => {
-      const folder = '\\\\files';
-      await expectOutput(folder, win32.resolve(folder));
-    });
-
-    it('preserves a fully qualified folder', async () => {
-      await expectOutput('D:\\Dl', 'D:\\Dl');
+    it.each(['\\Downloads', '\\\\files', 'Downloads'])('refuses the unfixed folder %s before any launch', folder => {
+      const launch = vi.mocked(spawn).mockClear();
+      if (kind === 'plain-file') makeEngine({ cookieFiles: testCookieFiles(dir) });
+      start('private', kind === 'media' ? { dir: folder } : { ...plain, dir: folder }, signed);
+      expect(launch).not.toHaveBeenCalled();
+      expect(ended()).toMatchObject({ type: 'error', reason: 'cannot write to folder', retryable: false });
     });
   });
 
@@ -1615,12 +1411,15 @@ describe('C24-C28 one-shot media and plain-file runs', () => {
     const write = vi.fn(files.write);
     const remove = vi.fn(files.remove);
     makeEngine({ cookieFiles: { ...files, write, remove } });
-    if (mode === 'already present') writeFileSync(join(dir, plain.fileName!), 'existing');
-    if (mode === 'directory') mkdirSync(join(dir, plain.fileName!));
+    const job = makeJob({ dir, ...plain });
+    const output = join(privateFolder(job), 'payload.bin');
+    mkdirSync(privateFolder(job));
+    if (mode === 'already present') writeFileSync(output, 'existing');
     const scenario = mode === 'done' ? 'plain-ok' : mode === 'unsupported' ? 'probe-unsupported' : mode === 'hidden' ? 'cookie-error' : 'nofile';
-    const job = start(scenario, plain, signed);
+    start(scenario, job, signed);
+    if (mode === 'directory') mkdirSync(output);
     await waitFor(() => !!ended());
-    if (mode === 'done' || mode === 'already present') expect(ended()).toStrictEqual({ jobId: job.id, type: 'done', fileName: plain.fileName, actualHeight: null });
+    if (mode === 'done' || mode === 'already present') expect(ended()).toStrictEqual({ jobId: job.id, type: 'done', fileName: plain.fileName, actualHeight: null, finalBytes: mode === 'done' ? 7 : 8 });
     else expect(ended()).toMatchObject({
       type: 'error', reason: mode === 'hidden' ? SIGN_IN_HIDDEN : mode === 'unsupported' ? WEB_PAGE : 'finished without a file',
       retryable: mode === 'hidden'
@@ -1733,12 +1532,14 @@ describe('C24-C28 one-shot media and plain-file runs', () => {
     expect(existsSync(path)).toBe(false);
     expect(ended()).toBeUndefined();
   });
-  it('plain discard removes only its two partials', async () => {
+  it('plain discard removes only its private folder', async () => {
     const job = makeJob({ ...plain, dir });
-    const names = ['50%.zip.part', '50%.zip.ytdl', '50%.zip', '50%.zip.part.extra', 'other.part'];
+    const names = ['50%.zip.part', '50%.zip.ytdl', '50%.zip', 'other.part'];
     for (const name of names) writeFileSync(join(dir, name), 'data');
+    mkdirSync(privateFolder(job));
+    for (const name of ['payload.bin.part', 'payload.bin.ytdl']) writeFileSync(join(privateFolder(job), name), 'data');
     await engine.discard(job);
-    expect(names.map(n => existsSync(join(dir, n)))).toEqual([false, false, true, true, true]);
+    expect(readdirSync(dir).sort()).toEqual([...names].sort());
   });
   it('guards the filename and sign-in origin', () => {
     for (const [job, context] of [
@@ -1773,214 +1574,6 @@ it('refuses an aria2 substitution on a stored media job before spawn or filesyst
   } finally {
     for (const spy of [spawnSpy, exists, read, stat, rm]) spy.mockReset();
   }
-});
-
-describe('media finished path', () => {
-  function complete(folder: string, baseName: string, printed: string | null) {
-    const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough() });
-    vi.mocked(spawn).mockReturnValueOnce(child as unknown as ChildProcess);
-    const job = makeJob({ dir: folder, baseName, sourceHeight: 720 });
-    const { queue, mark } = engineQueue(dir, job, { media: engine });
-    if (printed !== null) child.stdout.write('FETCHLY_FILE 720 ' + printed + '\n');
-    child.emit('close', 0);
-    return { job: queue.snapshot().jobs[0], event: ended(), mark };
-  }
-
-  type Entry = { dev: bigint; ino: bigint; regular: boolean; content: string };
-  const entry = (ino = 1n, dev = 2n, regular = true): Entry => ({ ino, dev, regular, content: String(ino) });
-
-  /** Each spelling has its own lookup. Hard links and case aliases can share an entry. */
-  function listing(names: string[], entries: Map<string, Entry | Error>) {
-    const read = vi.mocked(readdirSync).mockReturnValue(names as unknown as ReturnType<typeof readdirSync>);
-    const lookup = (path: unknown) => {
-      const value = entries.get(win32.basename(String(path)));
-      if (value instanceof Error) throw value;
-      if (!value) throw Object.assign(Error('gone'), { code: 'ENOENT' });
-      return value;
-    };
-    const info = (path: unknown, opts?: { bigint?: boolean }) => {
-      const value = lookup(path);
-      return { dev: opts?.bigint ? value.dev : Number(value.dev), ino: opts?.bigint ? value.ino : Number(value.ino),
-        size: opts?.bigint ? 1n : 1, isFile: () => value.regular, isSymbolicLink: () => !value.regular };
-    };
-    const lstat = vi.mocked(lstatSync).mockClear().mockImplementation(info as typeof lstatSync);
-    // Following a link would report its regular-file target and incorrectly establish ownership.
-    const stat = vi.mocked(statSync).mockImplementation(((p: unknown, opts?: { bigint?: boolean }) => ({
-      ...info(p, opts), isFile: () => true,
-    })) as typeof statSync);
-    const removed: string[] = [];
-    const rm = vi.mocked(rmSync).mockImplementation(path => {
-      removed.push(String(path));
-      const value = lookup(path);
-      value.content = 'removed';
-    });
-    return { removed, lstat, reset: () => { for (const spy of [read, lstat, stat, rm]) spy.mockReset(); } };
-  }
-
-  async function checkListing(partial: boolean, names: string[], entries: Map<string, Entry | Error>, expected: string | null) {
-    const fs = listing(names, entries);
-    try {
-      if (partial) {
-        await engine.discard(makeJob({ dir, baseName: 'Clip' }));
-        expect(fs.removed).toEqual(expected ? [join(dir, expected)] : []);
-      } else {
-        const { job, mark } = complete(dir, 'Clip', null);
-        expect(job).toMatchObject(expected ? { state: 'done', fileName: expected } :
-          { state: 'failed', reason: 'finished without a file', fileName: null });
-        expect(mark.mock.calls).toEqual(expected ? [[join(dir, expected), job?.url]] : []);
-      }
-      for (const value of entries.values()) {
-        if (value instanceof Error) continue;
-        const deleted = partial && expected !== null && entries.get(expected) === value;
-        expect(value.content).toBe(deleted ? 'removed' : String(value.ino));
-      }
-    } finally { fs.reset(); }
-  }
-
-  it.each([
-    ['clip.MP4.PART', 'Clip.mp4.part'], ['CLIP.f137.MP4', 'Clip.f137.mp4'],
-    ['clip.mp4.part', 'Clip.mp4.part'], ['Clip.mp4.PART', 'Clip.mp4.part'], ['Clip.MP4.part', 'Clip.mp4.part'],
-    ['Clip.mp4.part-frag1', 'Clip.mp4.part-Frag1'], ['Clip.F137.mp4', 'Clip.f137.mp4'],
-    ['Clip.f137.WEBM.PART-FRAG12.PART', 'Clip.f137.webm.part-Frag12.part'],
-    ['Clip.MP4.PART.YTDL', 'Clip.mp4.part.ytdl'], ['clip.mp4', 'Clip.mp4'], ['Clip.MP4', 'Clip.mp4'],
-  ])('uses the expected spelling of the ordinary-folder alias %s', async (listed, expected) => {
-    const file = entry();
-    await checkListing(expected !== 'Clip.mp4', [listed], new Map([[listed, file], [expected, file]]), expected);
-  });
-
-  it.each([
-    [true, 'Clip.mp4.part', 'clip.mp4.part', 'Clip.mp4.part'],
-    [true, 'Clip.mp4.part', 'Clip.mp4.PART', 'Clip.mp4.part'],
-    [true, 'Clip.mp4.ytdl', 'Clip.mp4.YTDL', 'Clip.mp4.ytdl'],
-    [true, 'Clip.mp4.part', 'Clip.MP4.part', null],
-    [false, 'Clip.mp4', 'clip.mp4', 'Clip.mp4'],
-    [false, 'Clip.mp4', 'Clip.MP4', null],
-  ] as const)('handles distinct case-sensitive entries %s %s and %s in either order', async (partial, first, second, expected) => {
-    for (const names of [[first, second], [second, first]]) {
-      await checkListing(partial, names, new Map([[first, entry(1n)], [second, entry(2n)]]), expected);
-    }
-  });
-
-  it.each(['Clip.MP4.part', 'Clip.mp4.PART', 'clip.mp4', 'Clip.MP4'])('leaves a lone case-sensitive %s alone', async name => {
-    await checkListing(name.toLowerCase().endsWith('.part'), [name], new Map([[name, entry()]]), null);
-  });
-
-  it('scans past an ambiguous extension group to the next eligible file', async () => {
-    const names = ['Clip.mp4', 'Clip.MP4', 'Clip.mkv'];
-    for (const order of [names, [...names].reverse()]) {
-      await checkListing(false, order, new Map(names.map((name, i) => [name, entry(BigInt(i + 1))])), 'Clip.mkv');
-    }
-  });
-
-  it.each([false, true])('handles a same-file group just once, partial=%s', async partial => {
-    const names = partial ? ['Clip.mp4.part', 'Clip.MP4.part'] : ['Clip.mp4', 'Clip.MP4'];
-    for (const order of [names, [...names].reverse()]) {
-      const file = entry();
-      await checkListing(partial, order, new Map(names.map(name => [name, file])), names[0]!);
-    }
-  });
-
-  it.each([
-    ['same ids', entry(), entry(), true], ['absent expected', undefined, entry(), false],
-    ['unreadable expected', Error('EACCES'), entry(), false], ['zero inode', entry(0n), entry(0n), false],
-    ['zero device', entry(1n, 0n), entry(1n, 0n), false], ['different volume', entry(), entry(1n, 3n), false],
-    ['rounded inode', entry(2n ** 53n), entry(2n ** 53n + 1n), false],
-    ['rounded volume', entry(1n, 2n ** 53n), entry(1n, 2n ** 53n + 1n), false],
-    ['expected link', entry(1n, 2n, false), entry(), false], ['listed link', entry(), entry(1n, 2n, false), false],
-    ['vanished listed entry', entry(), undefined, false],
-  ] as const)('requires same regular file by bigint lstat for cleanup and scan (%s)', async (_label, canonical, variant, take) => {
-    for (const partial of [true, false]) {
-      const expected = partial ? 'Clip.mp4.part' : 'Clip.mp4';
-      const listed = partial ? 'Clip.MP4.part' : 'Clip.MP4';
-      const entries = new Map<string, Entry | Error>();
-      for (const [name, value] of [[expected, canonical], [listed, variant]] as const) {
-        if (value) entries.set(name, value instanceof Error ? value : { ...value });
-      }
-      await checkListing(partial, [listed], entries, take ? expected : null);
-    }
-  });
-
-  const cwd = process.cwd();
-  const mediaDir = win32.join(win32.parse(cwd).root, 'Media');
-  it.each([
-    ['sibling folder', mediaDir, win32.join(mediaDir + '2', 'Clip.mp4')],
-    ['different directory case', 'D:\\Media', 'D:\\media\\Clip.mp4'],
-    ['mixed base', 'D:\\Media', 'D:\\Media\\cLiP.avi'],
-    ['lowercase base', 'D:\\Media', 'D:\\Media\\clip.mp4'],
-    ['long fallback extension', 'D:\\Media', 'D:\\Media\\Clip.unknown_videos'],
-    ['mixed fallback extension', 'D:\\Media', 'D:\\Media\\Clip.Unknown_Video'],
-    ['different base', mediaDir, win32.join(mediaDir, 'Other.mp4')],
-    ['partial file', mediaDir, win32.join(mediaDir, 'Clip.mp4.part')],
-    ['format stream', mediaDir, win32.join(mediaDir, 'Clip.f137.mp4')],
-    ['trailing backslash', mediaDir, win32.join(mediaDir, 'Clip.mp4') + '\\'],
-    ['trailing slash', mediaDir, win32.join(mediaDir, 'Clip.mp4') + '/'],
-    ['relative on current directory', cwd, 'Clip.mp4'],
-    ['drive-relative on current directory', cwd, win32.parse(cwd).root.slice(0, 2) + 'Clip.mp4'],
-    ['rooted on current drive', mediaDir, '\\Media\\Clip.mp4'],
-    ['shareless UNC on current drive root', win32.parse(cwd).root, '\\\\Clip.mp4'],
-    ['bare share whose name matches', '\\\\server\\Clip.mp4', '\\\\server\\Clip.mp4'],
-    ['three leading separators', mediaDir, '///Media/Clip.mp4'],
-    ['no extension', mediaDir, win32.join(mediaDir, 'Clip')],
-    ['empty extension', mediaDir, win32.join(mediaDir, 'Clip.')],
-    ['non-media digit extension', mediaDir, win32.join(mediaDir, 'Clip.1')],
-    ['non-media ASCII extension', mediaDir, win32.join(mediaDir, 'Clip.aBcDe56789')],
-    ['11 extension characters', mediaDir, win32.join(mediaDir, 'Clip.abcdefghij1')],
-    ['non-ASCII extension', mediaDir, win32.join(mediaDir, 'Clip.é')],
-    ['Unicode case fold to ASCII', mediaDir, win32.join(mediaDir, 'Clip.K')],
-    ['extension punctuation', mediaDir, win32.join(mediaDir, 'Clip.a-b')],
-  ])('refuses %s without scanning or marking', (_label, folder, printed) => {
-    const read = vi.mocked(readdirSync).mockClear().mockReturnValue([]);
-    try {
-      const { event, job, mark } = complete(folder, 'Clip', printed);
-      expect(event).toEqual({ jobId: job?.id, type: 'error', outcome: 'failed', reason: 'finished without a file', retryable: false });
-      expect(job).toMatchObject({ state: 'failed', fileName: null, attempts: 0 });
-      expect(mark).not.toHaveBeenCalled();
-      expect(read).not.toHaveBeenCalled();
-    } finally {
-      read.mockReset();
-    }
-  });
-
-  it.each([
-    ['literal folder and base', 'D:\\$dir\\100%\\unused\\..', '$Clip%1', 'D:\\$dir\\100%\\$Clip%1.mp4'],
-    ['source container and exact base', 'D:\\Media', 'Clip', 'D:\\Media\\Clip.avi'],
-    ['printed uppercase extension', 'D:\\Media', 'Clip', 'D:\\Media\\Clip.MP4'],
-    ['fallback extension', 'D:\\Media', 'Clip', 'D:\\Media\\Clip.unknown_video'],
-  ])('marks the reported file for %s', (_label, folder, base, printed) => {
-    const leaf = win32.basename(printed);
-    const fixture = listing([leaf], new Map([[leaf, entry()]]));
-    vi.mocked(readdirSync).mockClear();
-    try {
-      const { event, job, mark } = complete(folder, base, printed);
-      expect(event).toEqual({ jobId: job?.id, type: 'done', fileName: win32.basename(printed), actualHeight: 720, finalBytes: 1 });
-      expect(job?.state).toBe('done');
-      expect(mark.mock.calls).toEqual([[win32.resolve(printed), job?.url]]);
-      expect(readdirSync).toHaveBeenCalledTimes(1);
-    } finally {
-      fixture.reset();
-    }
-  });
-
-  it.each(['empty', 'carriage return', 'followed by a valid report'])(
-    'never adopts a pre-existing file after an empty report (%s)', mode => {
-      writeFileSync(join(dir, 'Clip.mp4'), 'existing');
-      const read = vi.mocked(readdirSync).mockClear();
-      const report = mode === 'empty' ? '' : mode === 'carriage return' ? '\r' : '\nFETCHLY_FILE 720 ' + join(dir, 'Clip.mp4');
-      const { job, mark } = complete(dir, 'Clip', report);
-      expect(job).toMatchObject({ state: 'failed', reason: 'finished without a file', fileName: null });
-      expect(read).not.toHaveBeenCalled();
-      expect(mark).not.toHaveBeenCalled();
-    },
-  );
-
-  it.each([['Clip.avi', 'failed'], ['Clip.mp4', 'done']])('scans for %s only when no path was printed', (leaf, state) => {
-    writeFileSync(join(dir, leaf), 'finished');
-    const read = vi.mocked(readdirSync).mockClear();
-    const { job, mark } = complete(dir, 'Clip', null);
-    expect(read).toHaveBeenCalledWith(dir);
-    expect(job?.state).toBe(state);
-    expect(mark.mock.calls).toEqual(state === 'done' ? [[join(dir, leaf), job?.url]] : []);
-  });
 });
 
 describe.each(['media', 'one-shot file'] as const)('%s unfixed folder cleanup', route => {

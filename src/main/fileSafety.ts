@@ -1,4 +1,4 @@
-import { lstatSync, writeFileSync } from 'node:fs';
+import { lstatSync, utimesSync, writeFileSync } from 'node:fs';
 import { extname } from 'node:path';
 
 /**
@@ -41,7 +41,8 @@ export function zoneIdentifier(url: string): string {
 /**
  * Marks a finished download as coming from the internet (Mark-of-the-Web) on Windows. Best effort:
  * a drive without alternate data streams (FAT32, some network shares) cannot hold the mark, and
- * that never fails the download. Returns whether the mark was written.
+ * that never fails the download. The file keeps its modified time, which a private folder's record is compared with.
+ * Returns whether the mark was written.
  */
 export function markFromInternet(
   path: string,
@@ -51,8 +52,10 @@ export function markFromInternet(
   if ((opts.platform ?? process.platform) !== 'win32') return false;
   try {
     // Creating an alternate stream on a missing path can also create an empty base file.
-    if (!lstatSync(path).isFile()) return false;
+    const before = lstatSync(path);
+    if (!before.isFile()) return false;
     (opts.write ?? ((p, d) => writeFileSync(p, d)))(`${path}:Zone.Identifier`, zoneIdentifier(url));
+    try { utimesSync(path, before.atime, before.mtime); } catch { /* The mark matters more than the time. */ }
     return true;
   } catch {
     return false;

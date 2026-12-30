@@ -1,21 +1,24 @@
 import { ytdlpEnvironment } from '../ytdlp/environment';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { discardLeaf, finishedLeaf, sameRegularFile } from '../ownedLeaf';
-import { lstatSync, readdirSync, rmSync } from 'node:fs';
-import { join, win32 } from 'node:path';
+import { readdirSync } from 'node:fs';
+import { win32 } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import type { WireCookie } from '../../shared/protocol';
 import type { Job } from '../../shared/types';
-import { CANNOT_WRITE, GENERIC_FAILURE, UNSUPPORTED_SITE, WEB_PAGE } from '../appReason';
+import { CANNOT_WRITE, GENERIC_FAILURE, SUBTITLES_NOT_SAVED, UNSUPPORTED_SITE, WEB_PAGE } from '../appReason';
 import { isStableLeaf } from '../naming';
 import { killTree } from '../killTree';
 import type { CookieFiles } from '../logins/cookieFile';
 import { safeClassify } from '../logins/safeReason';
 import type { ProbeHeaders } from '../probe';
-import { isFixedDir, isFullyQualified } from '../reservedDir';
+import {
+  MEDIA, PLAIN, dropEmpty, dropPrivate, isReady, markReady, openPrivate, PrivateFileHeld, privateFolder, privateSize, publishReady, readReady,
+  removePrivate, startOver, SubtitlesLeft, type ReadyFile,
+} from '../privateFolder';
+import { isFixedDir } from '../reservedDir';
 import { downloadArgs, heightProbeArgs, plainFileArgs } from '../ytdlp/args';
 import { classifyError, parseLine, parseProbe, type Classified } from '../ytdlp/parse';
-import type { Engine, EngineEvent, EngineListener, StartContext } from './engine';
+import { WriterMayRemain, type Engine, type EngineEvent, type EngineListener, type StartContext } from './engine';
 
 /** How to launch a program: `command` plus arguments that always come first. */
 export interface Exe {
@@ -31,14 +34,19 @@ function stableOutput(job: Job): boolean {
 }
 
 export interface MediaEngineOptions {
+  /** Whether another job holds this final path. Default: none does. */
+  reserved?: (path: string, jobId: string) => boolean;
   getWorkFolder?: () => string;
   deferRelease?: (callback: () => void) => void;
   /** Time limit of the height check before a Best download (ms). Default 30000. */
   probeTimeoutMs?: number;
   /** How long stop() waits for the process to end before it gives up (ms). Default 10000. */
   stopTimeoutMs?: number;
-  /** Ends a process tree. Default: taskkill /T /F, falling back to child.kill() when taskkill fails. */
-  kill?: (child: ChildProcess) => void;
+  /**
+   * Ends a process tree. Default: taskkill /T /F, falling back to child.kill() when taskkill fails. False or a
+   * rejection: a process that the child started may still run.
+   */
+  kill?: (child: ChildProcess) => void | Promise<boolean>;
   /**
    * Bytes of height-check output that are read (default 64 MiB); output beyond it is discarded and the job
    * downloads with no known height. A finite number of 0 or more; not validated (only specs set it).
@@ -57,6 +65,10 @@ interface Running {
   releaseWithoutChild(): void;
   /** The pending stop. While set, the job's events are suppressed. */
   stopping: Promise<void> | null;
+  /** How the last kill went: false when a converter may have outlived its yt-dlp. */
+  treeEnded: Promise<boolean>;
+  /** The tool ended well: its result is being published and wins a simultaneous stop. */
+  publishing: boolean;
   /** Resolves when the engine released the job. */
   released: Promise<void>;
 }
@@ -112,126 +124,29 @@ function captureStderr(child: ChildProcess): () => string {
 const PROBE_OUTPUT_CAP = 64 * 1024 * 1024;
 const STOP_UNCONFIRMED = 'could not confirm that the download stopped';
 
-/** After `<baseName>`, the rest of a name yt-dlp gives to data that is not a finished download. */
-const PARTIAL_REST = /^\.((?:f\d+\.)?)([a-z0-9]{1,5})(\.part(?:-Frag\d+(?:\.part)?)?|\.ytdl|\.part\.ytdl)$/iu;
-const STREAM_REST = /^\.(f\d+\.)([a-z0-9]{1,5})$/iu;
-
-/** Extensions eligible for the folder scan when yt-dlp reports no path. */
-const FINISHED_REST = /^\.(?:mp4|mkv|webm|m4a|mp3|opus|ogg|flac|wav|mov)$/i;
-
+/** A finished file in the private folder, as yt-dlp names it. `media.f137.mp4` is a part and never matches. */
+const FINISHED = /^media\.(?:mp4|mkv|webm|m4a|mp3|opus|ogg|flac|wav|mov)$/iu;
 // Additional original containers yt-dlp can keep without merging or remuxing.
-// Require an explicit after_move report for these, never guess them during a scan.
-const ORIGINAL_MEDIA_EXT = /^\.(?:3gp|3g2|aac|aiff|asf|avi|flv|m2ts|m4v|mka|mpeg|mpg|oga|ogv|ts|vob|weba|wma|wmv)$/i;
+// Require an explicit after_move report for these, never guess them.
+const ORIGINAL = /^media\.(?:3gp|3g2|aac|aiff|asf|avi|flv|m2ts|m4v|mka|mpeg|mpg|oga|ogv|ts|vob|weba|wma|wmv|unknown_video)$/iu;
+const SUBTITLE = /^media\.[a-z0-9][a-z0-9._-]{0,63}\.(?:vtt|srt|ass|ssa|ttml|dfxp|lrc|sbv|srv[123]|json3)$/iu;
+/**
+ * What an interrupted conversion leaves. ffmpeg writes mp3, m4a and mp4, the only formats Fetchly converts to, straight
+ * to the name of the finished file, and yt-dlp takes such a file for a finished one. A complete source with one of
+ * these names is downloaded again: that costs time, never a cut file.
+ */
+const UNPROVEN = /^media\.(?:mp3|m4a|mp4|(?:temp|orig)\..+)$/iu;
 
-interface SavedMedia {
-  fileName: string;
-  finalBytes: number;
-}
-
-function savedMedia(dir: string, fileName: string): SavedMedia | null {
-  try {
-    const info = lstatSync(join(dir, fileName));
-    return info.isFile() && info.size > 0 ? { fileName, finalBytes: info.size } : null;
-  } catch {
-    return null;
+/** The finished file that yt-dlp reported in `folder`, or the only one when it reported none (already downloaded). */
+function finishedName(folder: string, names: readonly string[], report: { path: string } | null): string | null {
+  if (report) {
+    const name = win32.basename(report.path);
+    const inside = win32.dirname(win32.resolve(report.path.replace(/^\\\\\?\\(?!UNC\\)/iu, ''))).toLowerCase() === folder.toLowerCase();
+    return inside && (FINISHED.test(name) || ORIGINAL.test(name)) && names.includes(name) ? name : null;
   }
+  const found = names.filter(name => FINISHED.test(name));
+  return found.length === 1 ? found[0]! : null;
 }
-
-/** True when `fileName` begins with `baseName`, ignoring letter case (Windows names). */
-function startsWithBase(fileName: string, baseName: string): boolean {
-  return fileName.length > baseName.length && fileName.slice(0, baseName.length).toLowerCase() === baseName.toLowerCase();
-}
-
-/** Only an absolute report from this folder can identify a completed file. */
-function reportedName(job: MediaJob, path: string): string | null {
-  if (!isFullyQualified(path) || /[\\/]$/u.test(path)) return null;
-  const dir = win32.dirname(path);
-  if (dir === path || win32.resolve(dir) !== win32.resolve(job.dir)) return null;
-  const name = win32.basename(path);
-  const dot = name.lastIndexOf('.');
-  if (dot === -1) return null;
-  const ext = name.slice(dot);
-  if (!FINISHED_REST.test(ext) && !ORIGINAL_MEDIA_EXT.test(ext) && ext !== '.unknown_video') return null;
-  const expected = job.baseName + ext;
-  if (name === expected) return expected;
-
-  // Older Windows pipes sometimes dropped Arabic letters. Recover only this precise
-  // loss from a bare title or a numbered collision, never a different real file.
-  const stripped = job.baseName.replace(/\p{Script=Arabic}/gu, '');
-  if (!/^ *(?:\(\d+\))?$/u.test(stripped) || name !== stripped + ext) return null;
-  try {
-    const info = lstatSync(join(job.dir, name));
-    if (!info.isFile() || info.size !== 0) return null;
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return null;
-  }
-  return expected;
-}
-
-function partialRest(rest: string): RegExpExecArray | null {
-  return PARTIAL_REST.exec(rest) ?? STREAM_REST.exec(rest);
-}
-
-/** Selects partial-name candidates. Cleanup also checks spelling, identity and ambiguity. */
-export function isPartialOf(fileName: string, baseName: string): boolean {
-  if (!startsWithBase(fileName, baseName)) return false;
-  return partialRest(fileName.slice(baseName.length)) !== null;
-}
-
-/** Selects expected names, rejecting ambiguous extension spellings before cleanup or adoption. */
-function ownedNames(dir: string, base: string, names: string[], partial: boolean): string[] {
-  const groups = new Map<string, { expected: string; listed: string[] }>();
-  for (const name of names) {
-    if (!startsWithBase(name, base)) continue;
-    const rest = name.slice(base.length);
-    let prefix = '';
-    let extension: string;
-    let marker = '';
-    if (partial) {
-      const match = partialRest(rest);
-      if (!match) continue;
-      prefix = match[1]!;
-      extension = match[2]!.toLowerCase();
-      marker = match[3] ?? '';
-    } else {
-      if (!FINISHED_REST.test(rest)) continue;
-      extension = rest.slice(1).toLowerCase();
-    }
-    const groupKey = name.slice(0, base.length) + '.' + prefix + extension + marker;
-    const group = groups.get(groupKey);
-    if (group) group.listed.push(name);
-    else {
-      const expected = base + '.' + prefix.toLowerCase() + extension + marker.toLowerCase().replace('-frag', '-Frag');
-      groups.set(groupKey, { expected, listed: [name] });
-    }
-  }
-
-  const owned = new Set<string>();
-  const ambiguous = new Set<string>();
-  for (const { expected, listed } of groups.values()) {
-    const first = listed[0]!;
-    try {
-      if (!listed.every(name => name === first || sameRegularFile(dir, first, name))) {
-        for (const name of listed) ambiguous.add(name);
-        continue;
-      }
-      const regular = listed.includes(expected)
-        ? lstatSync(join(dir, expected), { bigint: true }).isFile()
-        : sameRegularFile(dir, expected, first);
-      if (regular) owned.add(expected);
-    } catch {
-      // A group whose identity cannot be proved is unsafe even if another spelling matches.
-      for (const name of listed) ambiguous.add(name);
-    }
-  }
-  return [...owned].filter(name => !ambiguous.has(name));
-}
-
-const byLowerCase = (a: string, b: string): number => {
-  const x = a.toLowerCase();
-  const y = b.toLowerCase();
-  return x < y ? -1 : x > y ? 1 : 0;
-};
 
 /**
  * The two headers of a start. Only `referer` and `userAgent` are read here; the cookies go only into cookie files
@@ -272,7 +187,7 @@ export class MediaEngine implements Engine {
   private readonly listeners: EngineListener[] = [];
   private readonly probeTimeoutMs: number;
   private readonly stopTimeoutMs: number;
-  private readonly kill: (child: ChildProcess) => void;
+  private readonly kill: NonNullable<MediaEngineOptions['kill']>;
   private readonly probeOutputCap: number;
   private readonly cookieFiles: CookieFiles | undefined;
 
@@ -304,7 +219,11 @@ export class MediaEngine implements Engine {
   start(job: Job, ctx: StartContext): void {
     /** What runs once the engine owns the job; null when this engine cannot run it. */
     let begin: ((entry: Running, release: Release) => void) | null = null;
-    if (job.kind === 'file') {
+    const finished = isReady(job);
+    if (finished) {
+      // Complete since an earlier run: only the final names are missing, so no sign-in is needed.
+      begin = () => undefined;
+    } else if (job.kind === 'file') {
       // C25: a plain file only with its name and a one-shot sign-in; any other file job is aria2's.
       const fileName = job.fileName;
       if (fileName !== null && ctx.extras?.cookies?.origin === 'oneShot') {
@@ -324,10 +243,20 @@ export class MediaEngine implements Engine {
       return;
     }
     if (this.running.has(job.id)) return;
-    if (!stableOutput(job)) {
-      this.emit({ jobId: job.id, type: 'error', outcome: 'failed', reason: CANNOT_WRITE, retryable: false });
-      return;
+    const cannotWrite = (retryable: boolean): void =>
+      this.emit({ jobId: job.id, type: 'error', outcome: 'failed', reason: CANNOT_WRITE, retryable });
+    if (!isFixedDir(job.dir) || !stableOutput(job)) return cannotWrite(false);
+    const folder = privateFolder(job);
+    let ready: ReadyFile[] | null;
+    try {
+      const files = openPrivate(folder);
+      ready = readReady(folder);
+      if (!ready) for (const name of files) if (UNPROVEN.test(name)) removePrivate(folder, name);
+    } catch (error) {
+      // A held file can be free again later, for example when a converter that outlived its yt-dlp ends.
+      return cannotWrite(error instanceof PrivateFileHeld);
     }
+    if (finished && !ready) return cannotWrite(true);
 
     let resolveReleased!: () => void;
     let released = false;
@@ -335,6 +264,8 @@ export class MediaEngine implements Engine {
       child: null,
       releaseWithoutChild: () => release(null),
       stopping: null,
+      publishing: false,
+      treeEnded: Promise.resolve(true),
       released: new Promise((r) => (resolveReleased = r)),
     };
     this.running.set(job.id, entry);
@@ -344,11 +275,56 @@ export class MediaEngine implements Engine {
       if (released) return;
       released = true;
       if (this.running.get(job.id) === entry) this.running.delete(job.id);
-      if (ev && entry.stopping === null) this.emit(ev);
+      dropEmpty(folder);
+      if (ev && (entry.publishing || entry.stopping === null)) this.emit(ev);
       resolveReleased();
     };
 
+    if (ready) return this.publish(job, folder, ready, null, entry, release);
     begin(entry, release);
+  }
+
+  /** Finished files get their final names. Complete files are never downloaded again. */
+  private publish(job: Job, folder: string, ready: readonly ReadyFile[], actualHeight: number | null, entry: Running, release: Release): void {
+    entry.publishing = true;
+    const failure = (reason: string, retryable: boolean): EngineEvent =>
+      ({ jobId: job.id, type: 'error', outcome: 'failed', reason, retryable });
+    // Told after the queue has finished starting its jobs.
+    void Promise.resolve()
+      .then(() => publishReady(folder, ready, path => this.opts.reserved?.(path, job.id) ?? false))
+      .then(async (saved): Promise<EngineEvent> => {
+        if (saved) return { jobId: job.id, type: 'done', fileName: saved.name, actualHeight, finalBytes: saved.bytes };
+        startOver(folder);
+        return failure('finished without a file', true);
+      })
+      // Publishing again never writes over a file, and never downloads one again.
+      .catch((error: unknown): EngineEvent => {
+        if (!(error instanceof SubtitlesLeft)) return failure(CANNOT_WRITE, true);
+        const saved = { fileName: error.main.name, actualHeight, finalBytes: error.main.bytes };
+        return { jobId: job.id, type: 'error', outcome: 'failed', reason: SUBTITLES_NOT_SAVED, retryable: true, saved };
+      })
+      .then(release);
+  }
+
+  /** Exit 0 proves the files complete. They are recorded, then published under one stem. */
+  private finish(
+    job: Job, base: string, main: { from: string; rest: string } | null, others: readonly { from: string; rest: string }[],
+    actualHeight: number | null, entry: Running, release: Release,
+  ): void {
+    const folder = privateFolder(job);
+    const bytes = main && privateSize(folder, main.from);
+    // Set before the release: a stop that is pending must not hide the result.
+    entry.publishing = true;
+    if (!main || bytes === null || (job.kind === 'media' && bytes === 0)) {
+      return release({ jobId: job.id, type: 'error', outcome: 'failed', reason: 'finished without a file', retryable: false });
+    }
+    let ready: ReadyFile[];
+    try {
+      ready = markReady(folder, base, [main, ...others], path => this.opts.reserved?.(path, job.id) ?? false);
+    } catch {
+      return release({ jobId: job.id, type: 'error', outcome: 'failed', reason: CANNOT_WRITE, retryable: false });
+    }
+    this.publish(job, folder, ready, actualHeight, entry, release);
   }
 
   /**
@@ -361,7 +337,7 @@ export class MediaEngine implements Engine {
     const entry = this.running.get(jobId);
     if (!entry) return Promise.resolve();
     if (entry.stopping !== null) return entry.stopping;
-    if (entry.child === null) {
+    if (entry.child === null && !entry.publishing) {
       entry.releaseWithoutChild();
       return entry.released;
     }
@@ -369,42 +345,31 @@ export class MediaEngine implements Engine {
     const stopping = new Promise<void>((resolve, reject) => {
       const timer = setTimeout(() => {
         if (entry.stopping === stopping) entry.stopping = null;
-        reject(new Error(STOP_UNCONFIRMED));
+        const gone = this.running.get(jobId) !== entry;
+        reject(gone ? new WriterMayRemain(STOP_UNCONFIRMED) : new Error(STOP_UNCONFIRMED));
       }, this.stopTimeoutMs);
-      void entry.released.then(() => {
+      void entry.released.then(async () => {
+        // The download had already ended, and its result was reported.
+        const ended = entry.publishing || await entry.treeEnded;
         clearTimeout(timer);
-        resolve();
+        if (entry.publishing) reject(new Error(STOP_UNCONFIRMED));
+        else if (ended) resolve();
+        else reject(new WriterMayRemain(STOP_UNCONFIRMED));
       });
     });
     entry.stopping = stopping;
-    this.killChild(entry.child);
+    if (entry.child !== null && !entry.publishing) this.killChild(entry.child, entry);
     return stopping;
   }
 
   async discard(job: Job): Promise<void> {
     await this.stop(job.id);
-    // Leave partials behind if cleanup could delete another folder's files.
-    if (!isFixedDir(job.dir) || !stableOutput(job)) return;
-    let names: string[];
-    try {
-      names = readdirSync(job.dir);
-    } catch {
-      return; // Cleanup is best effort after a confirmed stop.
-    }
-    if (job.kind === 'file') {
-      if (job.fileName !== null) {
-        for (const suffix of ['.part', '.ytdl']) discardLeaf(job.dir, job.fileName + suffix, names);
-      }
-      return;
-    }
-    if (job.baseName === null) return;
-    for (const name of ownedNames(job.dir, job.baseName, names, true)) {
-      try {
-        rmSync(join(job.dir, name), { force: true });
-      } catch {
-        // A file still locked by a dying process is left behind rather than failing the cancel.
-      }
-    }
+    if (isFixedDir(job.dir)) await dropPrivate(privateFolder(job));
+  }
+
+  /** The queue saved this job as done: its private folder is no longer needed. */
+  settled(job: Job): void {
+    void dropPrivate(privateFolder(job));
   }
 
   /** Starts yt-dlp. It carries header values on its command line, so no shell ever reads that line (plan 3.3). */
@@ -499,9 +464,10 @@ export class MediaEngine implements Engine {
     return child;
   }
 
-  private killChild(child: ChildProcess): void {
+  private killChild(child: ChildProcess, entry?: Running): void {
     try {
-      this.kill(child);
+      const ended = Promise.resolve(this.kill(child)).then(result => result !== false, () => false);
+      if (entry) entry.treeEnded = ended;
     } catch {
       // Not ended: the stop or the time limit decides what follows.
     }
@@ -598,8 +564,8 @@ export class MediaEngine implements Engine {
         preferMp4Max1080: ctx.settings.preferMp4Max1080,
         subtitleLangs: job.subtitleLangs,
         // Resolve the output folder before launching yt-dlp in its work folder.
-        dir: win32.resolve(job.dir),
-        baseName: job.baseName,
+        dir: privateFolder(job),
+        baseName: MEDIA,
         ffmpegPath: this.ffmpegPath,
         rateLimitBytes: ctx.rateLimitBytes,
         sourceHeight,
@@ -614,8 +580,9 @@ export class MediaEngine implements Engine {
     let file: { height: number | null; path: string } | null = null;
 
     const onLine = (line: string): void => {
-      if (entry.stopping !== null) return;
       const parsed = parseLine(line);
+      // A stop hides every event, but the name of a file that finished first must be kept.
+      if (entry.stopping !== null && parsed.type !== 'file') return;
       if (parsed.type === 'progress') {
         const { bytesDone, bytesTotal, speed, eta } = parsed;
         this.emit({ jobId: job.id, type: 'progress', bytesDone, bytesTotal, speed, eta });
@@ -643,18 +610,23 @@ export class MediaEngine implements Engine {
     // 'close' fires after the output streams are drained, so no line is lost.
     child.on('close', (code) => {
       if (stdoutBuf !== '') onLine(stdoutBuf);
-      if (entry.stopping !== null) return release(null);
-      if (code !== 0) return release({ jobId: job.id, type: 'error', ...classify(stderr(), cookies) });
-      const saved = this.findFinished(job, file);
-      if (saved) return release({ jobId: job.id, type: 'done', ...saved, actualHeight: file?.height ?? null });
-      release({ jobId: job.id, type: 'error', outcome: 'failed', reason: 'finished without a file', retryable: false });
+      if (code !== 0) {
+        return release(entry.stopping !== null ? null : { jobId: job.id, type: 'error', ...classify(stderr(), cookies) });
+      }
+      let names: string[] = [];
+      try {
+        names = readdirSync(privateFolder(job));
+      } catch { /* No finished file can be found. */ }
+      const output = (from: string) => ({ from, rest: from.slice(MEDIA.length) });
+      const main = finishedName(privateFolder(job), names, file);
+      this.finish(job, job.baseName, main === null ? null : output(main), names.filter(name => SUBTITLE.test(name)).map(output),
+        file?.height ?? null, entry, release);
     });
   }
 
   /**
-   * A5 C25, C26: a file job with a one-shot sign-in, downloaded by yt-dlp as a plain file under exactly `fileName` in
-   * the job's folder (no height check, no `probed`). Exit 0 is `done` only when that name is a regular file (an already
-   * finished file included); the printed path is not used. A failure is classified by safeClassify; `unsupported site`
+   * A5 C25, C26: a file job with a one-shot sign-in, downloaded by yt-dlp as a plain file in the job's private
+   * folder (no height check, no `probed`). Exit 0 is `done` only when that file is there; the printed path is not used. A failure is classified by safeClassify; `unsupported site`
    * (an HTML answer) becomes "this link is a web page, not a file", not retried.
    */
   private plainFile(job: Job, fileName: string, ctx: StartContext, entry: Running, release: Release): void {
@@ -667,8 +639,8 @@ export class MediaEngine implements Engine {
     const child = this.launchSignedIn(job.id, entry, release, cookies, (cookieFile) =>
       plainFileArgs({
         url: job.url,
-        dir: win32.resolve(job.dir),
-        fileName,
+        dir: privateFolder(job),
+        fileName: PLAIN,
         cookieFile,
         rateLimitBytes: ctx.rateLimitBytes,
         headers: headersOf(ctx),
@@ -704,43 +676,16 @@ export class MediaEngine implements Engine {
 
     child.on('close', (code) => {
       if (stdoutBuf !== '') onLine(stdoutBuf);
-      if (entry.stopping !== null) return release(null);
       if (code !== 0) {
+        if (entry.stopping !== null) return release(null);
         const c = safeClassify(stderr());
         // P7g: an HTML answer at run time is a web page, not a file; nothing was saved.
         if (c.reason === UNSUPPORTED_SITE) return release({ jobId: job.id, type: 'error', outcome: 'failed', reason: WEB_PAGE, retryable: false });
         return release({ jobId: job.id, type: 'error', ...c });
       }
-      const saved = finishedLeaf(job.dir, fileName);
-      if (saved) return release({ jobId: job.id, type: 'done', fileName: saved, actualHeight: null });
-      release({ jobId: job.id, type: 'error', outcome: 'failed', reason: 'finished without a file', retryable: false });
+      const rest = win32.extname(fileName);
+      this.finish(job, win32.basename(fileName, rest), { from: PLAIN, rest }, [], null, entry, release);
     });
-  }
-
-  /**
-   * Validate the after_move path and keep its height. On Windows the tool can lose
-   * non-ASCII characters while printing a path even when the file itself is intact.
-   * Use the job's own directory and reserved stem for every lookup. With no report
-   * (already downloaded), keep the first valid file by lower-cased name.
-   */
-  private findFinished(job: MediaJob, reported: { height: number | null; path: string } | null): SavedMedia | null {
-    if (reported) {
-      const expected = reportedName(job, reported.path);
-      if (expected === null) return null;
-      const leaf = finishedLeaf(job.dir, expected);
-      return leaf === null ? null : savedMedia(job.dir, leaf);
-    }
-    let names: string[];
-    try {
-      names = readdirSync(job.dir);
-    } catch {
-      return null;
-    }
-    for (const name of ownedNames(job.dir, job.baseName, names, false).sort(byLowerCase)) {
-      const saved = savedMedia(job.dir, name);
-      if (saved) return saved;
-    }
-    return null;
   }
 
   private emit(ev: EngineEvent): void {

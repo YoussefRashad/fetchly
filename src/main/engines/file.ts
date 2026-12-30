@@ -9,6 +9,10 @@ import type { Job } from '../../shared/types';
 import { CANNOT_WRITE } from '../appReason';
 import { moveStagedFile, supportsStageMove } from './stagePublish';
 import { isStableLeaf } from '../naming';
+import {
+  CONTROL, PAYLOAD, dropEmpty, dropPrivate, freeLeaf, markReady, openPrivate, PrivateFileHeld, privateFolder, privateSize, publishReady,
+  readReady, removePrivate, startOver, type ReadyFile,
+} from '../privateFolder';
 import { isFixedDir } from '../reservedDir';
 import { sendableHeaders } from '../ytdlp/args';
 import type { Engine, EngineEvent, EngineListener, StartContext } from './engine';
@@ -43,8 +47,8 @@ export interface Aria2Daemon {
   alive(): boolean;
   /** Runs `cb` once when the process exits without stop() having asked for it. Not called when added after the exit. */
   onExit(cb: () => void): void;
-  /** Asks aria2 to shut down, then ends the process. */
-  stop(): Promise<void>;
+  /** Asks aria2 to shut down for at most `graceMs` (never more than a second), then ends the process. 0 ends it at once. */
+  stop(graceMs?: number): Promise<void>;
 }
 
 export interface FileEngineOptions {
@@ -52,6 +56,8 @@ export interface FileEngineOptions {
   stageChanged?: (jobId: string, stage: StageIdentity, state: 'started' | 'recover' | 'complete' | 'released', fileName?: string) => void;
   /** Offer explicit recovery choices after a confirmed non-resumable Cancel. */
   reviewDiscarded?: (jobId: string) => Promise<void>;
+  /** Whether another job holds this final path. Default: none does. */
+  reserved?: (path: string, jobId: string) => boolean;
   /** Poll period in ms. Default 500. */
   pollMs?: number;
   /** false = the aria2 process is gone. Default: always alive. */
@@ -110,6 +116,10 @@ interface Tracked {
   lastTotal: number | null;
   /** Only non-resumable downloads write in an exclusive per-attempt directory. */
   stage: Stage | null;
+  /** The private folder of a resumable download. It outlives the attempt; only Cancel and Remove delete it. */
+  folder: string | null;
+  /** This attempt began with a control file that nothing held open, so an immediate failure can mean that it is damaged. */
+  controlFree: boolean;
   /** A verified completion is being published. It owns the job until the final event. */
   publishing: boolean;
 }
@@ -127,7 +137,7 @@ interface Stage extends StageIdentity {
   verified: BigIntStats | null;
 }
 
-export const STAGED_FILE = 'payload.part';
+export const STAGED_FILE = PAYLOAD;
 
 function sameEntry(a: BigIntStats, b: BigIntStats): boolean {
   return a.dev !== 0n && a.ino !== 0n && a.dev === b.dev && a.ino === b.ino && a.birthtimeNs === b.birthtimeNs;
@@ -251,8 +261,8 @@ function countersAllow(size: bigint, ...counters: unknown[]): boolean {
 }
 
 /** aria2 answers "GID 0123456789abcdef is not found". Other refusals say nothing about the transfer. */
-function unknownGid(error: unknown): boolean {
-  return error instanceof Aria2RpcError && /^GID [0-9a-f]+ is not found$/iu.test(error.message.trim());
+function unknownGid(error: unknown, gid: string): boolean {
+  return error instanceof Aria2RpcError && error.message.trim().toLowerCase() === `gid ${gid.toLowerCase()} is not found`;
 }
 
 /** Publish without replacing any prior destination. Preserve an unconfirmed result for recovery. */
@@ -311,34 +321,29 @@ function canWriteOutput(dir: string, fileName: string): boolean {
 }
 
 /**
- * What is at a resumable download's name: nothing or our partial (`open`), our complete file (`whole`),
- * a file someone else saved there (`taken`), or no answer from the disk (`unreadable`). While a transfer is unfinished aria2 keeps a control file
- * beside the payload. The exception is a crash while it still reserves disk space: that payload holds no data.
+ * Whether aria2 can resume here. It allocates the whole file first, and trusts the control file: beside a payload that
+ * was cut, or emptied, it reports missing bytes as complete. So the control file only stays beside a payload of the
+ * expected size. aria2 does not allocate files under 5 MiB: a small unfinished one can start again.
  */
-function outputState(job: Job, target: string): 'open' | 'whole' | 'taken' | 'unreadable' {
+function keepControl(folder: string, files: readonly string[], total: number | null): boolean {
+  if (!files.includes(CONTROL)) return false;
+  if (total !== null && total > 0 && files.includes(PAYLOAD) && privateSize(folder, PAYLOAD) === total) return true;
+  removePrivate(folder, CONTROL);
+  return false;
+}
+
+/** Whether nothing holds the control file open: a file that is merely locked is not a damaged one. */
+function controlIsFree(folder: string): boolean {
   try {
-    const size = sizeAt(target);
-    if (size === null) return 'open';
-    if (sizeAt(target + '.aria2') !== null) {
-      // A partial never exceeds the known total: a larger file replaced it, and its control file is stale.
-      // More progress than the total proves that the server reported a wrong size, so it decides nothing.
-      return job.bytesTotal !== null && job.bytesDone <= job.bytesTotal && size > job.bytesTotal ? 'taken' : 'open';
-    }
-    // Finished just before a crash: nothing is left to write.
-    return job.bytesDone > 0 && size === job.bytesTotal ? 'whole' : 'taken';
+    closeSync(openSync(win32.join(folder, CONTROL), 'r+'));
+    return true;
   } catch {
-    return 'unreadable';
+    return false;
   }
 }
 
-/** null when nothing is there. Any other failure throws: the caller must not take it for a free name. */
-function sizeAt(path: string): number | null {
-  try {
-    return lstatSync(path).size;
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException | null)?.code === 'ENOENT') return null;
-    throw error;
-  }
+function incomplete(jobId: string) {
+  return { jobId, type: 'error', outcome: 'failed', reason: 'finished without a file', retryable: false } as const;
 }
 
 export class FileEngine implements Engine {
@@ -348,12 +353,11 @@ export class FileEngine implements Engine {
   private daemonAlive: () => boolean;
   /** By job id: partials that could not be deleted yet. Kept for this session only. */
   private readonly partials = new Map<string, Set<Stage>>();
-  /** Jobs whose name held someone else's file. Retry clears the job's reason, so this outlives it. */
-  private readonly refused = new Set<string>();
-  /** Jobs handed to aria2 in this session: files at their name can be ours before any progress is reported. */
-  private readonly added = new Set<string>();
+  /** Jobs whose last attempt gave up at once on its control file. */
+  private readonly unreadable = new Set<string>();
   private readonly stageChanged: FileEngineOptions['stageChanged'];
   private readonly reviewDiscarded: FileEngineOptions['reviewDiscarded'];
+  private readonly reserved: (path: string, jobId: string) => boolean;
 
   constructor(
     private rpc: Aria2Rpc,
@@ -361,6 +365,7 @@ export class FileEngine implements Engine {
   ) {
     this.stageChanged = opts.stageChanged;
     this.reviewDiscarded = opts.reviewDiscarded;
+    this.reserved = opts.reserved ?? (() => false);
     this.pollMs = opts.pollMs ?? 500;
     this.daemonAlive = opts.daemonAlive ?? (() => true);
   }
@@ -378,32 +383,27 @@ export class FileEngine implements Engine {
     if (this.tracked.has(job.id)) return;
     const jobId = job.id;
     const dir = win32.resolve(job.dir);
-    if (!isFixedDir(job.dir) || !stableOutput(job.fileName) || !canWriteOutput(dir, job.fileName)) {
+    if (!isFixedDir(job.dir) || !stableOutput(job.fileName) || (!job.resumable && !canWriteOutput(dir, job.fileName))) {
       this.emit({ jobId, type: 'error', outcome: 'failed', reason: CANNOT_WRITE, retryable: false });
       return;
     }
     let stage: Stage | null = null;
+    let folder: string | null = null;
+    let ready: ReadyFile[] | null = null;
+    let hadControl = false;
+    let controlFree = false;
+    let fileName = job.fileName;
     if (job.resumable) {
-      const target = win32.join(dir, job.fileName);
-      const output = outputState(job, target);
-      if (output === 'unreadable') {
-        this.emit({ jobId, type: 'error', outcome: 'failed', reason: CANNOT_WRITE, retryable: false });
+      folder = privateFolder(job);
+      try {
+        const files = openPrivate(folder);
+        ready = readReady(folder);
+        if (!ready) hadControl = keepControl(folder, files, job.bytesTotal);
+        controlFree = hadControl && controlIsFree(folder);
+      } catch (error) {
+        this.emit({ jobId, type: 'error', outcome: 'failed', reason: CANNOT_WRITE, retryable: error instanceof PrivateFileHeld });
         return;
       }
-      if (output === 'taken' || (this.foreign(job) && !(absent(target) && absent(target + '.aria2')))) {
-        this.emit({ jobId, type: 'error', outcome: 'failed', reason: NAME_TAKEN, retryable: false });
-        return;
-      }
-      // Complete already: aria2 could only write over it. Told after the queue has finished starting its jobs.
-      if (output === 'whole') {
-        const fileName = finishedLeaf(dir, job.fileName);
-        queueMicrotask(() => this.emit(fileName === null
-          ? { jobId, type: 'error', outcome: 'failed', reason: 'finished without a file', retryable: false }
-          : { jobId, type: 'done', fileName, actualHeight: null }));
-        return;
-      }
-      this.refused.delete(jobId);
-      this.added.add(jobId);
     } else {
       // Without a daemon nothing can be written, so there is no staged file to keep for review.
       if (!this.daemonAlive()) {
@@ -411,14 +411,11 @@ export class FileEngine implements Engine {
         return;
       }
       this.retryCleanup(jobId);
-      const target = win32.join(dir, job.fileName);
-      if (!absent(target) || !absent(target + '.aria2')) {
-        this.emit({ jobId, type: 'error', outcome: 'failed', reason: NAME_TAKEN, retryable: false });
-        return;
-      }
       try {
+        // The stage record holds this name, so it cannot change later.
+        fileName = freeLeaf(dir, fileName, this.reservedFor(jobId));
         stage = reserveStage(dir, failed => { void this.cleanup(jobId, failed, false); });
-        this.stageChanged?.(jobId, stage, 'started', job.fileName);
+        this.stageChanged?.(jobId, stage, 'started', fileName);
       } catch (error) {
         if (stage) void this.cleanup(jobId, stage, false);
         const reason = stage && error instanceof Error && error.message === REVIEW_SAVED_FILES ? REVIEW_SAVED_FILES : CANNOT_WRITE;
@@ -428,7 +425,7 @@ export class FileEngine implements Engine {
     }
     const entry: Tracked = {
       rpc: this.rpc,
-      fileName: job.fileName,
+      fileName,
       dir,
       gid: null,
       timer: null,
@@ -440,16 +437,25 @@ export class FileEngine implements Engine {
       released: false,
       failures: 0,
       stallShown: false,
-      lastDone: job.bytesDone,
+      // Without a control file aria2 starts from zero, whatever an earlier run reported.
+      lastDone: folder && !hadControl ? 0 : job.bytesDone,
       lastTotal: job.bytesTotal,
       stage,
+      folder,
+      controlFree,
       publishing: false,
     };
     this.tracked.set(jobId, entry);
+    // Finished before a crash or a failed publication: nothing is downloaded again.
+    if (folder && ready) {
+      entry.publishing = true;
+      void this.publishFolder(jobId, entry, folder, ready);
+      return;
+    }
 
     const options: Record<string, string> = {
-      dir: stage?.dir ?? entry.dir,
-      out: stage ? STAGED_FILE : entry.fileName,
+      dir: stage?.dir ?? folder ?? entry.dir,
+      out: STAGED_FILE,
       'max-download-limit': String(ctx.rateLimitBytes ?? 0),
     };
     // A server that ignored the range probe may return the entire file for every split.
@@ -460,9 +466,12 @@ export class FileEngine implements Engine {
       // With the default, a control file left by a pause makes aria2 give up on a server without ranges.
       options['always-resume'] = 'false';
     }
-    // The daemon's --continue adopts any shorter file without a control file. aria2 opens the file only after the
-    // server answers, so one saved meanwhile would be written over. A control file still resumes without it.
-    if (job.resumable) options['continue'] = 'false';
+    // Data without a control file proves nothing, so aria2 must write over it in the private folder. The daemon's
+    // --continue would report a file of the right size as complete. A control file still resumes without it.
+    if (folder) {
+      options['continue'] = 'false';
+      options['allow-overwrite'] = 'true';
+    }
     // Only the keys `referer` and `user-agent`, each when its value is sendable; never `header`, and never the cookies.
     const headers = sendableHeaders(ctx.extras);
     if (headers.referer !== null) options['referer'] = headers.referer;
@@ -503,32 +512,13 @@ export class FileEngine implements Engine {
       try { await this.reviewDiscarded?.(job.id); } catch { /* A failed review leaves uncertain files alone. */ }
       return;
     }
-    // Leave partials behind if cleanup could delete another folder's files.
-    if (!isFixedDir(job.dir)) return;
-    if (job.fileName === null || !stableOutput(job.fileName)) return;
-    // This attempt never owned the name. Another program may be writing both files.
-    if (job.reason === NAME_TAKEN) return;
-    let listed: string[];
-    try {
-      listed = readdirSync(job.dir);
-    } catch {
-      return;
-    }
-    // Files that may not be ours stay, the control file included.
-    const target = win32.join(job.dir, job.fileName);
-    if (this.foreign(job) || outputState(job, target) !== 'open') return;
-    try {
-      if (ownedLeaf(job.dir, job.fileName, listed) === null && !absent(target)) return;
-    } catch {
-      return;
-    }
-    // Only a verified control file identifies a partial.
-    if (discardLeaf(job.dir, job.fileName + '.aria2', listed)) discardLeaf(job.dir, job.fileName, listed);
+    this.unreadable.delete(job.id);
+    await dropPrivate(privateFolder(job));
   }
 
-  /** Files at the job's name cannot be its own: the name was refused, or aria2 never received the job. */
-  private foreign(job: Job): boolean {
-    return this.refused.has(job.id) || (job.bytesDone === 0 && !this.added.has(job.id));
+  /** The queue saved this job as done: its private folder is no longer needed. */
+  settled(job: Job): void {
+    if (job.resumable) void dropPrivate(privateFolder(job));
   }
 
   /**
@@ -628,18 +618,19 @@ export class FileEngine implements Engine {
       if (e instanceof Aria2RpcError) {
         let forgotten = false;
         const result = await entry.rpc.call('aria2.tellStatus', [gid, STATUS_KEYS]).catch((error: unknown) => {
-          forgotten = unknownGid(error);
+          forgotten = unknownGid(error, gid);
           return null;
         });
         if (entry.released || entry.publishing) return;
         const status = isRecord(result) ? result['status'] : null;
         if (isRecord(result) && status === 'complete') {
-          return entry.stage ? this.completeStage(jobId, entry, entry.stage, result) : this.completeInPlace(jobId, entry, result);
+          return this.complete(jobId, entry, result);
         }
-        if (isRecord(result)) this.noteRefusal(jobId, entry, result);
         if (status === 'removed' || status === 'error') return this.confirmStop(jobId, entry, true);
         // Without a stage to protect, a download that aria2 no longer knows has stopped.
         if (forgotten && !entry.stage) return this.confirmStop(jobId, entry);
+        // aria2 can end while it is asked, which proves that writing stopped.
+        if (!this.daemonAlive()) return this.confirmStop(jobId, entry);
       }
       return this.rejectStop(jobId, entry);
     }
@@ -660,25 +651,48 @@ export class FileEngine implements Engine {
       : { jobId, type: 'error', outcome: 'failed', reason: published, retryable: false });
   }
 
-  /** The same for a resumable download, which is already at its final name. */
-  private completeInPlace(jobId: string, entry: Tracked, result: Record<string, unknown>): void {
-    if (entry.released || this.tracked.get(jobId) !== entry) return;
+  private async complete(jobId: string, entry: Tracked, result: Record<string, unknown>): Promise<void> {
+    if (entry.stage) return this.completeStage(jobId, entry, entry.stage, result);
+    const { folder } = entry;
+    if (!folder || entry.released || entry.publishing || this.tracked.get(jobId) !== entry) return;
+    entry.publishing = true;
+    this.clearTimer(entry);
     void entry.rpc.call('aria2.removeDownloadResult', [entry.gid]).catch(() => undefined);
-    this.settleCompleted(jobId, entry, this.finished(jobId, entry, result));
+    const bytes = privateSize(folder, PAYLOAD);
+    if (bytes === null || !countersAllow(BigInt(bytes), result['completedLength'], result['totalLength'])) {
+      return this.settleCompleted(jobId, entry, incomplete(jobId));
+    }
+    const rest = win32.extname(entry.fileName);
+    let ready: ReadyFile[];
+    try {
+      ready = markReady(folder, win32.basename(entry.fileName, rest), [{ from: PAYLOAD, rest }], this.reservedFor(jobId));
+    } catch {
+      return this.settleCompleted(jobId, entry, { jobId, type: 'error', outcome: 'failed', reason: CANNOT_WRITE, retryable: false });
+    }
+    await this.publishFolder(jobId, entry, folder, ready);
   }
 
-  private finished(jobId: string, entry: Tracked, result: Record<string, unknown>): EngineEvent {
-    const failure = (reason: string): EngineEvent => ({ jobId, type: 'error', outcome: 'failed', reason, retryable: false });
-    const fileName = finishedLeaf(entry.dir, entry.fileName);
-    if (fileName === null) return failure('finished without a file');
+  /** Never downloads again what is complete. Data that is gone or changed starts from zero. */
+  private async publishFolder(jobId: string, entry: Tracked, folder: string, ready: readonly ReadyFile[]): Promise<void> {
+    let result: EngineEvent;
     try {
-      const size = sizeAt(win32.join(entry.dir, fileName));
-      // Another size means that another program replaced the file after aria2 closed it.
-      if (size === null || !countersAllow(BigInt(size), result['completedLength'], result['totalLength'])) return failure(NAME_TAKEN);
-      return { jobId, type: 'done', fileName, actualHeight: null, finalBytes: size };
+      // Told after the queue has finished starting its jobs.
+      await Promise.resolve();
+      const saved = await publishReady(folder, ready, this.reservedFor(jobId));
+      if (saved) result = { jobId, type: 'done', fileName: saved.name, actualHeight: null, finalBytes: saved.bytes };
+      else {
+        startOver(folder);
+        result = { ...incomplete(jobId), retryable: true };
+      }
     } catch {
-      return failure('finished without a file');
+      // Publishing again never writes over a file, and never downloads one again.
+      result = { jobId, type: 'error', outcome: 'failed', reason: CANNOT_WRITE, retryable: true };
     }
+    this.settleCompleted(jobId, entry, result);
+  }
+
+  private reservedFor(jobId: string): (path: string) => boolean {
+    return path => this.reserved(path, jobId);
   }
 
   /** Emits the result first, then tells a pending stop that the transfer had already ended. */
@@ -688,12 +702,6 @@ export class FileEngine implements Engine {
     entry.settleStop = null;
     this.finish(jobId, entry, result);
     settle?.(new Error(STOP_FAILED));
-  }
-
-  /** A pending stop hides the event of an ended transfer, but Cancel must still know that the name was taken. */
-  private noteRefusal(jobId: string, entry: Tracked, status: Record<string, unknown>): void {
-    if (entry.released || this.tracked.get(jobId) !== entry) return;
-    if (status['status'] === 'error' && FINAL_ERRORS[String(status['errorCode'])] === NAME_TAKEN) this.refused.add(jobId);
   }
 
   private rejectStop(jobId: string, entry: Tracked): void {
@@ -795,7 +803,7 @@ export class FileEngine implements Engine {
       if (!this.owns(jobId, entry)) return;
       // Even an unknown download does not prove that aria2 has stopped writing the private file.
       // Keep polling staged transfers until a terminal status or the original daemon's exit.
-      if (!entry.stage && unknownGid(e)) {
+      if (!entry.stage && unknownGid(e, entry.gid)) {
         return this.finish(jobId, entry, { jobId, type: 'error', outcome: 'failed', reason: 'download was removed', retryable: true });
       }
       if (!this.daemonAlive()) {
@@ -810,9 +818,8 @@ export class FileEngine implements Engine {
     entry.polling = false;
     // Before the check below: a completion already received wins a stop that is still waiting for its answer.
     if (isRecord(st) && st['status'] === 'complete') {
-      return entry.stage ? this.completeStage(jobId, entry, entry.stage, st) : this.completeInPlace(jobId, entry, st);
+      return this.complete(jobId, entry, st);
     }
-    if (isRecord(st)) this.noteRefusal(jobId, entry, st);
     if (!this.owns(jobId, entry)) return;
     entry.failures = 0;
     entry.stallShown = false;
@@ -824,6 +831,7 @@ export class FileEngine implements Engine {
     switch (st['status']) {
       case 'active': {
         const bytesTotal = total > 0 ? total : null;
+        if (done > 0) this.unreadable.delete(jobId);
         entry.lastDone = done;
         entry.lastTotal = bytesTotal;
         this.emit({
@@ -838,6 +846,14 @@ export class FileEngine implements Engine {
       }
       case 'error': {
         if (entry.stage) void this.cleanup(jobId, entry.stage);
+        // aria2 gives up at once on a control file it cannot read, damaged or only locked. After a second time in a row
+        // the next attempt starts from zero without it.
+        if (entry.folder && entry.controlFree && done === 0 && st['errorCode'] === '1') {
+          if (!this.unreadable.delete(jobId)) this.unreadable.add(jobId);
+          else if (controlIsFree(entry.folder)) {
+            try { removePrivate(entry.folder, CONTROL); } catch { /* Two more failures try again. */ }
+          }
+        }
         const final = FINAL_ERRORS[st['errorCode'] ?? ''];
         void entry.rpc.call('aria2.removeDownloadResult', [entry.gid]).catch(() => undefined);
         return this.finish(jobId, entry, {
@@ -862,6 +878,7 @@ export class FileEngine implements Engine {
     if (entry.released || this.tracked.get(jobId) !== entry) return;
     this.tracked.delete(jobId);
     entry.released = true;
+    if (entry.folder) dropEmpty(entry.folder);
     if (entry.stop === null) this.emit(ev);
   }
 
@@ -871,7 +888,6 @@ export class FileEngine implements Engine {
   }
 
   private emit(ev: EngineEvent): void {
-    if (ev.type === 'error' && ev.reason === NAME_TAKEN) this.refused.add(ev.jobId);
     for (const l of this.listeners) l(ev);
   }
 }
@@ -954,11 +970,12 @@ export function daemonHandle(child: ChildProcess, rpc: Aria2Rpc): Aria2Daemon {
     onExit(cb) {
       if (!exited) listeners.push(cb);
     },
-    async stop() {
+    async stop(graceMs = SHUTDOWN_ANSWER_MS) {
       // Marked first: aria2 may exit while it answers shutdown.
       asked = true;
-      try {
-        await Promise.race([rpc.call('aria2.shutdown', []), delay(SHUTDOWN_ANSWER_MS, undefined, { ref: false })]);
+      if (exited) return;
+      if (graceMs > 0) try {
+        await Promise.race([rpc.call('aria2.shutdown', []), delay(Math.min(graceMs, SHUTDOWN_ANSWER_MS), undefined, { ref: false })]);
       } catch {
         // not answering any more
       }

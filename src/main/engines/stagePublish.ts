@@ -21,6 +21,9 @@ function missing(path: string): boolean {
   }
 }
 
+/** The files that Fetchly and its tools finish inside a private folder. */
+const PRIVATE_LEAF = /^(?:payload\.(?:part|bin)|media\.[^\\/:]+)$/u;
+
 // File.Move without overwrite on the same volume is a rename. Paths are data only.
 // Wait for permission so starting PowerShell does not widen the ownership-check window.
 const MOVE = [
@@ -40,7 +43,7 @@ export async function moveStagedFile(source: string, target: string, verify: () 
   const stage = win32.dirname(source);
   if (process.platform !== 'win32' || !tool || !isFixedDir(parent) ||
       !isStableLeaf(win32.basename(target)) || win32.dirname(stage) !== parent ||
-      !/^\.fetchly-[a-zA-Z0-9_-]{16}$/u.test(win32.basename(stage)) || win32.basename(source) !== 'payload.part' ||
+      !/^\.fetchly-[a-zA-Z0-9_-]{16}$/u.test(win32.basename(stage)) || !PRIVATE_LEAF.test(win32.basename(source)) ||
       win32.resolve(source) !== source || win32.resolve(target) !== target) throw failed();
 
   const original = lstatSync(source, { bigint: true });

@@ -19,7 +19,7 @@ it.each([
   const exit = vi.fn();
   const engineStart = vi.fn();
   const pendingQueue = Promise.withResolvers<void>();
-  const daemonStop = vi.fn(async () => { pendingQueue.resolve(); });
+  const daemonStop = vi.fn<(graceMs?: number) => Promise<void>>(async () => { pendingQueue.resolve(); });
   const pendingUpdate = Promise.withResolvers<void>();
   const pendingStart = Promise.withResolvers<void>();
   let boot!: () => Promise<void>;
@@ -102,7 +102,12 @@ it.each([
       await vi.advanceTimersByTimeAsync(3499);
       expect(daemonStop).not.toHaveBeenCalled();
       await vi.advanceTimersByTimeAsync(2);
-      expect(daemonStop).toHaveBeenCalledOnce();
+      // One second at most to answer, and nothing after the exit: the last call ends it at once.
+      const [grace, last] = daemonStop.mock.calls.map(([ms]) => ms);
+      expect(grace).toBeGreaterThan(1000);
+      expect(grace).toBeLessThanOrEqual(1250);
+      expect(last).toBe(0);
+      expect(daemonStop.mock.invocationCallOrder.at(-1)).toBeLessThan(exit.mock.invocationCallOrder[0]!);
       expect(exit).toHaveBeenCalledExactlyOnceWith(0);
       return;
     }
