@@ -57,6 +57,8 @@ let events: EngineEvent[];
 
 const fileJob = (over: Partial<Job> = {}): Job =>
   makeJob({ kind: 'file', quality: null, baseName: null, url: 'https://example.com/x.zip', dir, fileName: 'x.zip', ...over });
+/** For a spec that writes 'finished' before the start: a file of the full size leaves aria2 nothing to write. */
+const wholeFile = { bytesTotal: 'finished'.length };
 const ended = () => events.find((e) => e.type === 'done' || e.type === 'error');
 
 type Progress = Extract<EngineEvent, { type: 'progress' }>;
@@ -157,7 +159,7 @@ describe('FileEngine', () => {
   it('adds the download into the job folder under the job file name', async () => {
     writeFileSync(join(dir, 'x.zip'), 'finished');
     rpc.script(complete(100));
-    engine.start(fileJob(), ctx);
+    engine.start(fileJob(wholeFile), ctx);
     await waitFor(ended);
     expect(rpc.calls[0]).toEqual({
       method: 'aria2.addUri',
@@ -172,7 +174,7 @@ describe('FileEngine', () => {
   ])('passes the per-download limit to aria2 (rateLimitBytes %s gives "%s")', async (rateLimitBytes, expected) => {
     writeFileSync(join(dir, 'x.zip'), 'finished');
     rpc.script(complete(100));
-    engine.start(fileJob(), { ...ctx, rateLimitBytes });
+    engine.start(fileJob(wholeFile), { ...ctx, rateLimitBytes });
     await waitFor(ended);
     expect(rpc.calls[0]).toEqual({
       method: 'aria2.addUri',
@@ -183,7 +185,7 @@ describe('FileEngine', () => {
   it('reports progress and then the finished file', async () => {
     writeFileSync(join(dir, 'x.zip'), 'finished');
     rpc.script(active(250, 1000, 250), active(500, 1000, 0), complete(1000));
-    const job = fileJob();
+    const job = fileJob(wholeFile);
     engine.start(job, ctx);
     await waitFor(ended);
     expect(events).toEqual([
@@ -196,7 +198,7 @@ describe('FileEngine', () => {
   it('reports an unknown size as null', async () => {
     writeFileSync(join(dir, 'x.zip'), 'finished');
     rpc.script(active(250, 0, 100), complete(300));
-    engine.start(fileJob(), ctx);
+    engine.start(fileJob(wholeFile), ctx);
     await waitFor(ended);
     expect(events[0]).toMatchObject({ bytesTotal: null, eta: null });
   });
@@ -204,7 +206,7 @@ describe('FileEngine', () => {
   it('says nothing while aria2 reports the download as waiting', async () => {
     writeFileSync(join(dir, 'x.zip'), 'finished');
     rpc.script(waiting(), waiting(), complete(10));
-    engine.start(fileJob(), ctx);
+    engine.start(fileJob(wholeFile), ctx);
     await waitFor(ended);
     expect(events.map((e) => e.type)).toEqual(['done']);
   });
@@ -212,7 +214,7 @@ describe('FileEngine', () => {
   it('stops polling once the download is over', async () => {
     writeFileSync(join(dir, 'x.zip'), 'finished');
     rpc.script(complete(10));
-    engine.start(fileJob(), ctx);
+    engine.start(fileJob(wholeFile), ctx);
     await waitFor(ended);
     const polls = tellCalls();
     await sleep(60);
@@ -1324,7 +1326,7 @@ describe('FileEngine on a controlled clock', () => {
     it('stop after the job ended makes no call, and the job can start again', async () => {
       writeFileSync(join(dir, 'x.zip'), 'finished');
       rpc.script(complete(100));
-      const job = fileJob();
+      const job = fileJob(wholeFile);
       engine.start(job, ctx);
       await flush();
       expect(ended()).toMatchObject({ type: 'done' });
@@ -2492,7 +2494,7 @@ describe('FileEngine headers (A3)', () => {
     rpc.script(complete(100));
     const before = events.length;
     writeFileSync(join(dir, over.fileName ?? 'x.zip'), 'finished');
-    engine.start(fileJob(over), withExtras(extras));
+    engine.start(fileJob({ ...wholeFile, ...over }), withExtras(extras));
     await waitFor(() => events.slice(before).some((e) => e.type === 'done' || e.type === 'error'));
     return addUriOptions(rpc.calls.filter((c) => c.method === 'aria2.addUri').length - 1);
   }
@@ -2637,7 +2639,7 @@ describe('FileEngine headers (A3)', () => {
     expect('user-agent' in second).toBe(false);
 
     // The same job stopped and started again with other headers.
-    const job = fileJob({ id: 'job-again', fileName: 'z.zip' });
+    const job = fileJob({ ...wholeFile, id: 'job-again', fileName: 'z.zip' });
     rpc.script(active(10, 100, 5));
     engine.start(job, withExtras(extrasOf(REFERER, null)));
     await waitFor(() => rpc.calls.filter((c) => c.method === 'aria2.addUri').length === 3);
@@ -2653,7 +2655,7 @@ describe('FileEngine headers (A3)', () => {
   it('keeps the other options of the call (dir, out, the limit) when headers are given', async () => {
     writeFileSync(join(dir, 'x.zip'), 'finished');
     rpc.script(complete(100));
-    engine.start(fileJob(), { ...withExtras(extrasOf(REFERER, UA)), rateLimitBytes: 307200 });
+    engine.start(fileJob(wholeFile), { ...withExtras(extrasOf(REFERER, UA)), rateLimitBytes: 307200 });
     await waitFor(ended);
     expect(addUriOptions()).toEqual({ dir, out: 'x.zip', 'max-download-limit': '307200', referer: REFERER, 'user-agent': UA });
   });
@@ -2703,7 +2705,8 @@ describe('aria2 stored folder', () => {
     try {
       engine.start(job, ctx);
       await waitFor(ended);
-      expect(lookup.mock.calls).toEqual([[join(resolved, 'x.zip')], [join(resolved, 'x.zip.aria2')]]);
+      expect(lookup.mock.calls).toEqual(
+        ['x.zip', 'x.zip.aria2', 'x.zip.aria2', 'x.zip'].map(leaf => [join(resolved, leaf)]));
       expect(read.mock.calls).toEqual([[resolved]]);
       expect(ended()).toMatchObject({ type: 'error', reason: 'finished without a file' });
     } finally { read.mockReset(); lookup.mockReset(); }
