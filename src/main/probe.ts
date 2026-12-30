@@ -4,6 +4,7 @@ import { StringDecoder } from 'node:string_decoder';
 import type { WireCookie } from '../shared/protocol';
 import type { ProbeResult } from '../shared/types';
 import type { Exe } from './engines/media';
+import type { HandoffHttp } from './handoffHttp';
 import { killTree } from './killTree';
 import type { CookieFiles } from './logins/cookieFile';
 import { cookieHeader, cookiesFor } from './logins/cookiesFor';
@@ -61,10 +62,15 @@ export interface ProbeOptions {
   spawn?: SpawnFn;
   /**
    * A4 Y19: asked once about the plain-file request's final URL (`res.url`, or the request url when the fetch gives
-   * none); `false` rejects with UNREACHABLE, so no job is made. The redirect target has already received the request.
-   * Absent: nothing is checked.
+   * none); `false` rejects with UNREACHABLE, so no job is made. With `net`, its presence also means that every address
+   * must be public, the link's own included. Absent: the final URL is not checked here (`net` still checks its hops).
    */
   acceptFinalUrl?: (url: string) => boolean;
+  /**
+   * Browser hand-offs only: sends the plain-file request one hop at a time, so each redirect is checked before it is
+   * followed. Once a hop was public, every later one must be. Absent (a pasted link): `fetchImpl` sends it.
+   */
+  net?: HandoffHttp;
   /**
    * A5 C12: a probe given the hand-off's one-shot cookies (pass 2). `chain`: yt-dlp with a cookie file, then the file
    * probe with a per-hop `Cookie` header when yt-dlp hands over; `fileOnly`: the file probe alone, no yt-dlp process.
@@ -465,12 +471,23 @@ function fileNameFrom(disposition: string | null, url: string): string {
 const REDIRECTS: ReadonlySet<number> = new Set([301, 302, 303, 307, 308]);
 /** A5 C16: the most redirects the manual loop follows; one more is UNREACHABLE. */
 const MAX_REDIRECTS = 10;
+/** The longest the plain-file request takes, every hop included (ms). */
+const FILE_MS = 20_000;
+
+/** An unescaped address arrives as latin1 characters. Bytes that are UTF-8 are read so; any others stay as they came. */
+function headerText(value: string): string {
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(Buffer.from(value, 'latin1'));
+  } catch {
+    return value;
+  }
+}
 
 /** A5 C16: the next hop of a redirect: `location` resolved against the hop URL, http(s) with no userinfo; else null. */
 function nextHop(location: string, from: string): string | null {
   let next: URL;
   try {
-    next = new URL(location, from);
+    next = new URL(headerText(location), from);
   } catch {
     return null;
   }
@@ -479,8 +496,11 @@ function nextHop(location: string, from: string): string | null {
   return next.href;
 }
 
+/** What the plain-file probe reads of an answer. */
+type FileAnswer = Pick<Response, 'status' | 'headers'> & Partial<Pick<Response, 'url' | 'redirected' | 'body'>>;
+
 interface FileResponse {
-  res: Response;
+  res: FileAnswer;
   finalUrl: string;
 }
 
@@ -491,7 +511,8 @@ interface FileResponse {
  * With `cookies` (A5 C16) redirects are followed by hand, at most MAX_REDIRECTS: each hop sends only the cookies a
  * browser would send to that hop's URL (`Cookie` omitted when none), with the same Range, Referer and User-Agent; each
  * hop's body is cancelled; a `Location` that is not http(s) or holds userinfo is UNREACHABLE. The 20 s limit covers
- * every hop; the final hop's URL is the one checked and named. Without cookies the fetch follows redirects itself.
+ * every hop; the final hop's URL is the one checked and named. With `net` the same loop runs, with or without cookies,
+ * and `net` sends each hop. With neither, the fetch follows redirects itself.
  */
 async function requestFile(
   url: string,
@@ -500,12 +521,15 @@ async function requestFile(
   signal: AbortSignal | undefined,
   acceptFinalUrl: ((url: string) => boolean) | undefined,
   cookies: readonly WireCookie[] | null,
+  net: HandoffHttp | undefined,
 ): Promise<FileResponse> {
-  let res: Response;
-  /** The URL of the last request made with cookies (the manual loop's final hop). */
+  let res: FileAnswer;
+  /** The URL of the manual loop's last request. */
   let hopUrl = url;
   const abort = new AbortController();
-  const timer = setTimeout(() => abort.abort(), 20000);
+  /** The manual loop's limit also holds by the clock, when a busy process delivers the timer late. */
+  const deadlineAt = performance.now() + FILE_MS;
+  const timer = setTimeout(() => abort.abort(), FILE_MS);
   const onAbort = (): void => abort.abort();
   if (signal?.aborted) abort.abort();
   else signal?.addEventListener('abort', onAbort, { once: true });
@@ -513,15 +537,22 @@ async function requestFile(
   if (headers.referer !== null) sent['Referer'] = headers.referer;
   if (headers.userAgent !== null) sent['User-Agent'] = headers.userAgent;
   try {
-    if (cookies === null) {
+    if (cookies === null && net === undefined) {
       res = await fetchImpl(url, { headers: sent, redirect: 'follow', signal: abort.signal });
     } else {
       let redirects = 0;
+      let publicOnly = acceptFinalUrl !== undefined;
       for (;;) {
         const hop: Record<string, string> = { ...sent };
-        const cookie = cookieHeader(cookiesFor(hopUrl, cookies));
+        const cookie = cookies === null ? null : cookieHeader(cookiesFor(hopUrl, cookies));
         if (cookie !== null) hop['Cookie'] = cookie;
-        res = await fetchImpl(hopUrl, { headers: hop, redirect: 'manual', signal: abort.signal });
+        if (net === undefined) res = await fetchImpl(hopUrl, { headers: hop, redirect: 'manual', signal: abort.signal });
+        else {
+          const answer = await net.request(hopUrl, { headers: hop, signal: abort.signal, deadlineAt, publicOnly });
+          if (!answer.internal) publicOnly = true;
+          res = answer;
+        }
+        if (performance.now() >= deadlineAt) throw new ProbeError(UNREACHABLE, true);
         const location = REDIRECTS.has(res.status) ? res.headers.get('location') : null;
         if (location === null) break;
         void res.body?.cancel().catch(() => undefined);
@@ -541,8 +572,8 @@ async function requestFile(
   // Only the headers are needed; do not pull a whole file from a server that ignored the range.
   void res.body?.cancel().catch(() => undefined);
 
-  // Y19: the same expression as the file name below; an injected fetch gives ''. With cookies: the final hop's URL.
-  const finalUrl = cookies === null ? res.url || url : hopUrl;
+  // Y19: the same expression as the file name below; an injected fetch gives ''. After the manual loop: the final hop's URL.
+  const finalUrl = cookies === null && net === undefined ? res.url || url : hopUrl;
   if (acceptFinalUrl !== undefined && !acceptFinalUrl(finalUrl)) throw new ProbeError(UNREACHABLE, true);
 
   if (res.status !== 200 && res.status !== 206) throw new ProbeError(serverAnswered(res.status), true);
@@ -600,7 +631,11 @@ export async function probeUrl(
 ): Promise<ProbeResult> {
   const headers = sendableHeaders(opts.headers ?? null);
   const cookies = opts.signIn?.cookies ?? null;
-  const request = () => requestFile(url, fetchImpl, headers, opts.signal, opts.acceptFinalUrl, cookies);
+  const request = () => requestFile(url, fetchImpl, headers, opts.signal, opts.acceptFinalUrl, cookies, opts.net);
+  // A page chose this link: nothing is started on an address only this PC or its network can reach.
+  if (opts.net !== undefined && opts.acceptFinalUrl !== undefined && !(await opts.net.mayStart(url, opts.signal))) {
+    throw new ProbeError(UNREACHABLE);
+  }
   // C16: the file probe was the tool that failed on pass 1, so pass 2 tries it alone, with no yt-dlp process.
   if (opts.signIn?.tools === 'fileOnly') return fileResult(await request());
 

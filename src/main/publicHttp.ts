@@ -21,7 +21,8 @@ for (const [network, prefix] of [
   ['2001::', 23], ['2001:db8::', 32], ['2002::', 16], ['2620:4f:8000::', 48], ['3fff::', 20],
 ] as const) deniedV6.addSubnet(network, prefix, 'ipv6');
 
-function allowed(address: string): boolean {
+/** A globally reachable unicast address. */
+export function isPublicAddress(address: string): boolean {
   if (isIP(address) === 4) return !deniedV4.check(address);
   return isIP(address) === 6 && !address.includes('%') &&
     unicast.check(address, 'ipv6') && !deniedV6.check(address, 'ipv6');
@@ -41,7 +42,7 @@ export function publicUrl(raw: string, base?: string): URL {
   url.hash = '';
   const host = hostname(url);
   if (isIP(host)) {
-    if (!allowed(host)) throw refused();
+    if (!isPublicAddress(host)) throw refused();
   } else if (!host.includes('.') || host.length > 253 ||
       host.split('.').some(label => !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/u.test(label)) ||
       /\.(?:local|localhost|internal|arpa|onion|lan|localdomain|home|corp|invalid|test|example)$/u.test(host)) {
@@ -55,7 +56,7 @@ export async function publicAddress(url: URL, signal: AbortSignal): Promise<stri
   const host = hostname(url);
   if (signal.aborted) throw refused();
   if (isIP(host)) {
-    if (!allowed(host)) throw refused();
+    if (!isPublicAddress(host)) throw refused();
     return host;
   }
   let cancel!: () => void;
@@ -63,7 +64,7 @@ export async function publicAddress(url: URL, signal: AbortSignal): Promise<stri
   signal.addEventListener('abort', cancel, { once: true });
   try {
     const answers = await Promise.race([lookup(host + '.', { all: true }), aborted]);
-    if (!answers.length || answers.some(a => !allowed(a.address))) throw refused();
+    if (!answers.length || answers.some(a => !isPublicAddress(a.address))) throw refused();
     // Prefer IPv4 on machines with partial IPv6 connectivity.
     return (answers.find(a => isIP(a.address) === 4) ?? answers[0]!).address;
   } catch {
@@ -114,7 +115,7 @@ function getPinned(url: URL, address: string, options: PublicGetOptions, deadlin
     req.once('socket', socket => {
       socket.once(secure ? 'secureConnect' : 'connect', () => {
         const peer = socket.remoteAddress;
-        if (deadline.aborted || !peer || !allowed(peer)) return fail();
+        if (deadline.aborted || !peer || !isPublicAddress(peer)) return fail();
         const family = isIP(address) === 4 ? 'ipv4' : 'ipv6';
         if (isIP(peer) !== isIP(address) || new SocketAddress({ address, family }).address !==
             new SocketAddress({ address: peer, family }).address) return fail();

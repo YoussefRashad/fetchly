@@ -24,7 +24,8 @@ function trigger(e: ProbeError): ProbeSignIn['tools'] | null {
  * Pass 1, then pass 2 when C12 allows it. `cookies` is read at most once, and only when pass 2 is attempted; an
  * aborted signal, a failure that is not a ProbeError, a failure no trigger matches, and no cookies (null or empty) each
  * rethrow the pass-1 failure unchanged. Pass 2's own failure is rethrown unchanged; its playlist is refused with
- * ProbeError(PLAYLIST_SIGN_IN). A synchronous throw from `probe` becomes a rejection.
+ * ProbeError(PLAYLIST_SIGN_IN). A synchronous throw from `probe` becomes a rejection. `accept`, when given, goes to
+ * both passes.
  */
 export async function runPasses(
   probe: ResolverDeps['probe'],
@@ -32,10 +33,11 @@ export async function runPasses(
   headers: ProbeHeaders,
   cookies: () => readonly WireCookie[] | null,
   signal: AbortSignal,
+  accept?: (u: string) => boolean,
 ): Promise<{ probe: ProbeResult; pass: 1 | 2 }> {
   let first: ProbeResult;
   try {
-    first = await probe(url, headers, signal);
+    first = await (accept === undefined ? probe(url, headers, signal) : probe(url, headers, signal, accept));
   } catch (e) {
     if (signal.aborted) throw e;
     if (!(e instanceof ProbeError)) throw e;
@@ -43,7 +45,7 @@ export async function runPasses(
     if (tools === null) throw e;
     const held = cookies();
     if (held === null || held.length === 0) throw e;
-    const second = await probe(url, headers, signal, undefined, { cookies: held, tools });
+    const second = await probe(url, headers, signal, accept, { cookies: held, tools });
     if (second.kind === 'playlist') throw new ProbeError(PLAYLIST_SIGN_IN);
     return { probe: second, pass: 2 };
   }

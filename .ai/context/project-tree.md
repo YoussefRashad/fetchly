@@ -40,6 +40,7 @@ extension --HTTP POST 127.0.0.1:<port>--> main (local server)
 | `ytdlp/args.ts`, `ytdlp/parse.ts` | yt-dlp argument building and output parsing |
 | `probe.ts` | URL validation and "what is this link" probe (takes the hand-off's Referer and User-Agent; a timeout, cap or abort ends it by a tree kill); `ProbeError`, built only from an `AppReason` or a `ToolReason`; re-exports the probe's reason texts, `serverAnswered` and `isAppReason`, which live in `appReason.ts` |
 | `appReason.ts` | X19: every fixed reason text (one `as const` table, `TEXTS`), exported as the branded `AppReason`; `isAppReason`, the allowlist of the hand-off's `probe_failed` message, built once from that table; `serverAnswered`; `toolReason`, which marks a text that may be a tool's own line (`ToolReason`). Imports nothing from the project |
+| `handoffHttp.ts` | ⚠ Address checks and the one-hop file request of a browser hand-off |
 | `fallback.ts` | ⚠ Candidate host checks and ranking, page and candidate resolution, shared button deadline and outcome precedence |
 | `handoff.ts` | ⚠ The hand-off slot (one browser hand-off at a time, resolver to dialog) and the result table the extension polls |
 | `logins/passes.ts` | Selects the second probe pass and refuses playlists that need one-shot sign-in |

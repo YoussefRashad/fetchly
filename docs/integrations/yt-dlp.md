@@ -119,9 +119,12 @@ last. Ties keep the extension's order.
   only for a file candidate. A playlist result or a manifest that probes as a plain file is skipped.
   Candidate media takes the tab title when available. A file keeps the name from the file probe.
 - In the frozen A4 measurements (PA4-5/6, yt-dlp 2026.10.26), yt-dlp followed a redirect to loopback
-  and requested a variant on another loopback port while reading a master playlist. The Range probe
-  saw the final URL after redirects. Its final-host check can refuse a file job only after the request
-  reaches that host. Downloads can follow redirects again. aria2's download redirects were not measured.
+  and requested a variant on another loopback port while reading a master playlist. Fetchly's
+  own Range probe now checks each redirect before following it. The first address of a candidate, and of a menu link from a
+  public page on another host or port, is checked before yt-dlp starts (`src/main/handoffHttp.ts`). If that lookup
+  fails or takes over 5 s, yt-dlp starts anyway. The Range probe looks the name up again for each hop, within its own
+  20 s for all hops, and fails if a lookup fails. yt-dlp's own redirects are not checked, and downloads can follow
+  redirects again. aria2's download redirects were not measured.
 - yt-dlp included the decoded file stem in error lines, and the whole URL for an unsupported page.
   The classifier reads those lines. A failing name can therefore look protected or login-gated.
   Candidate login is an ordinary miss. If every considered candidate looks protected, the button
