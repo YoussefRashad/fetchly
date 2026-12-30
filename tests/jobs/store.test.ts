@@ -35,6 +35,31 @@ vi.mock('node:fs', async importOriginal => {
   };
 });
 
+describe('a profile saved by v0.1.0-beta.1', () => {
+  // Written once by that release's own Store, never by hand.
+  const saved = (name: string): string => readFileSync(join(__dirname, '..', 'fixtures', name), 'utf8');
+
+  it('loads every download and setting, and stays the same after a save', () => {
+    writeFileSync(join(dir, 'jobs.json'), saved('jobs-beta1.json'));
+    writeFileSync(join(dir, 'settings.json'), saved('settings-beta1.json'));
+    const store = new Store(dir, DOWNLOADS);
+    const loaded = store.load();
+    const before = JSON.parse(saved('jobs-beta1.json')) as { jobs: Record<string, unknown>[]; groups: Group[] };
+    expect(loaded.recoveredCorrupt).toBeNull();
+    expect(loaded.snapshot.groups).toEqual(before.groups);
+    // Only the job saved while running changes: it comes back paused, with its byte counts.
+    expect(loaded.snapshot.jobs).toEqual(before.jobs.map(job =>
+      job['id'] === 'running-file' ? { ...job, state: 'paused', interrupted: true } : job));
+    expect(loaded.settings).toEqual({
+      ...JSON.parse(saved('settings-beta1.json')) as object, folderRules: [], speedWindow: null, startWindow: null,
+    });
+    store.saveSnapshot(loaded.snapshot);
+    store.saveSettings(loaded.settings);
+    expect(new Store(dir, DOWNLOADS).load()).toEqual(loaded);
+    expect(readdirSync(dir).sort()).toEqual(['jobs.json', 'settings.json']);
+  });
+});
+
 describe('Store', () => {
   it.each(['read', 'rename'])('refuses to start with an empty queue after a failed %s', operation => {
     const p = join(dir, 'jobs.json');

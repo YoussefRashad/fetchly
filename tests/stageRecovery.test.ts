@@ -196,6 +196,28 @@ describe('staged transfer recovery', () => {
     expect(readFileSync(target, 'utf8')).toBe('first');
   });
 
+  it('refuses a new stage while the journal cannot be written, then recovers without a restart', () => {
+    const { base, book, stage, open } = setup();
+    const dir = join(base, '.fetchly-abcdefghijklmnop');
+    mkdirSync(dir);
+    writeFileSync(join(dir, 'payload.part'), 'next');
+    const next = { dir, directory: lstatSync(dir, { bigint: true }), payload: lstatSync(join(dir, 'payload.part'), { bigint: true }) };
+    const locked = vi.spyOn(fs, 'renameSync').mockImplementation(() => { throw Error('busy'); });
+    try {
+      expect(() => book.change('next', next, 'started', 'other.mp4')).toThrow();
+      expect(() => book.change('id', stage, 'complete')).toThrow();
+      expect(book.status()).toBe('unavailable');
+    } finally { locked.mockRestore(); }
+    book.change('next', next, 'started', 'other.mp4');
+    expect(book.status()).toBe('available');
+    const items = (JSON.parse(readFileSync(join(base, 'data', 'stages.json'), 'utf8')) as { items: { id: string; bytes: string | null }[] }).items;
+    // The completion recorded during the failure is written with the next change.
+    expect(items.map(({ id, bytes }) => [id, bytes])).toEqual([['id', '5'], ['next', null]]);
+    const after = open();
+    after.ready(true);
+    expect(after.status()).toBe('available');
+  });
+
   it('leaves malformed journals and payloads untouched', async () => {
     const { data, file, open, stage } = setup();
     const path = join(data, 'stages.json');

@@ -53,7 +53,7 @@ beforeEach(() => {
   vi.mocked(rmSync).mockImplementation(p => { contents.delete(pathOf(String(p))); });
 });
 
-function fixture(kind: 'printed' | 'scan' | 'signed' | 'aria2', state: Job['state']) {
+function fixture(kind: 'printed' | 'scan' | 'signed' | 'aria2', state: Job['state'], over: Partial<Job> = {}) {
   const rpc = new FakeAria2();
   rpc.script(complete(10));
   const file = new FileEngine(rpc);
@@ -65,7 +65,7 @@ function fixture(kind: 'printed' | 'scan' | 'signed' | 'aria2', state: Job['stat
   const plain = kind === 'signed' || kind === 'aria2';
   const job = makeJob({
     dir, state, sourceHeight: 720, baseName: plain ? null : 'LONGNA~1', oneShotLogin: kind === 'signed',
-    kind: plain ? 'file' : 'media', quality: plain ? null : { kind: 'best' }, fileName: plain || state === 'done' ? leaf : null,
+    kind: plain ? 'file' : 'media', quality: plain ? null : { kind: 'best' }, fileName: plain || state === 'done' ? leaf : null, ...over,
   });
   const mark = vi.fn();
   const store = new Store(dir, dir);
@@ -142,6 +142,39 @@ describe('aria2 resume', () => {
     aliases.set(leaf, listed);
     aliases.set(leaf + '.aria2', listed + '.aria2');
     const { queue, job, rpc } = fixture('aria2', 'paused');
+    await queue.job(job.id, 'resume');
+    await waitFor(() => queue.snapshot().jobs[0]?.state === 'done');
+    expect(rpc.methods()).toContain('aria2.addUri');
+  });
+});
+
+describe('a resumable download whose name was taken while it waited', () => {
+  // The listed payload is 10 bytes long in these tests.
+  it.each([
+    ['shorter than the download', { bytesDone: 0, bytesTotal: 100 }],
+    ['longer than the download', { bytesDone: 0, bytesTotal: 5 }],
+    ['in place of a removed partial', { bytesDone: 40, bytesTotal: 100 }],
+    ['when the size was never known', { bytesDone: 0, bytesTotal: null }],
+  ])('never hands aria2 a file %s, and Cancel keeps it', async (_, bytes) => {
+    contents.set(leaf, 1n);
+    const { queue, job, mark, rpc } = fixture('aria2', 'paused', bytes);
+    await queue.job(job.id, 'resume');
+    expect(queue.snapshot().jobs[0]).toMatchObject({ state: 'failed', attempts: 0, reason: 'file already exists' });
+    expect(rpc.calls).toEqual([]);
+    expect(mark).not.toHaveBeenCalled();
+    expect((await queue.job(job.id, 'cancel')).ok).toBe(true);
+    expect([...contents]).toEqual([[leaf, 1n]]);
+    expect(rmSync).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['its control file is present', { bytesDone: 0, bytesTotal: 100 }, true],
+    ['it finished just before the pause', { bytesDone: 4, bytesTotal: 10 }, false],
+    ['it has progress but no known size', { bytesDone: 4, bytesTotal: null }, false],
+  ])('still resumes when %s', async (_, bytes, controlled) => {
+    contents.set(leaf, 1n);
+    if (controlled) contents.set(leaf + '.aria2', 2n);
+    const { queue, job, rpc } = fixture('aria2', 'paused', bytes);
     await queue.job(job.id, 'resume');
     await waitFor(() => queue.snapshot().jobs[0]?.state === 'done');
     expect(rpc.methods()).toContain('aria2.addUri');

@@ -513,11 +513,13 @@ describe('FileEngine', () => {
     });
 
     it.each(['add', 'missing gid', 'transport', 'attach'])('suppresses automatic retry after a journalled loss at %s', async point => {
-      let alive = point !== 'add';
+      let alive = true;
       const changed = vi.fn();
       engine = makeEngine({ daemonAlive: () => alive, stageChanged: changed });
       rpc.failAddUri = point === 'add' || point === 'missing gid';
       engine.start(job, ctx);
+      // The daemon dies while the add request is on its way.
+      if (point === 'add') alive = false;
       writeFileSync(output(), 'partial');
       try {
         if (point !== 'add') {
@@ -531,6 +533,19 @@ describe('FileEngine', () => {
         expect(readFileSync(output(), 'utf8')).toBe('partial');
         expect(changed.mock.calls.map(([, , state]) => state)).toEqual(['started', 'recover']);
       } finally { await engine.stop(job.id); }
+    });
+
+    it('keeps queued downloads retryable and makes no stage when the daemon is already gone', () => {
+      const changed = vi.fn();
+      engine = makeEngine({ daemonAlive: () => false, stageChanged: changed });
+      const waitingJobs = [job, fileJob({ id: 'second', resumable: false, fileName: 'y.zip' })];
+      for (const next of waitingJobs) engine.start(next, ctx);
+      expect(errorsOf()).toEqual(waitingJobs.map(({ id }) => ({
+        jobId: id, type: 'error', outcome: 'failed', reason: 'the download service is not running', retryable: true,
+      })));
+      expect(changed).not.toHaveBeenCalled();
+      expect(rpc.calls).toEqual([]);
+      expect(readdirSync(dir)).toEqual([]);
     });
 
     it.each(['daemon lost', 'inconsistent counters', 'occupied', 'link failure'])('retains recovery identity after %s', async reason => {

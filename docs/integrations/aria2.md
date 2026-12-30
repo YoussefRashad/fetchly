@@ -72,6 +72,10 @@ marks only a verified completion with the download's source URL.
   from zero in a fresh directory. A confirmed failure or removal allows cleanup of the matching stage.
   A locked control file keeps the payload too. Stop retries locked cleanup for up to half a second, then
   another start or Cancel can retry it. Cleanup never recursively removes directories.
+- Before a resumable transfer starts, a file at its name without a `.aria2` control file must match the known
+  size, or the job must have progress when no size is known. Otherwise the job fails with "file already
+  exists". aria2 runs with `--continue`, so it would write over a shorter file that someone else saved there.
+- If the daemon is already gone, a non-resumable attempt fails as retryable before a stage is made.
 - A daemon exit or lost result can leave an already complete payload in a stage. Fetchly preserves it when
   completion is uncertain. A status refusal alone does not release a staged writer. A recovered attempt
   blocks a new stage for that job until reviewed. A late answer from an old attempt cannot publish or

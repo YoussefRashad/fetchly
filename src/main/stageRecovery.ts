@@ -53,7 +53,10 @@ export function stageRecovery(data: string, notify: () => void, reserved: (path:
   const log = path.join(data, 'stages.json');
   const entries = new Map<string, Item>();
   const active = new Set<string>();
+  /** The log could not be read at start. It is never written over. */
   let unavailable = false;
+  /** The last write failed. The next change writes every entry again. */
+  let unsaved = false;
   let enabled = false;
   let reviewing = false;
   try {
@@ -76,8 +79,9 @@ export function stageRecovery(data: string, notify: () => void, reserved: (path:
       const temp = lookup(log + '.tmp');
       if (temp && (!temp.isFile() || temp.nlink !== 1n)) throw failed();
       writeAtomic(data, log, json);
+      unsaved = false;
     } catch {
-      unavailable = true;
+      unsaved = true;
       throw failed();
     }
   }
@@ -143,7 +147,7 @@ export function stageRecovery(data: string, notify: () => void, reserved: (path:
   }
 
   function status() {
-    if (unavailable || (!enabled && entries.size)) return 'unavailable' as const;
+    if (unavailable || unsaved || (!enabled && entries.size)) return 'unavailable' as const;
     if ([...entries.keys()].some(dir => !active.has(dir))) return 'available' as const;
     return undefined;
   }

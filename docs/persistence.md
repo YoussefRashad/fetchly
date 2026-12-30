@@ -14,6 +14,7 @@ can also record its new leaf name. There are no source URLs, headers or cookies 
 
 The main process writes the journal atomically. It accepts at most 2048 entries and 4 MiB.
 An invalid or unreadable journal blocks new staged attempts and recovery without resetting the file.
+A failed write refuses the attempt that needed it. The next change writes every entry again, without a restart.
 On restart, review waits for the automatic process check and a wired queue. A manual confirmation
 for resuming jobs does not authorize recovery. Check folder access and restart if the check failed.
 The review uses native prompts and never sends paths to the renderer. Removing a job does not

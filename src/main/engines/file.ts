@@ -302,6 +302,22 @@ function canWriteOutput(dir: string, fileName: string): boolean {
   return true;
 }
 
+/**
+ * aria2 runs with --continue, so it would write over a shorter file someone else saved under this name.
+ * It creates its control file together with the payload and drops it only when the transfer is complete.
+ */
+function occupiedByOther(job: Job, target: string): boolean {
+  if (!absent(target + '.aria2')) return false;
+  let size: number;
+  try {
+    size = lstatSync(target).size;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException | null)?.code !== 'ENOENT';
+  }
+  // Finished just before a pause or a crash: nothing is left to write.
+  return job.bytesTotal === null ? job.bytesDone === 0 : size !== job.bytesTotal;
+}
+
 export class FileEngine implements Engine {
   private readonly tracked = new Map<string, Tracked>();
   private readonly listeners: EngineListener[] = [];
@@ -340,7 +356,17 @@ export class FileEngine implements Engine {
       return;
     }
     let stage: Stage | null = null;
-    if (!job.resumable) {
+    if (job.resumable) {
+      if (occupiedByOther(job, win32.join(dir, job.fileName))) {
+        this.emit({ jobId, type: 'error', outcome: 'failed', reason: 'file already exists', retryable: false });
+        return;
+      }
+    } else {
+      // Without a daemon nothing can be written, so there is no staged file to keep for review.
+      if (!this.daemonAlive()) {
+        this.emit({ jobId, type: 'error', outcome: 'failed', reason: SERVICE_NOT_RUNNING, retryable: true });
+        return;
+      }
       this.retryCleanup(jobId);
       const target = win32.join(dir, job.fileName);
       if (!absent(target) || !absent(target + '.aria2')) {
