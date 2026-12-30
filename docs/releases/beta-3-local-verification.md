@@ -1,6 +1,6 @@
 # Beta 3 local integration verification
 
-This Windows x64 preview combines the changes in [PR 24](https://github.com/YoussefRashad/fetchly/pull/24) at `87fa028`, [PR 25](https://github.com/YoussefRashad/fetchly/pull/25) at `e79aaa8`, the [local audit repairs](../security/scan-report-2026-12-25.md) and review follow-ups. The base was `bc5f621`. This record describes local checks performed before the integration commit. Neither PR in isolation identifies this build.
+This Windows x64 preview combines the changes in [PR 24](https://github.com/YoussefRashad/fetchly/pull/24) at `87fa028`, [PR 25](https://github.com/YoussefRashad/fetchly/pull/25) at `e79aaa8`, the local audit repairs and review follow-ups. The base was `bc5f621`. This record describes local checks performed before the integration commit. Neither PR in isolation identifies this build.
 
 ## Changes verified
 

@@ -66,8 +66,7 @@ All test launchers stopped.
 
 ## Audit follow-up
 
-These earlier results apply to the previous audit build. Refer to the
-[19-item repair matrix](../security/scan-report-2026-12-25.md#remediation-follow-up).
+These earlier results apply to the previous audit build.
 The original review, manual acceptance items and release approval remain separate.
 
 - Windows Node 22.23.5 and 24.22.1 passed type checking, lint, desktop build, Full and Store
