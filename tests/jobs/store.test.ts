@@ -55,6 +55,9 @@ describe('a profile saved by v0.1.0-beta.1', () => {
     });
     store.saveSnapshot(loaded.snapshot);
     store.saveSettings(loaded.settings);
+    // Really written: the job that was running is now stored as paused, and the new settings are there.
+    expect(readFileSync(join(dir, 'jobs.json'), 'utf8')).not.toContain('"downloading"');
+    expect(readFileSync(join(dir, 'settings.json'), 'utf8')).toContain('"folderRules"');
     expect(new Store(dir, DOWNLOADS).load()).toEqual(loaded);
     expect(readdirSync(dir).sort()).toEqual(['jobs.json', 'settings.json']);
   });

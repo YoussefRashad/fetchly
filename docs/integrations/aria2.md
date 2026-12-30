@@ -78,7 +78,9 @@ marks only a verified completion with the download's source URL.
 - The daemon runs with `--continue`, which writes over a shorter file without a control file. Every resumable add
   except the exact-size case sets `continue=false`, so a file saved while aria2 waits for the server is kept too.
 - Known limit: a file of the same size or smaller that replaces a paused partial while its `.aria2` file stays is
-  taken for the partial. Telling them apart needs a file identity stored in the job.
+  taken for the partial. So is a file of exactly the known size once the job had progress. Telling them apart needs
+  a file identity stored in the job. If aria2 crashes while it still reserves disk space for a large file, the
+  unfinished file has no `.aria2` file: it is refused and Cancel leaves it, because its content cannot be trusted.
 - If the daemon is already gone, a non-resumable attempt fails as retryable before a stage is made.
 - A daemon exit or lost result can leave an already complete payload in a stage. Fetchly preserves it when
   completion is uncertain. A status refusal alone does not release a staged writer. A recovered attempt
@@ -99,8 +101,9 @@ before removing any old files. A file's size alone does not prove that the downl
 
 ## Stop
 
-Pause runs `forcePause`, then `remove`. A refused removal of a staged transfer can mean completion won
-the race. Fetchly requests the final status and resumes monitoring if the outcome is still unknown. A proven
+Pause runs `forcePause`, then `remove`. A refused removal can mean completion won the race. For a resumable
+transfer Fetchly asks for the final status: a completion is reported as done, anything else confirms the stop. For a
+staged transfer, Fetchly requests the final status and resumes monitoring if the outcome is still unknown. A proven
 completion wins over a simultaneous Pause or Cancel. During Quit the queue still marks and saves such a
 completion, even after it has saved the interrupted snapshot. The daemon receives `aria2.shutdown`, then
 `child.kill()`, within the 5 s quit budget.

@@ -55,8 +55,6 @@ export function stageRecovery(data: string, notify: () => void, reserved: (path:
   const active = new Set<string>();
   /** The log could not be read at start. It is never written over. */
   let unavailable = false;
-  /** The last write failed. The next change writes every entry again. */
-  let unsaved = false;
   let enabled = false;
   let reviewing = false;
   try {
@@ -79,12 +77,8 @@ export function stageRecovery(data: string, notify: () => void, reserved: (path:
       const temp = lookup(log + '.tmp');
       if (temp && (!temp.isFile() || temp.nlink !== 1n)) throw failed();
       writeAtomic(data, log, json);
-      if (unsaved) {
-        unsaved = false;
-        notify();
-      }
     } catch {
-      unsaved = true;
+      // The entries stay in memory, so the next write saves this change too.
       throw failed();
     }
   }
@@ -151,9 +145,8 @@ export function stageRecovery(data: string, notify: () => void, reserved: (path:
 
   function status() {
     if (unavailable || (!enabled && entries.size)) return 'unavailable' as const;
-    // A kept file can be reviewed even if its last record was not saved: the review writes the journal again.
     if ([...entries.keys()].some(dir => !active.has(dir))) return 'available' as const;
-    return unsaved ? 'unavailable' as const : undefined;
+    return undefined;
   }
 
   async function review(ask: (entry: RecoveryOffer) => Promise<Choice>, id?: string) {

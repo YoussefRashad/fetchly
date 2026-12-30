@@ -2648,7 +2648,7 @@ describe('FileEngine headers (A3)', () => {
     rpc.script(complete(100));
     engine.start(job, withExtras(extrasOf(null, UA)));
     await waitFor(() => rpc.calls.filter((c) => c.method === 'aria2.addUri').length === 4);
-    expect(Object.keys(addUriOptions(2)).sort()).toEqual(['dir', 'max-download-limit', 'out', 'referer']);
+    expect(Object.keys(addUriOptions(2)).sort()).toEqual(['continue', 'dir', 'max-download-limit', 'out', 'referer']);
     expect(Object.keys(addUriOptions(3)).sort()).toEqual(['dir', 'max-download-limit', 'out', 'user-agent']);
   });
 

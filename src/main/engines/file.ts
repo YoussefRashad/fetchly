@@ -58,11 +58,12 @@ export interface FileEngineOptions {
   daemonAlive?: () => boolean;
 }
 
+const NAME_TAKEN = 'file already exists';
 /** aria2 exit/error codes that retrying cannot fix, with the reason shown to the user. */
 const FINAL_ERRORS: Record<string, string> = {
   '3': 'file not found on server',
   '9': 'disk full',
-  '13': 'file already exists',
+  '13': NAME_TAKEN,
   '15': 'cannot write to folder',
   '16': 'cannot write to folder',
   '17': 'cannot write to folder',
@@ -261,7 +262,7 @@ async function publish(stage: Stage, dir: string, name: string, done: unknown, t
     }
     stage.verified = current;
     const free = () => absent(target) && absent(target + '.aria2');
-    if (!free()) return 'file already exists';
+    if (!free()) return NAME_TAKEN;
     if (stage.move) {
       // The move consumes the payload that proves ownership of its sidecar.
       if (!dropControl(stage)) return CANNOT_WRITE;
@@ -274,7 +275,7 @@ async function publish(stage: Stage, dir: string, name: string, done: unknown, t
     if (finishedLeaf(dir, name) !== name) return 'finished without a file';
     return Number(size);
   } catch (error) {
-    return (error as NodeJS.ErrnoException | null)?.code === 'EEXIST' ? 'file already exists' : CANNOT_WRITE;
+    return (error as NodeJS.ErrnoException | null)?.code === 'EEXIST' ? NAME_TAKEN : CANNOT_WRITE;
   }
 }
 
@@ -304,24 +305,30 @@ function canWriteOutput(dir: string, fileName: string): boolean {
 
 /**
  * What is at a resumable download's name: nothing or our partial (`open`), our complete file (`whole`),
- * or a file someone else saved there (`taken`). aria2 creates its control file together with the payload
- * and drops it only when the transfer is complete.
+ * or a file someone else saved there (`taken`). While a transfer is unfinished aria2 keeps a control file
+ * beside the payload. The exception is a crash while it still reserves disk space: that payload holds no data.
  */
 function outputState(job: Job, target: string): 'open' | 'whole' | 'taken' {
-  let size: number;
   try {
-    size = lstatSync(target).size;
-  } catch (error) {
-    return (error as NodeJS.ErrnoException | null)?.code === 'ENOENT' ? 'open' : 'taken';
+    const size = sizeAt(target);
+    if (size === null) return 'open';
+    // A partial never exceeds the known total: a larger file replaced it, and its control file is stale.
+    if (sizeAt(target + '.aria2') !== null) return job.bytesTotal !== null && size > job.bytesTotal ? 'taken' : 'open';
+    // Finished just before a crash: nothing is left to write.
+    return job.bytesDone > 0 && size === job.bytesTotal ? 'whole' : 'taken';
+  } catch {
+    return 'taken';
   }
-  if (!absent(target + '.aria2')) return outgrown(job, size) ? 'taken' : 'open';
-  // Finished just before a pause or a crash: nothing is left to write.
-  return job.bytesDone > 0 && size === job.bytesTotal ? 'whole' : 'taken';
 }
 
-/** A partial never exceeds the known total, so a larger file replaced it and its control file is stale. */
-function outgrown(job: Job, size: number): boolean {
-  return job.bytesTotal !== null && size > job.bytesTotal;
+/** null when nothing is there. Any other failure throws: the caller must not take it for a free name. */
+function sizeAt(path: string): number | null {
+  try {
+    return lstatSync(path).size;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException | null)?.code === 'ENOENT') return null;
+    throw error;
+  }
 }
 
 export class FileEngine implements Engine {
@@ -366,7 +373,7 @@ export class FileEngine implements Engine {
     if (job.resumable) {
       output = outputState(job, win32.join(dir, job.fileName));
       if (output === 'taken') {
-        this.emit({ jobId, type: 'error', outcome: 'failed', reason: 'file already exists', retryable: false });
+        this.emit({ jobId, type: 'error', outcome: 'failed', reason: NAME_TAKEN, retryable: false });
         return;
       }
     } else {
@@ -378,7 +385,7 @@ export class FileEngine implements Engine {
       this.retryCleanup(jobId);
       const target = win32.join(dir, job.fileName);
       if (!absent(target) || !absent(target + '.aria2')) {
-        this.emit({ jobId, type: 'error', outcome: 'failed', reason: 'file already exists', retryable: false });
+        this.emit({ jobId, type: 'error', outcome: 'failed', reason: NAME_TAKEN, retryable: false });
         return;
       }
       try {
@@ -471,6 +478,8 @@ export class FileEngine implements Engine {
     // Leave partials behind if cleanup could delete another folder's files.
     if (!isFixedDir(job.dir)) return;
     if (job.fileName === null || !stableOutput(job.fileName)) return;
+    // This attempt never owned the name. Another program may be writing both files.
+    if (job.reason === NAME_TAKEN) return;
     let listed: string[];
     try {
       listed = readdirSync(job.dir);
@@ -575,14 +584,14 @@ export class FileEngine implements Engine {
       if (entry.released || entry.publishing) return;
       // A refused remove can mean the transfer completed between polls. Keep the stage and
       // resume polling for its final result. A dead daemon proves only that writing stopped.
-      if (!this.daemonAlive() || (!entry.stage && e instanceof Aria2RpcError)) return this.confirmStop(jobId, entry);
-      if (entry.stage && e instanceof Aria2RpcError) {
+      if (!this.daemonAlive()) return this.confirmStop(jobId, entry);
+      if (e instanceof Aria2RpcError) {
         const result = await entry.rpc.call('aria2.tellStatus', [gid, STATUS_KEYS]).catch(() => null);
         if (entry.released || entry.publishing) return;
-        if (isRecord(result)) {
-          if (result['status'] === 'complete') return this.completeStage(jobId, entry, entry.stage, result);
-          if (result['status'] === 'removed' || result['status'] === 'error') return this.confirmStop(jobId, entry, true);
-        }
+        const status = isRecord(result) ? result['status'] : null;
+        if (!entry.stage) return status === 'complete' ? this.completeInPlace(jobId, entry) : this.confirmStop(jobId, entry);
+        if (isRecord(result) && status === 'complete') return this.completeStage(jobId, entry, entry.stage, result);
+        if (status === 'removed' || status === 'error') return this.confirmStop(jobId, entry, true);
       }
       return this.rejectStop(jobId, entry);
     }
@@ -598,12 +607,26 @@ export class FileEngine implements Engine {
     const published = await publish(stage, entry.dir, entry.fileName, result['completedLength'], result['totalLength']);
     if (typeof published === 'number') void this.cleanup(jobId, stage);
     else this.report(jobId, stage, stillComplete(stage) ? 'complete' : 'recover');
+    this.settleCompleted(jobId, entry, typeof published === 'number'
+      ? { jobId, type: 'done', fileName: entry.fileName, actualHeight: null, finalBytes: published }
+      : { jobId, type: 'error', outcome: 'failed', reason: published, retryable: false });
+  }
+
+  /** The same for a resumable download, which is already at its final name. */
+  private completeInPlace(jobId: string, entry: Tracked): void {
+    void entry.rpc.call('aria2.removeDownloadResult', [entry.gid]).catch(() => undefined);
+    const fileName = finishedLeaf(entry.dir, entry.fileName);
+    this.settleCompleted(jobId, entry, fileName === null
+      ? { jobId, type: 'error', outcome: 'failed', reason: 'finished without a file', retryable: false }
+      : { jobId, type: 'done', fileName, actualHeight: null });
+  }
+
+  /** Emits the result first, then tells a pending stop that the transfer had already ended. */
+  private settleCompleted(jobId: string, entry: Tracked, result: EngineEvent): void {
     const settle = entry.settleStop;
     entry.stop = null;
     entry.settleStop = null;
-    this.finish(jobId, entry, typeof published === 'number'
-      ? { jobId, type: 'done', fileName: entry.fileName, actualHeight: null, finalBytes: published }
-      : { jobId, type: 'error', outcome: 'failed', reason: published, retryable: false });
+    this.finish(jobId, entry, result);
     settle?.(new Error(STOP_FAILED));
   }
 
@@ -743,13 +766,8 @@ export class FileEngine implements Engine {
         });
         return;
       }
-      case 'complete': {
-        void entry.rpc.call('aria2.removeDownloadResult', [entry.gid]).catch(() => undefined);
-        const fileName = finishedLeaf(entry.dir, entry.fileName);
-        return this.finish(jobId, entry, fileName === null
-          ? { jobId, type: 'error', outcome: 'failed', reason: 'finished without a file', retryable: false }
-          : { jobId, type: 'done', fileName, actualHeight: null });
-      }
+      case 'complete':
+        return this.completeInPlace(jobId, entry);
       case 'error': {
         if (entry.stage) void this.cleanup(jobId, entry.stage);
         const final = FINAL_ERRORS[st['errorCode'] ?? ''];

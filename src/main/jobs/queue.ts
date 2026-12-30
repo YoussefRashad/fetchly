@@ -639,7 +639,9 @@ export class Queue {
       try {
         await this.engineOf(job).stop(id);
       } catch {
-        if (this.find(id)?.state === 'done') return ok();
+        // The transfer ended before the stop: nothing is running.
+        const state = this.find(id)?.state;
+        if (state === 'done' || state === 'failed') return ok();
         return fail('pauseNotConfirmed');
       }
     }

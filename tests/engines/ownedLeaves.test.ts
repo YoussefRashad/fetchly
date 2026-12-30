@@ -195,7 +195,38 @@ describe('a resumable download whose name was taken while it waited', () => {
     expect(queue.snapshot().jobs[0]).toMatchObject({ state: 'failed', reason: 'file already exists' });
     expect(rpc.calls).toEqual([]);
     expect((await queue.job(job.id, 'cancel')).ok).toBe(true);
+    expect([...contents]).toEqual([[leaf, 1n], [leaf + '.aria2', 2n]]);
+  });
+
+  it('Cancel without a resume removes only the stale control file beside a larger file', async () => {
+    contents.set(leaf, 1n);
+    contents.set(leaf + '.aria2', 2n);
+    const { queue, job } = fixture('aria2', 'paused', { bytesDone: 4, bytesTotal: 5 });
+    expect((await queue.job(job.id, 'cancel')).ok).toBe(true);
     expect([...contents]).toEqual([[leaf, 1n]]);
+  });
+
+  it('Cancel after the refusal leaves a transfer that another program started there', async () => {
+    contents.set(leaf, 1n);
+    const { queue, job } = fixture('aria2', 'paused', { bytesTotal: 100 });
+    await queue.job(job.id, 'resume');
+    contents.set(leaf + '.aria2', 2n);
+    expect((await queue.job(job.id, 'cancel')).ok).toBe(true);
+    expect([...contents]).toEqual([[leaf, 1n], [leaf + '.aria2', 2n]]);
+  });
+
+  it.each(['pause', 'cancel'] as const)('a transfer that finished just before %s is done, not refused later', async verb => {
+    const { queue, job, rpc, mark } = fixture('aria2', 'paused', { bytesTotal: 10 });
+    rpc.refuse.add('aria2.remove');
+    const release = rpc.hold('aria2.addUri');
+    await queue.job(job.id, 'resume');
+    const stopped = queue.job(job.id, verb);
+    contents.set(leaf, 1n);
+    release();
+    expect((await stopped).ok).toBe(true);
+    expect(queue.snapshot().jobs[0]).toMatchObject({ state: 'done', fileName: leaf });
+    expect(mark).toHaveBeenCalledOnce();
+    expect(contents.has(leaf)).toBe(true);
   });
 });
 
