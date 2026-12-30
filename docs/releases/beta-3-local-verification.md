@@ -39,6 +39,12 @@ The rebuilt unsigned preview has SHA-256 `58eff766207da0022bee438e3d04b840e9c452
 
 On the integration worktree, the final full runs on Node 24.22.1 and 22.23.5 each passed 16,761 tests in 154 files with one intentional expected failure. Both standalone runs passed. Typecheck, lint, desktop build and both extension builds passed. The npm registry audit returned zero known advisories for the locked dependencies at the time of the check.
 
+## Dependency refresh · 2026-12-30
+
+Electron moves from 45.8.2 to 45.8.3. The overrides move minimatch from 11.0.23 to 11.0.31 and app-builder-lib's tar from 8.2.1 to 8.2.3. Advisories published after the audit above cover the earlier minimatch ([GHSA-p9q2-3w37-w9wr](https://github.com/advisories/GHSA-p9q2-3w37-w9wr)) and tar ([GHSA-h4px-73qx-fmc4](https://github.com/advisories/GHSA-h4px-73qx-fmc4)). Both are build tools only. `npm audit` reports no known advisories for the new lock.
+
+Packages built before this change, including the `ec30a1e` candidate, contain Electron 45.8.2. The Windows, browser and transfer results above belong to those builds. Rebuild and repeat the packaged checks before publishing.
+
 ## Release boundary
 
 The owner delegated pre-commit review of the sensitive changes. Two independent reviewers approved their respective scopes after follow-up. Check hosted CI for the combined revision and verify final distribution files before publishing. Local browser checks use temporary profiles and generated media. They do not cover every site or a Web Store installation. The Beta 2 audit's dependency comparison describes its original snapshot. The integrated lock uses cross-spawn 7.1.2, tar 8.2.1 and node-gyp 13.2.0. Recheck the actual release revision using the [Windows release procedure](../windows-release.md).
