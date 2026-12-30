@@ -14,8 +14,16 @@ can also record its new leaf name. There are no source URLs, headers or cookies 
 
 The main process writes the journal atomically. It accepts at most 2048 entries and 4 MiB.
 An invalid or unreadable journal blocks new staged attempts and recovery without resetting the file.
-A failed write refuses a new attempt. Records of attempts that already ended stay in memory and are saved with the
-next successful write. A kept file can be reviewed meanwhile. A restart before that write offers it as a partial.
+A failed write has a different result for each change:
+
+- A new attempt is refused and its entry is dropped.
+- A verified completion stays in memory and is saved with the next successful write. The file can be reviewed
+  meanwhile. After a restart before that write, it is offered as a partial.
+- A released attempt leaves memory at once. Its old entry in the file is dropped at the next start, because its
+  private file is gone.
+- During a review, the file is already saved or discarded. The review reports an error and the entry follows the
+  same rules at the next write or start.
+
 On restart, review waits for the automatic process check and a wired queue. A manual confirmation
 for resuming jobs does not authorize recovery. Check folder access and restart if the check failed.
 The review uses native prompts and never sends paths to the renderer. Removing a job does not

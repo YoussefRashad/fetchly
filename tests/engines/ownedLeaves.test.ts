@@ -7,9 +7,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { FileEngine } from '../../src/main/engines/file';
 import { MediaEngine } from '../../src/main/engines/media';
 import { Queue } from '../../src/main/jobs/queue';
+import { ACTIVE } from '../../src/main/jobs/state';
 import { Store } from '../../src/main/jobs/store';
 import type { Job } from '../../src/shared/types';
-import { complete, FakeAria2 } from '../fakes/fake-aria2';
+import { active, complete, failed, FakeAria2 } from '../fakes/fake-aria2';
 import { makeJob, makeSettings } from '../helpers';
 import { cookie } from '../logins/fixtures';
 import { waitFor } from '../wait';
@@ -53,9 +54,9 @@ beforeEach(() => {
   vi.mocked(rmSync).mockImplementation(p => { contents.delete(pathOf(String(p))); });
 });
 
-function fixture(kind: 'printed' | 'scan' | 'signed' | 'aria2', state: Job['state'], over: Partial<Job> = {}) {
+function fixture(kind: 'printed' | 'scan' | 'signed' | 'aria2', state: Job['state'], over: Partial<Job> = {}, script = [complete(10)]) {
   const rpc = new FakeAria2();
-  rpc.script(complete(10));
+  rpc.script(...script);
   const file = new FileEngine(rpc);
   const media = new MediaEngine({ command: 'unused', prefixArgs: [] }, 'unused', {
     cookieFiles: { write: () => join(dir, 'unused.txt'), remove: vi.fn(), sweep: vi.fn() },
@@ -75,7 +76,7 @@ function fixture(kind: 'printed' | 'scan' | 'signed' | 'aria2', state: Job['stat
     settings: makeSettings({ autoResumeOnStart: false }), markDownloaded: mark,
     extrasFor: () => kind === 'signed' ? { referer: null, userAgent: null, cookies: { origin: 'oneShot', cookies: [cookie] } } : null,
   });
-  return { queue, mark, job, rpc, child, engine: kind === 'aria2' ? file : media };
+  return { queue, mark, job, rpc, child, store, engine: kind === 'aria2' ? file : media };
 }
 
 describe.each(['printed', 'scan', 'signed', 'aria2'] as const)('%s completion', kind => {
@@ -169,16 +170,25 @@ describe('a resumable download whose name was taken while it waited', () => {
   });
 
   it.each([
-    ['its control file is present', { bytesDone: 0, bytesTotal: 100 }, true, 'false'],
-    ['it finished just before the pause', { bytesDone: 4, bytesTotal: 10 }, false, undefined],
-  ])('still resumes when %s', async (_, bytes, controlled, adopt) => {
+    ['before the first progress', { bytesDone: 0, bytesTotal: 100 }],
+    ['when more arrived than the server announced', { bytesDone: 9, bytesTotal: 5 }],
+  ])('still resumes beside its control file %s', async (_, bytes) => {
     contents.set(leaf, 1n);
-    if (controlled) contents.set(leaf + '.aria2', 2n);
+    contents.set(leaf + '.aria2', 2n);
     const { queue, job, rpc } = fixture('aria2', 'paused', bytes);
     await queue.job(job.id, 'resume');
     await waitFor(() => queue.snapshot().jobs[0]?.state === 'done');
-    // Only our own complete file may be adopted without a control file.
-    expect((rpc.calls[0]?.params[1] as Record<string, unknown>)['continue']).toBe(adopt);
+    expect(rpc.calls[0]).toMatchObject({ method: 'aria2.addUri', params: [[job.url], { continue: 'false' }] });
+  });
+
+  it('reports a file that was complete before a crash as done without giving it to aria2', async () => {
+    contents.set(leaf, 1n);
+    const { queue, job, rpc, mark } = fixture('aria2', 'paused', { bytesDone: 4, bytesTotal: 10 });
+    await queue.job(job.id, 'resume');
+    await waitFor(() => queue.snapshot().jobs[0]?.state === 'done');
+    expect(rpc.calls).toEqual([]);
+    expect(mark).toHaveBeenCalledOnce();
+    expect([...contents]).toEqual([[leaf, 1n]]);
   });
 
   it('forbids aria2 to adopt a file that appears after the check', async () => {
@@ -198,12 +208,12 @@ describe('a resumable download whose name was taken while it waited', () => {
     expect([...contents]).toEqual([[leaf, 1n], [leaf + '.aria2', 2n]]);
   });
 
-  it('Cancel without a resume removes only the stale control file beside a larger file', async () => {
+  it('Cancel without a resume leaves a larger file and the control file beside it', async () => {
     contents.set(leaf, 1n);
     contents.set(leaf + '.aria2', 2n);
     const { queue, job } = fixture('aria2', 'paused', { bytesDone: 4, bytesTotal: 5 });
     expect((await queue.job(job.id, 'cancel')).ok).toBe(true);
-    expect([...contents]).toEqual([[leaf, 1n]]);
+    expect([...contents]).toEqual([[leaf, 1n], [leaf + '.aria2', 2n]]);
   });
 
   it('Cancel after the refusal leaves a transfer that another program started there', async () => {
@@ -227,6 +237,122 @@ describe('a resumable download whose name was taken while it waited', () => {
     expect(queue.snapshot().jobs[0]).toMatchObject({ state: 'done', fileName: leaf });
     expect(mark).toHaveBeenCalledOnce();
     expect(contents.has(leaf)).toBe(true);
+  });
+});
+
+describe('a refused name after Retry', () => {
+  // Retry clears the reason, so the engine has to remember the refusal by itself.
+  it('stays refused when another program adds a control file, and Cancel keeps both files', async () => {
+    contents.set(leaf, 1n);
+    const { queue, job, rpc } = fixture('aria2', 'paused', { bytesTotal: 100 });
+    await queue.job(job.id, 'resume');
+    contents.set(leaf + '.aria2', 2n);
+    await queue.job(job.id, 'retry');
+    expect(queue.snapshot().jobs[0]).toMatchObject({ state: 'failed', reason: 'file already exists' });
+    expect(rpc.calls).toEqual([]);
+    expect((await queue.job(job.id, 'cancel')).ok).toBe(true);
+    expect([...contents]).toEqual([[leaf, 1n], [leaf + '.aria2', 2n]]);
+  });
+
+  it('Cancel keeps both files while the retry still waits in the queue', async () => {
+    contents.set(leaf, 1n);
+    const { queue, job, engine } = fixture('aria2', 'paused', { bytesTotal: 100 });
+    await queue.job(job.id, 'resume');
+    contents.set(leaf + '.aria2', 2n);
+    await engine.discard({ ...job, state: 'queued', reason: null });
+    expect([...contents]).toEqual([[leaf, 1n], [leaf + '.aria2', 2n]]);
+  });
+
+  it('starts once the file is moved away, and Cancel then removes our own partial', async () => {
+    contents.set(leaf, 1n);
+    const { queue, job, rpc } = fixture('aria2', 'paused', { bytesTotal: 100 });
+    await queue.job(job.id, 'resume');
+    contents.clear();
+    const release = rpc.hold('aria2.tellStatus');
+    await queue.job(job.id, 'retry');
+    expect(rpc.methods()).toContain('aria2.addUri');
+    contents.set(leaf, 3n);
+    contents.set(leaf + '.aria2', 4n);
+    expect((await queue.job(job.id, 'cancel')).ok).toBe(true);
+    release();
+    expect([...contents]).toEqual([]);
+  });
+});
+
+describe('a resumable transfer that ends while it is being stopped', () => {
+  async function running(...script: Parameters<FakeAria2['script']>) {
+    const made = fixture('aria2', 'paused', { bytesTotal: 100 }, script);
+    await made.queue.job(made.job.id, 'resume');
+    await waitFor(() => made.rpc.methods().includes('aria2.tellStatus'));
+    contents.set(leaf, 1n);
+    contents.set(leaf + '.aria2', 2n);
+    return made;
+  }
+  const state = (queue: Queue) => queue.snapshot().jobs[0]?.state;
+
+  it.each(['pause', 'cancel'] as const)('%s is not confirmed while aria2 still reports it as active', async verb => {
+    const { queue, job, rpc } = await running(active(4, 100, 1));
+    rpc.refuse.add('aria2.remove');
+    expect((await queue.job(job.id, verb)).ok).toBe(false);
+    expect(ACTIVE.has(state(queue)!)).toBe(true);
+    expect([...contents.keys()]).toEqual([leaf, leaf + '.aria2']);
+    rpc.refuse.clear();
+    expect((await queue.job(job.id, verb)).ok).toBe(true);
+  });
+
+  it('is stopped once aria2 no longer knows it', async () => {
+    const { queue, job, rpc } = await running(active(4, 100, 1));
+    rpc.refuse.add('aria2.remove').add('aria2.tellStatus');
+    expect((await queue.job(job.id, 'pause')).ok).toBe(true);
+    expect(state(queue)).toBe('paused');
+  });
+
+  it('Cancel keeps a file that made aria2 refuse the name', async () => {
+    const { queue, job, rpc } = await running(active(0, 100, 0), failed(13, 'exists'));
+    rpc.refuse.add('aria2.remove');
+    expect((await queue.job(job.id, 'cancel')).ok).toBe(true);
+    expect([...contents.keys()]).toEqual([leaf, leaf + '.aria2']);
+  });
+
+  it('a completion received while Pause waits is kept even if aria2 then stops answering', async () => {
+    const { queue, job, rpc, mark } = fixture('aria2', 'paused', { bytesTotal: 10 });
+    const answer = rpc.hold('aria2.tellStatus');
+    await queue.job(job.id, 'resume');
+    await waitFor(() => rpc.methods().includes('aria2.tellStatus'));
+    contents.set(leaf, 1n);
+    const release = rpc.hold('aria2.forcePause');
+    const paused = queue.job(job.id, 'pause');
+    await waitFor(() => rpc.methods().includes('aria2.forcePause'));
+    answer();
+    await waitFor(() => state(queue) === 'done');
+    rpc.transportDown = true;
+    release();
+    expect((await paused).ok).toBe(true);
+    expect(state(queue)).toBe('done');
+    expect(mark).toHaveBeenCalledOnce();
+  });
+
+  it('a completion proven during Quit is saved as done', async () => {
+    const { queue, rpc, mark, store } = await running(active(4, 10, 1), complete(10));
+    contents.delete(leaf + '.aria2');
+    rpc.refuse.add('aria2.remove');
+    await queue.shutdown();
+    const saved = vi.mocked(store.saveSnapshot).mock.lastCall![0].jobs[0];
+    expect(saved).toMatchObject({ state: 'done', interrupted: false, fileName: leaf });
+    expect(mark).toHaveBeenCalledOnce();
+  });
+
+  it('does not take over a file of another size that replaced the finished one', async () => {
+    const { queue, job, mark, rpc } = fixture('aria2', 'paused', { bytesTotal: 100 }, [complete(100)]);
+    const answer = rpc.hold('aria2.tellStatus');
+    await queue.job(job.id, 'resume');
+    contents.set(leaf, 1n);
+    answer();
+    await waitFor(() => state(queue) === 'failed');
+    expect(queue.snapshot().jobs[0]).toMatchObject({ reason: 'file already exists' });
+    expect(mark).not.toHaveBeenCalled();
+    expect((await queue.job(job.id, 'cancel')).ok).toBe(true);
+    expect([...contents]).toEqual([[leaf, 1n]]);
   });
 });
 
@@ -312,6 +438,8 @@ describe('Cancel after stop', () => {
           expect(rmSync).not.toHaveBeenCalled();
           return;
         }
+        // An unreadable payload may not be ours, so its control file stays too.
+        if (kind === 'aria2' && scenario === 'lookup error') return expect(rmSync).not.toHaveBeenCalled();
         const target = scenario === 'case rename' && kind !== 'scan' ? renamed : first;
         const keepSecond = ['link', 'directory', 'lookup error'].includes(scenario);
         expect(vi.mocked(rmSync).mock.calls.map(([path]) => path)).toEqual(

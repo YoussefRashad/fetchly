@@ -312,8 +312,11 @@ function outputState(job: Job, target: string): 'open' | 'whole' | 'taken' {
   try {
     const size = sizeAt(target);
     if (size === null) return 'open';
-    // A partial never exceeds the known total: a larger file replaced it, and its control file is stale.
-    if (sizeAt(target + '.aria2') !== null) return job.bytesTotal !== null && size > job.bytesTotal ? 'taken' : 'open';
+    if (sizeAt(target + '.aria2') !== null) {
+      // A partial never exceeds the known total: a larger file replaced it, and its control file is stale.
+      // More progress than the total proves that the server reported a wrong size, so it decides nothing.
+      return job.bytesTotal !== null && job.bytesDone <= job.bytesTotal && size > job.bytesTotal ? 'taken' : 'open';
+    }
     // Finished just before a crash: nothing is left to write.
     return job.bytesDone > 0 && size === job.bytesTotal ? 'whole' : 'taken';
   } catch {
@@ -338,6 +341,8 @@ export class FileEngine implements Engine {
   private daemonAlive: () => boolean;
   /** By job id: partials that could not be deleted yet. Kept for this session only. */
   private readonly partials = new Map<string, Set<Stage>>();
+  /** Jobs whose name held someone else's file. Retry clears the job's reason, so this outlives it. */
+  private readonly refused = new Set<string>();
   private readonly stageChanged: FileEngineOptions['stageChanged'];
   private readonly reviewDiscarded: FileEngineOptions['reviewDiscarded'];
 
@@ -369,13 +374,19 @@ export class FileEngine implements Engine {
       return;
     }
     let stage: Stage | null = null;
-    let output: ReturnType<typeof outputState> | null = null;
     if (job.resumable) {
-      output = outputState(job, win32.join(dir, job.fileName));
-      if (output === 'taken') {
+      const output = this.outputOf(job, win32.join(dir, job.fileName));
+      // Complete already: aria2 could only write over it. Told after the queue has finished starting its jobs.
+      const whole = output === 'whole' ? finishedLeaf(dir, job.fileName) : null;
+      if (whole !== null) {
+        queueMicrotask(() => this.emit({ jobId, type: 'done', fileName: whole, actualHeight: null }));
+        return;
+      }
+      if (output !== 'open') {
         this.emit({ jobId, type: 'error', outcome: 'failed', reason: NAME_TAKEN, retryable: false });
         return;
       }
+      this.refused.delete(jobId);
     } else {
       // Without a daemon nothing can be written, so there is no staged file to keep for review.
       if (!this.daemonAlive()) {
@@ -434,7 +445,7 @@ export class FileEngine implements Engine {
     }
     // The daemon's --continue adopts any shorter file without a control file. aria2 opens the file only after the
     // server answers, so one saved meanwhile would be written over. A control file still resumes without it.
-    if (output === 'open') options['continue'] = 'false';
+    if (job.resumable) options['continue'] = 'false';
     // Only the keys `referer` and `user-agent`, each when its value is sendable; never `header`, and never the cookies.
     const headers = sendableHeaders(ctx.extras);
     if (headers.referer !== null) options['referer'] = headers.referer;
@@ -486,9 +497,16 @@ export class FileEngine implements Engine {
     } catch {
       return;
     }
+    // Files that may not be ours stay, the control file included.
+    if (this.outputOf(job, win32.join(job.dir, job.fileName)) !== 'open') return;
     // Only a verified control file identifies a partial. The payload needs its own proof.
-    const replaced = outputState(job, win32.join(job.dir, job.fileName)) === 'taken';
-    if (discardLeaf(job.dir, job.fileName + '.aria2', listed) && !replaced) discardLeaf(job.dir, job.fileName, listed);
+    if (discardLeaf(job.dir, job.fileName + '.aria2', listed)) discardLeaf(job.dir, job.fileName, listed);
+  }
+
+  /** A name refused before stays refused while any file is there: a control file added since is not ours either. */
+  private outputOf(job: Job, target: string): ReturnType<typeof outputState> {
+    const output = outputState(job, target);
+    return output === 'open' && this.refused.has(job.id) && !absent(target) ? 'taken' : output;
   }
 
   /**
@@ -586,12 +604,20 @@ export class FileEngine implements Engine {
       // resume polling for its final result. A dead daemon proves only that writing stopped.
       if (!this.daemonAlive()) return this.confirmStop(jobId, entry);
       if (e instanceof Aria2RpcError) {
-        const result = await entry.rpc.call('aria2.tellStatus', [gid, STATUS_KEYS]).catch(() => null);
+        let forgotten = false;
+        const result = await entry.rpc.call('aria2.tellStatus', [gid, STATUS_KEYS]).catch((error: unknown) => {
+          forgotten = error instanceof Aria2RpcError;
+          return null;
+        });
         if (entry.released || entry.publishing) return;
         const status = isRecord(result) ? result['status'] : null;
-        if (!entry.stage) return status === 'complete' ? this.completeInPlace(jobId, entry) : this.confirmStop(jobId, entry);
-        if (isRecord(result) && status === 'complete') return this.completeStage(jobId, entry, entry.stage, result);
+        if (isRecord(result) && status === 'complete') {
+          return entry.stage ? this.completeStage(jobId, entry, entry.stage, result) : this.completeInPlace(jobId, entry, result);
+        }
+        if (isRecord(result) && FINAL_ERRORS[String(result['errorCode'])] === NAME_TAKEN) this.refused.add(jobId);
         if (status === 'removed' || status === 'error') return this.confirmStop(jobId, entry, true);
+        // Without a stage to protect, a download that aria2 no longer knows has stopped.
+        if (forgotten && !entry.stage) return this.confirmStop(jobId, entry);
       }
       return this.rejectStop(jobId, entry);
     }
@@ -613,11 +639,19 @@ export class FileEngine implements Engine {
   }
 
   /** The same for a resumable download, which is already at its final name. */
-  private completeInPlace(jobId: string, entry: Tracked): void {
+  private completeInPlace(jobId: string, entry: Tracked, result: Record<string, unknown>): void {
+    if (entry.released || this.tracked.get(jobId) !== entry) return;
     void entry.rpc.call('aria2.removeDownloadResult', [entry.gid]).catch(() => undefined);
     const fileName = finishedLeaf(entry.dir, entry.fileName);
-    this.settleCompleted(jobId, entry, fileName === null
-      ? { jobId, type: 'error', outcome: 'failed', reason: 'finished without a file', retryable: false }
+    let reason: string | null = fileName === null ? 'finished without a file' : null;
+    try {
+      // Another size means that another program replaced the file after aria2 closed it.
+      if (fileName !== null && String(sizeAt(win32.join(entry.dir, fileName))) !== result['completedLength']) reason = NAME_TAKEN;
+    } catch {
+      reason = 'finished without a file';
+    }
+    this.settleCompleted(jobId, entry, fileName === null || reason !== null
+      ? { jobId, type: 'error', outcome: 'failed', reason: reason ?? 'finished without a file', retryable: false }
       : { jobId, type: 'done', fileName, actualHeight: null });
   }
 
@@ -742,7 +776,10 @@ export class FileEngine implements Engine {
       return;
     }
     entry.polling = false;
-    if (entry.stage && isRecord(st) && st['status'] === 'complete') return this.completeStage(jobId, entry, entry.stage, st);
+    // Before the check below: a completion already received wins a stop that is still waiting for its answer.
+    if (isRecord(st) && st['status'] === 'complete') {
+      return entry.stage ? this.completeStage(jobId, entry, entry.stage, st) : this.completeInPlace(jobId, entry, st);
+    }
     if (!this.owns(jobId, entry)) return;
     entry.failures = 0;
     entry.stallShown = false;
@@ -766,8 +803,6 @@ export class FileEngine implements Engine {
         });
         return;
       }
-      case 'complete':
-        return this.completeInPlace(jobId, entry);
       case 'error': {
         if (entry.stage) void this.cleanup(jobId, entry.stage);
         const final = FINAL_ERRORS[st['errorCode'] ?? ''];
@@ -803,6 +838,7 @@ export class FileEngine implements Engine {
   }
 
   private emit(ev: EngineEvent): void {
+    if (ev.type === 'error' && ev.reason === NAME_TAKEN) this.refused.add(ev.jobId);
     for (const l of this.listeners) l(ev);
   }
 }

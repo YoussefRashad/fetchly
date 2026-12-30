@@ -17,6 +17,8 @@ export class FakeAria2 implements Aria2Rpc {
   failAddUri = false;
   /** true: every call throws Aria2TransportError, as when aria2 does not answer at all. */
   transportDown = false;
+  /** Runs when a download is added, for a spec that puts the finished file in place. */
+  added: () => void = () => undefined;
   /** Methods that throw Aria2RpcError, as when aria2 answers with an error member. */
   readonly refuse = new Set<string>();
 
@@ -58,6 +60,7 @@ export class FakeAria2 implements Aria2Rpc {
       if (this.failAddUri) throw new Aria2TransportError('connect ECONNREFUSED');
       const gid = (this.nextGid++).toString(16).padStart(16, '0');
       this.byGid.set(gid, this.scripts.shift() ?? [{ status: 'active', completedLength: '0', totalLength: '0', downloadSpeed: '0' }]);
+      this.added();
       return gid;
     }
     if (method === 'aria2.tellStatus') {

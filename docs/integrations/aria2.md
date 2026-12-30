@@ -72,15 +72,24 @@ marks only a verified completion with the download's source URL.
   from zero in a fresh directory. A confirmed failure or removal allows cleanup of the matching stage.
   A locked control file keeps the payload too. Stop retries locked cleanup for up to half a second, then
   another start or Cancel can retry it. Cleanup never recursively removes directories.
-- Before a resumable transfer starts, a file at its name must be its own: a `.aria2` control file is beside it and
-  it is not larger than the known size, or the job had progress and the file has exactly the known size. Otherwise
-  the job fails with "file already exists". Move that file aside, then press Retry to start from zero.
+- Before a resumable transfer starts, a file at its name must be its own partial: a `.aria2` control file is beside it
+  and it is not larger than the known size. Otherwise the job fails with "file already exists". Move that file aside,
+  then press Retry to start from zero. Until then the name stays refused for the session, even if a control file
+  appears there. A file of exactly the known size without a control file, after the job had progress, is a transfer
+  that ended just before a crash: the job is done and aria2 is not asked.
 - The daemon runs with `--continue`, which writes over a shorter file without a control file. Every resumable add
-  except the exact-size case sets `continue=false`, so a file saved while aria2 waits for the server is kept too.
-- Known limit: a file of the same size or smaller that replaces a paused partial while its `.aria2` file stays is
-  taken for the partial. So is a file of exactly the known size once the job had progress. Telling them apart needs
-  a file identity stored in the job. If aria2 crashes while it still reserves disk space for a large file, the
-  unfinished file has no `.aria2` file: it is refused and Cancel leaves it, because its content cannot be trusted.
+  sets `continue=false`, so a file saved while aria2 waits for the server is kept too.
+- When a resumable transfer completes, the file must have the length that aria2 reports. Another size means that it
+  was replaced, and the job fails with "file already exists".
+- Known limits: without a file identity stored in the job, these files are taken for ours:
+  - a file no larger than the known size that replaces a paused partial while its `.aria2` file stays;
+  - a file of any size beside a `.aria2` file when the size is unknown, or when more arrived than the server announced;
+  - a file of exactly the known size without a control file, once the job had progress;
+  - another program's unfinished file and `.aria2` file, placed at the name before the first refusal or after a restart
+    of the app.
+- Our own partial is refused, and Cancel leaves it, in two cases. The server announced a smaller size than it sent and
+  the transfer stopped before its first progress report. Or aria2 crashed while it still reserved disk space for a
+  large file, which leaves no `.aria2` file. Neither holds data that is known to be good.
 - If the daemon is already gone, a non-resumable attempt fails as retryable before a stage is made.
 - A daemon exit or lost result can leave an already complete payload in a stage. Fetchly preserves it when
   completion is uncertain. A status refusal alone does not release a staged writer. A recovered attempt
@@ -101,18 +110,18 @@ before removing any old files. A file's size alone does not prove that the downl
 
 ## Stop
 
-Pause runs `forcePause`, then `remove`. A refused removal can mean completion won the race. For a resumable
-transfer Fetchly asks for the final status: a completion is reported as done, anything else confirms the stop. For a
-staged transfer, Fetchly requests the final status and resumes monitoring if the outcome is still unknown. A proven
-completion wins over a simultaneous Pause or Cancel. During Quit the queue still marks and saves such a
-completion, even after it has saved the interrupted snapshot. The daemon receives `aria2.shutdown`, then
-`child.kill()`, within the 5 s quit budget.
+Pause runs `forcePause`, then `remove`. A refused removal can mean completion won the race. Fetchly then asks for the
+final status. A stop is confirmed by the daemon's exit, by `removed` or `error` and, for a resumable transfer, by
+aria2 no longer knowing the download. On any other answer, or none, the transfer stays ours and is watched again. A
+proven completion wins over a simultaneous Pause or Cancel, also when the answer arrives while the stop waits. During
+Quit the queue still marks and saves such a completion, even after it has saved the interrupted snapshot. The daemon
+receives `aria2.shutdown`, then `child.kill()`, within the 5 s quit budget.
 
-Cancel waits for a confirmed stop. Non-resumable cleanup never deletes either final name. Resumable cleanup
-skips all folder reads and deletions if the stored folder fails `isFixedDir`. Otherwise one listing serves
-both names. Only a verified regular `.aria2` control file permits cleanup. Fetchly attempts to remove it first
-and checks the payload independently by the same rules as completion. An unlisted short alias cannot authorize
-either deletion. A listing or removal failure after a confirmed stop does not fail Cancel.
+Cancel waits for a confirmed stop. Non-resumable cleanup never deletes either final name. Resumable cleanup skips all
+folder reads and deletions if the stored folder fails `isFixedDir`. Otherwise one listing serves both names. If the
+payload may not be ours, both files stay. Only a verified regular `.aria2` control file permits cleanup. Fetchly
+attempts to remove it first and checks the payload independently by the same rules as completion. An unlisted short
+alias cannot authorize either deletion. A listing or removal failure after a confirmed stop does not fail Cancel.
 
 ## Logging
 

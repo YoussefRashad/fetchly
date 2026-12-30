@@ -57,8 +57,8 @@ let events: EngineEvent[];
 
 const fileJob = (over: Partial<Job> = {}): Job =>
   makeJob({ kind: 'file', quality: null, baseName: null, url: 'https://example.com/x.zip', dir, fileName: 'x.zip', ...over });
-/** For a spec that writes 'finished' before the start: our own complete file leaves aria2 nothing to write. */
-const wholeFile = { bytesDone: 1, bytesTotal: 'finished'.length };
+/** aria2 saves the whole file (8 bytes, so script `complete(8)`) as soon as the download is added. */
+const savesFile = (name = 'x.zip') => { rpc.added = () => writeFileSync(join(dir, name), 'finished'); };
 const ended = () => events.find((e) => e.type === 'done' || e.type === 'error');
 
 type Progress = Extract<EngineEvent, { type: 'progress' }>;
@@ -157,13 +157,13 @@ describe('FileEngine', () => {
   });
 
   it('adds the download into the job folder under the job file name', async () => {
-    writeFileSync(join(dir, 'x.zip'), 'finished');
-    rpc.script(complete(100));
-    engine.start(fileJob(wholeFile), ctx);
+    savesFile();
+    rpc.script(complete(8));
+    engine.start(fileJob(), ctx);
     await waitFor(ended);
     expect(rpc.calls[0]).toEqual({
       method: 'aria2.addUri',
-      params: [['https://example.com/x.zip'], { dir, out: 'x.zip', 'max-download-limit': '0' }],
+      params: [['https://example.com/x.zip'], { dir, out: 'x.zip', 'max-download-limit': '0', continue: 'false' }],
     });
   });
 
@@ -172,20 +172,20 @@ describe('FileEngine', () => {
     [0, '0'],
     [307200, '307200'],
   ])('passes the per-download limit to aria2 (rateLimitBytes %s gives "%s")', async (rateLimitBytes, expected) => {
-    writeFileSync(join(dir, 'x.zip'), 'finished');
-    rpc.script(complete(100));
-    engine.start(fileJob(wholeFile), { ...ctx, rateLimitBytes });
+    savesFile();
+    rpc.script(complete(8));
+    engine.start(fileJob(), { ...ctx, rateLimitBytes });
     await waitFor(ended);
     expect(rpc.calls[0]).toEqual({
       method: 'aria2.addUri',
-      params: [['https://example.com/x.zip'], { dir, out: 'x.zip', 'max-download-limit': expected }],
+      params: [['https://example.com/x.zip'], { dir, out: 'x.zip', 'max-download-limit': expected, continue: 'false' }],
     });
   });
 
   it('reports progress and then the finished file', async () => {
-    writeFileSync(join(dir, 'x.zip'), 'finished');
-    rpc.script(active(250, 1000, 250), active(500, 1000, 0), complete(1000));
-    const job = fileJob(wholeFile);
+    savesFile();
+    rpc.script(active(250, 1000, 250), active(500, 1000, 0), complete(8));
+    const job = fileJob();
     engine.start(job, ctx);
     await waitFor(ended);
     expect(events).toEqual([
@@ -196,25 +196,25 @@ describe('FileEngine', () => {
   });
 
   it('reports an unknown size as null', async () => {
-    writeFileSync(join(dir, 'x.zip'), 'finished');
-    rpc.script(active(250, 0, 100), complete(300));
-    engine.start(fileJob(wholeFile), ctx);
+    savesFile();
+    rpc.script(active(250, 0, 100), complete(8));
+    engine.start(fileJob(), ctx);
     await waitFor(ended);
     expect(events[0]).toMatchObject({ bytesTotal: null, eta: null });
   });
 
   it('says nothing while aria2 reports the download as waiting', async () => {
-    writeFileSync(join(dir, 'x.zip'), 'finished');
-    rpc.script(waiting(), waiting(), complete(10));
-    engine.start(fileJob(wholeFile), ctx);
+    savesFile();
+    rpc.script(waiting(), waiting(), complete(8));
+    engine.start(fileJob(), ctx);
     await waitFor(ended);
     expect(events.map((e) => e.type)).toEqual(['done']);
   });
 
   it('stops polling once the download is over', async () => {
-    writeFileSync(join(dir, 'x.zip'), 'finished');
-    rpc.script(complete(10));
-    engine.start(fileJob(wholeFile), ctx);
+    savesFile();
+    rpc.script(complete(8));
+    engine.start(fileJob(), ctx);
     await waitFor(ended);
     const polls = tellCalls();
     await sleep(60);
@@ -1324,16 +1324,17 @@ describe('FileEngine on a controlled clock', () => {
     });
 
     it('stop after the job ended makes no call, and the job can start again', async () => {
-      writeFileSync(join(dir, 'x.zip'), 'finished');
-      rpc.script(complete(100));
-      const job = fileJob(wholeFile);
+      savesFile();
+      rpc.script(complete(8));
+      const job = fileJob();
       engine.start(job, ctx);
       await flush();
       expect(ended()).toMatchObject({ type: 'done' });
       const calls = rpc.calls.length;
       await engine.stop(job.id);
       expect(rpc.calls.length).toBe(calls);
-      rpc.script(complete(100));
+      rmSync(join(dir, 'x.zip'));
+      rpc.script(complete(8));
       engine.start(job, ctx);
       await flush();
       expect(count('aria2.addUri')).toBe(2);
@@ -1400,7 +1401,8 @@ describe('FileEngine on a controlled clock', () => {
       const job = fileJob();
       engine.start(job, ctx);
       await untilProgress();
-      for (const method of refused) rpc.refuse.add(method);
+      // Asked for the status after the refusal, aria2 no longer knows the download.
+      for (const method of [...refused, TELL]) rpc.refuse.add(method);
       await engine.stop(job.id);
       const seen = events.length;
       const polls = tellCalls();
@@ -1510,7 +1512,7 @@ describe('FileEngine on a controlled clock', () => {
       const job = fileJob();
       engine.start(job, ctx);
       await untilProgress();
-      rpc.refuse.add('aria2.remove');
+      rpc.refuse.add('aria2.remove').add(TELL);
       await engine.discard(job);
       for (const f of files()) expect(existsSync(f)).toBe(false);
     });
@@ -2491,10 +2493,10 @@ describe('FileEngine headers (A3)', () => {
     return [];
   }
   async function addWith(extras: RunExtras | null, over: Partial<Job> = {}): Promise<Record<string, unknown>> {
-    rpc.script(complete(100));
+    rpc.script(complete(8));
     const before = events.length;
-    writeFileSync(join(dir, over.fileName ?? 'x.zip'), 'finished');
-    engine.start(fileJob({ ...wholeFile, ...over }), withExtras(extras));
+    savesFile(over.fileName ?? undefined);
+    engine.start(fileJob(over), withExtras(extras));
     await waitFor(() => events.slice(before).some((e) => e.type === 'done' || e.type === 'error'));
     return addUriOptions(rpc.calls.filter((c) => c.method === 'aria2.addUri').length - 1);
   }
@@ -2508,22 +2510,22 @@ describe('FileEngine headers (A3)', () => {
 
   it('holds referer and user-agent exactly, beside the options of today, when both are set', async () => {
     const options = await addWith(extrasOf(REFERER, UA));
-    expect(options).toEqual({ dir, out: 'x.zip', 'max-download-limit': '0', referer: REFERER, 'user-agent': UA });
+    expect(options).toEqual({ dir, out: 'x.zip', 'max-download-limit': '0', continue: 'false', referer: REFERER, 'user-agent': UA });
     expect(Object.keys(options).sort()).toEqual(ALLOWED_KEYS);
   });
 
   it('holds only the key of the header that is non-null: no key at all for a null one', async () => {
     const referer = await addWith(extrasOf(REFERER, null));
-    expect(Object.keys(referer).sort()).toEqual(['dir', 'max-download-limit', 'out', 'referer']);
+    expect(Object.keys(referer).sort()).toEqual(['continue', 'dir', 'max-download-limit', 'out', 'referer']);
     expect(referer['referer']).toBe(REFERER);
     const ua = await addWith(extrasOf(null, UA));
-    expect(Object.keys(ua).sort()).toEqual(['dir', 'max-download-limit', 'out', 'user-agent']);
+    expect(Object.keys(ua).sort()).toEqual(['continue', 'dir', 'max-download-limit', 'out', 'user-agent']);
     expect(ua['user-agent']).toBe(UA);
   });
 
   it('adds no key for null values (a key holding null, undefined or an empty string is a key)', async () => {
     const options = await addWith(extrasOf(null, null));
-    expect(Object.keys(options).sort()).toEqual(['dir', 'max-download-limit', 'out']);
+    expect(Object.keys(options).sort()).toEqual(['continue', 'dir', 'max-download-limit', 'out']);
     expect('referer' in options).toBe(false);
     expect('user-agent' in options).toBe(false);
   });
@@ -2532,7 +2534,7 @@ describe('FileEngine headers (A3)', () => {
     const none = await addWith(null);
     const allNull = await addWith(extrasOf(null, null));
     expect(allNull).toStrictEqual(none);
-    expect(none).toStrictEqual({ dir, out: 'x.zip', 'max-download-limit': '0' });
+    expect(none).toStrictEqual({ dir, out: 'x.zip', 'max-download-limit': '0', continue: 'false' });
   });
 
   it('never has the key header, whatever the extras are, and no other key outside the five', async () => {
@@ -2550,7 +2552,7 @@ describe('FileEngine headers (A3)', () => {
   it("passes PA3-6's User-Agent whole, as the value of user-agent, and as nothing else", async () => {
     const options = await addWith(extrasOf(null, PA3_6));
     expect(options['user-agent']).toBe(PA3_6);
-    expect(Object.keys(options).sort()).toEqual(['dir', 'max-download-limit', 'out', 'user-agent']);
+    expect(Object.keys(options).sort()).toEqual(['continue', 'dir', 'max-download-limit', 'out', 'user-agent']);
     expect(Object.values(options).filter((v) => typeof v === 'string' && v.includes('--output=evil'))).toEqual([PA3_6]);
   });
 
@@ -2569,7 +2571,7 @@ describe('FileEngine headers (A3)', () => {
   ])('adds no key for a Referer that is %s, and no value holds it', async (_name, bad) => {
     const options = await addWith(extrasOf(bad, null));
     expect('referer' in options).toBe(false);
-    expect(Object.keys(options).sort()).toEqual(['dir', 'max-download-limit', 'out']);
+    expect(Object.keys(options).sort()).toEqual(['continue', 'dir', 'max-download-limit', 'out']);
     for (const v of Object.values(options)) expect(typeof v === 'string' && typeof bad === 'string' && v.includes(bad)).toBe(false);
   });
 
@@ -2586,7 +2588,7 @@ describe('FileEngine headers (A3)', () => {
   ])('adds no key for a User-Agent that is %s, and no value holds it', async (_name, bad) => {
     const options = await addWith(extrasOf(null, bad));
     expect('user-agent' in options).toBe(false);
-    expect(Object.keys(options).sort()).toEqual(['dir', 'max-download-limit', 'out']);
+    expect(Object.keys(options).sort()).toEqual(['continue', 'dir', 'max-download-limit', 'out']);
     for (const v of Object.values(options)) expect(typeof v === 'string' && typeof bad === 'string' && v.includes(bad)).toBe(false);
   });
 
@@ -2639,25 +2641,25 @@ describe('FileEngine headers (A3)', () => {
     expect('user-agent' in second).toBe(false);
 
     // The same job stopped and started again with other headers.
-    const job = fileJob({ ...wholeFile, id: 'job-again', fileName: 'z.zip' });
+    const job = fileJob({ id: 'job-again', fileName: 'z.zip' });
     rpc.script(active(10, 100, 5));
     engine.start(job, withExtras(extrasOf(REFERER, null)));
     await waitFor(() => rpc.calls.filter((c) => c.method === 'aria2.addUri').length === 3);
-    writeFileSync(join(dir, 'z.zip'), 'finished');
     await engine.stop(job.id);
-    rpc.script(complete(100));
+    savesFile('z.zip');
+    rpc.script(complete(8));
     engine.start(job, withExtras(extrasOf(null, UA)));
     await waitFor(() => rpc.calls.filter((c) => c.method === 'aria2.addUri').length === 4);
     expect(Object.keys(addUriOptions(2)).sort()).toEqual(['continue', 'dir', 'max-download-limit', 'out', 'referer']);
-    expect(Object.keys(addUriOptions(3)).sort()).toEqual(['dir', 'max-download-limit', 'out', 'user-agent']);
+    expect(Object.keys(addUriOptions(3)).sort()).toEqual(['continue', 'dir', 'max-download-limit', 'out', 'user-agent']);
   });
 
   it('keeps the other options of the call (dir, out, the limit) when headers are given', async () => {
-    writeFileSync(join(dir, 'x.zip'), 'finished');
-    rpc.script(complete(100));
-    engine.start(fileJob(wholeFile), { ...withExtras(extrasOf(REFERER, UA)), rateLimitBytes: 307200 });
+    savesFile();
+    rpc.script(complete(8));
+    engine.start(fileJob(), { ...withExtras(extrasOf(REFERER, UA)), rateLimitBytes: 307200 });
     await waitFor(ended);
-    expect(addUriOptions()).toEqual({ dir, out: 'x.zip', 'max-download-limit': '307200', referer: REFERER, 'user-agent': UA });
+    expect(addUriOptions()).toEqual({ dir, out: 'x.zip', 'max-download-limit': '307200', continue: 'false', referer: REFERER, 'user-agent': UA });
   });
 
   it('sends the link alone in the first parameter and no header anywhere but the options', async () => {

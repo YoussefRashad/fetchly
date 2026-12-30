@@ -116,6 +116,8 @@ export function stageRecovery(data: string, notify: () => void, reserved: (path:
       entries.set(dir, row);
       active.add(dir);
       try { flush(); } catch (error) { active.delete(dir); entries.delete(dir); notify(); throw error; }
+      // The first entry already changes the status while recovery is off.
+      if (!enabled) notify();
       return;
     }
     if (!previous || previous.id !== id || previous.folder !== identity(stage.directory) || previous.payload !== identity(stage.payload)) return;

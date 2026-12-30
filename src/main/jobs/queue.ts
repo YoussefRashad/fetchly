@@ -772,7 +772,7 @@ export class Queue {
     this.closed = true;
     const active = this.jobs.filter((j) => ACTIVE.has(j.state));
     for (const job of active) {
-      if (job.kind === 'file' && !job.resumable) this.closingFiles.set(job.id, job);
+      if (job.kind === 'file') this.closingFiles.set(job.id, job);
       this.replace({ ...transition(job, { type: 'interrupt' }), interrupted: true });
     }
     // Saved as cut off before any stop: a crash from here on still finds them marked.
@@ -797,7 +797,7 @@ export class Queue {
   private onEngineEvent(ev: EngineEvent): void {
     if (this.closed && ev.type !== 'done') return;
     const job = this.closed ? this.closingFiles.get(ev.jobId) : this.find(ev.jobId);
-    if (this.closed && ev.type === 'done' && ev.fileName !== job?.fileName) return;
+    if (this.closed && ev.type === 'done' && String(ev.fileName).toLowerCase() !== job?.fileName?.toLowerCase()) return;
     if (!job || !ACTIVE.has(job.state)) return; // late event for a job that was paused, cancelled or finished
 
     switch (ev.type) {
