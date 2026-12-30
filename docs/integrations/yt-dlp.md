@@ -24,7 +24,7 @@ a stream, cookies may appear on ffmpeg's command line. File lifetime and cleanup
 |---|---|---|
 | Link probe (`probeArgs`) | `-J --flat-playlist --no-warnings [--cookies <path>] --ignore-config [--no-cache-dir] [--add-headers Referer:<r>] [--add-headers User-Agent:<ua>] -- <url>`, run with `spawn`, 64 MiB stdout cap | 30 s; on "unsupported site" or a generic direct link, falls back to an HTTP Range probe (20 s) |
 | Height probe (`heightProbeArgs`) | `-J --no-playlist --no-warnings [--cookies <path>] --ignore-config [--no-cache-dir] [--add-headers Referer:<r>] [--add-headers User-Agent:<ua>] -- <url>`, before a Best download with no known height. Both probes pass `--ignore-config` exactly once, with or without a cookie file. | 30 s |
-| Download (`downloadArgs`) | `--no-playlist --newline --progress --no-warnings --continue --no-overwrites --encoding utf-8 --retries 3`, `--ffmpeg-location`, `-o <literal dir\base>.%(ext)s`, with `inFolder` concatenating the folder and base name and `literalTemplate` escaping the result, a `FETCHLY_PROGRESS` progress template, `--print after_move:FETCHLY_FILE ...`, format and merge flags, optional subtitles and `--limit-rate`, `--ignore-config` on every download, then the optional `--add-headers Referer:<r>` and `--add-headers User-Agent:<ua>` elements, then `-- <url>` | none (stopped by the user or the queue) |
+| Download (`downloadArgs`) | `--no-playlist --newline --progress --no-warnings --continue --no-overwrites --encoding utf-8 --retries 3`, `--ffmpeg-location`, `-o <literal dir\base>.%(ext)s`, with `inFolder` concatenating the folder and base name and `literalTemplate` escaping the result, a `FETCHLY_PROGRESS` progress template, a `FETCHLY_POST` postprocess template, `--print after_move:FETCHLY_FILE ...`, format and merge flags, optional subtitles and `--limit-rate`, `--ignore-config` on every download, then the optional `--add-headers Referer:<r>` and `--add-headers User-Agent:<ua>` elements, then `-- <url>` | none (stopped by the user or the queue) |
 
 **Desktop link checks.** For a single public YouTube URL accepted by
 `src/shared/youtube.ts`, the desktop metadata probe adds
@@ -129,8 +129,9 @@ last. Ties keep the extension's order.
 
 ## Output parsing
 
-`parseLine` reads the progress lines, the final file line and `[Merger]` / `[ExtractAudio]` lines (shown as
-merging). Fetchly requests UTF-8 so Windows preserves Arabic names in the output pipe. On exit 0, `reportedName` checks the media `after_move` path. It must be fully qualified, name
+`parseLine` reads the progress lines, the final file line and the `FETCHLY_POST started` lines of `Merger`,
+`ExtractAudio` and `VideoRemuxer` (shown as merging). yt-dlp's own `[Merger]` lines never appear: `--print` turns on
+its quiet mode. Fetchly requests UTF-8 so Windows preserves Arabic names in the output pipe. On exit 0, `reportedName` checks the media `after_move` path. It must be fully qualified, name
 a file below the root and have no trailing separator. Its resolved parent must exactly equal the resolved job folder.
 The leaf must start with the job’s exact base name, followed by a supported media extension
 or the exact fallback `unknown_video`. For `Clip`, a report of `Clip.MP4`, `Clip.avi` or `Clip.unknown_video`

@@ -116,7 +116,8 @@ function download(name) {
       progress(100, 1000);
       progress(500, 1000);
       progress(1000, 1000);
-      out(`[Merger] Merging formats into "${outputPath}"`);
+      // As the real one with --print: its own [Merger] line is silent, and only a requested template reports the step.
+      if (args.includes('postprocess:FETCHLY_POST %(progress.status)s %(progress.postprocessor)s')) out('FETCHLY_POST started Merger');
       writeFileSync(outputPath, 'video');
       out(`FETCHLY_FILE 1080 ${outputPath}`);
       break;

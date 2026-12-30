@@ -310,6 +310,11 @@ describe('downloadArgs options', () => {
     expect(valueOf(args, '--print')).toBe(`after_move:${FILE_PREFIX} %(height)s %(filepath)s`);
   });
 
+  it('asks for the steps after the transfer, which --print would silence', () => {
+    const after = args.slice(args.indexOf('--progress-template') + 2);
+    expect(valueOf(after, '--progress-template')).toBe('postprocess:FETCHLY_POST %(progress.status)s %(progress.postprocessor)s');
+  });
+
   it('puts the url last, after a -- separator', () => {
     expect(args.slice(-2)).toEqual(['--', URL]);
   });
