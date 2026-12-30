@@ -165,8 +165,12 @@ own rules: `extension/AGENTS.md`; its side of the protocol: `docs/api-convention
   `{ state: 'wait' }` (exactly that one key) means the worker's X20 refused the poll and made no call; it changes no
   X20 state. The loop counts it as neither a failure nor a reset and polls again 2 s later. An app reply of
   `200 { state: 'wait' }` is not that: it ends the run as `mismatch`.
-- X12: one hand-off per tab per 3000 ms; a second is dropped silently. X20: per tab, one poll call in flight and at
-  most one call per 1000 ms. Both live in the worker's memory and reset when it restarts (A3-Q21).
+- X12: one hand-off per tab per 3000 ms; a second is dropped silently. A media click takes the turn when it is
+  accepted and gives it back if it ends before any call to the app: its record is missing, the candidate store cannot
+  be read, or the tab navigates first (at once, not when the read ends). An excluded source never takes the turn. From
+  the call on the turn is kept, whatever the client answers (`not_paired` and `storage_blocked` included). X20: per
+  tab, one poll call in flight and at most one call per 1000 ms. Both live in the worker's memory and reset when it
+  restarts (A3-Q21).
 - Content script (`src/content.ts`, rules in `src/lib/contentModel.ts`):
   - The button and the toast are plain `div` hosts made with `createElementNS` in the XHTML namespace, each with a
     closed shadow root. A custom-element name is never used, because a page could register it first.
