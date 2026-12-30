@@ -27,7 +27,7 @@ describe('searchItems', () => {
   it.each<[string, unknown[]]>([
     ['night', ['sky']], ['EGYPT', ['sky']], ['sky egypt', ['sky']], ['[4k]', ['sky']], ['.*', []], ['sky lecture', []],
     ['درس العود', ['oud']], ['الاول', ['oud']], ['الأوّل', ['oud']], ['محاضره', ['talk']], ['محاضرة الحلقه 5', ['talk']], ['الحلقة ٥', ['talk']], ['6', ['talk']],
-    ['على', ['talk']], ['علي الرحمن', ['talk']],
+    ['على', ['talk']], ['علي الرحمن', ['talk']], ['\ufecb\ufee0\ufef2', ['talk']],
     ['lecture', [['p', 'l1', 'l2']]], ['lecture 2', [['p', 'l2']]],
     ['databases', [['p', 'l1', 'l2']]], ['databases 2', [['p', 'l2']]], ['intro', [['p', 'l1']]],
   ])('finds %j', (query, expected) => {

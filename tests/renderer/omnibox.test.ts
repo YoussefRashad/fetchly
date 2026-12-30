@@ -22,7 +22,7 @@ describe('readOmnibox', () => {
     expect(read(text)).toEqual(link(url, host));
   });
 
-  it.each([
+  it.each<[string, string]>([
     ['Watch this https://example.org/a, it is good', 'https://example.org/a'],
     ['(https://example.org/a)', 'https://example.org/a'],
     ['see https://example.org/Foo_(bar)).', 'https://example.org/Foo_(bar)'],
@@ -33,6 +33,17 @@ describe('readOmnibox', () => {
     ['[https://example.org/a](https://example.org/a)', 'https://example.org/a'],
     ['see `https://example.org/a` or *https://example.org/a*', 'https://example.org/a'],
     ['«https://example.org/a»', 'https://example.org/a'],
+    ['x<https://example.org/a>y', 'https://example.org/a'],
+    ['see HTTPS://example.org/a', 'HTTPS://example.org/a'],
+    ['see [https://example.org/a]', 'https://example.org/a'],
+    ['see {https://example.org/a}', 'https://example.org/a'],
+    ['see https://example.org/a[1]{2}', 'https://example.org/a[1]{2}'],
+    ['[a/b](https://example.org/a)', 'https://example.org/a'],
+    ['_https://example.org/a_', 'https://example.org/a'],
+    ['see ~~https://example.org/a~~ or ||https://example.org/a||.', 'https://example.org/a'],
+    ['see https://example.org/a_', 'https://example.org/a_'],
+    ['https://example.org. next', 'https://example.org'],
+    ...[...'.,;:!?…’،؛؟'].map(end => [`see https://example.org/a${end} ok`, 'https://example.org/a'] satisfies [string, string]),
     ['https://example.org/a or https://example.org/a.', 'https://example.org/a'],
   ])('finds the link inside %j', (text, url) => {
     expect(read(text)).toEqual(link(url, 'example.org'));
@@ -50,6 +61,8 @@ describe('readOmnibox', () => {
     ['https://example.org/a.zip then b.zip', 'https://example.org/a.zip', 'example.org'],
     ['https://example.org/watch?v=1 and read notes.pdf', 'https://example.org/watch?v=1', 'example.org'],
     ['see https://example.org/My File.zip', 'https://example.org/My File.zip', null],
+    ['https://example.org/Movie [1080p](1).mp4', 'https://example.org/Movie [1080p](1).mp4', null],
+    ['https://example.org/get?file=My File.zip', 'https://example.org/get?file=My', 'example.org'],
     ['شاهد (https://example.org/My File.zip)', 'https://example.org/My File.zip', null],
   ])('keeps a file name with spaces and drops the words after a link: %j', (text, url, host) => {
     expect(read(text)).toEqual(link(url, host));
@@ -85,7 +98,10 @@ describe('readOmnibox', () => {
   it.each([
     'https://alice:12 34@example.org/a', 'https://alice 34@example.org/a', 'get https://alice:12"34@example.org/a',
     'https://u:p b.zip c@example.org/x', 'https://www. example.org/a', 'https:/example.org/a b',
-    'https:/example.org/a see https://example.net/c', 'https://example.org/a or https://alice:1 2@example.net/b',
+    'https:/example.org/a see https://example.net/c', 'https://example.org/a https:/example.net/b',
+    'https://www.example .org/a', 'https://www.example. org/a',
+    'web.example.org/save/https://example.net/a ok', '(web.example.org/save/https://example.net/a)',
+    '192.168.1.1:8080/p/https://example.net/a', 'https://example.org/a or https://alice:1 2@example.net/b',
   ])('refuses %j, which it cannot cut safely', text => {
     expect(read(text)).toEqual({ kind: 'badLink' });
   });
@@ -123,6 +139,7 @@ describe('readOmnibox', () => {
     });
 
   it.each(['ftp://example.org/a', 'magnet:?xt=urn:btih:1', 'file:///C:/a.mp4', 'javascript:alert(1)',
+    'data:text/plain,hi', 'file:notes', 'mailto:name@example.org',
     'blob:https://example.org/1', 'https://', 'https://[invalid', 'http://%'])('refuses %s', text => {
     expect(read(text)).toEqual({ kind: 'badLink' });
   });
@@ -135,6 +152,10 @@ describe('readOmnibox', () => {
     read('https://example.org/' + ' a'.repeat(100000));
     read(' https://e.org/a'.repeat(20000));
     read('https://' + 'a '.repeat(100000));
+    read('https://a.b' + ' c.zip'.repeat(33333));
+    read('https://a.%/x' + ' .7z'.repeat(50000));
+    read('_'.repeat(100000) + 'https://a.b/' + '_'.repeat(100000));
+    read('https://a' + '. '.repeat(100000));
     expect(performance.now() - start).toBeLessThan(2000);
   });
 });

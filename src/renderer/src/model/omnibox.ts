@@ -63,7 +63,9 @@ function firstLink(text: string): string | null {
   const authority = text.slice(text.indexOf('//') + 2).split(/[/?#\\]/u, 1)[0] ?? '';
   if (/[\s<>"“”«»]/u.test(authority.slice(0, Math.max(0, authority.lastIndexOf('@'))))) return null;
 
-  const [body = ''] = text.split(/[<>"“”«»]|\]\(/u, 1);
+  const [body = ''] = text.split(/[<>"“”«»]|\]\((?=https?:)/iu, 1);
+  // Part of a host cut off by a space can be another site: "https://www.youtube .com".
+  if (/^https?:\/\/[^\s/?#]*(?:\s+\.[a-z\d]|\.\s+[a-z\d-]+[/?#:])/iu.test(body)) return null;
   const words = body.split(/(\s+)/u);
   const plain = withoutClosing(words[0] ?? '');
   if (words.length > 1) {
@@ -73,7 +75,9 @@ function firstLink(text: string): string | null {
       const word = withoutClosing(words[i] ?? '');
       if (!isFileName(word.split(/[?#]/u, 1)[0] ?? '')) continue;
       const named = words.slice(0, i).join('') + word;
+      // Only the host can make it invalid, so a longer cut would fail too.
       if (URL.canParse(named)) return named;
+      break;
     }
   }
   return URL.canParse(plain) ? plain : null;
@@ -105,14 +109,25 @@ export function readOmnibox(raw: string, isDownload: (text: string) => boolean):
     return { kind: 'badLink' }; // The app would have to repair this link, so it cannot tell where it ends.
   }
 
-  const starts = [...text.matchAll(linkStart)].map(match => match.index + match[0].length - (match[1] ?? '').length);
+  const starts: number[] = [];
+  for (const match of text.matchAll(linkStart)) {
+    const front = match[0].slice(0, -(match[1] ?? '').length);
+    // An address that carries a link, such as an archive page, is not the link it carries.
+    if (/[/?#][^()[\]]*$/u.test(front)) return { kind: 'badLink' };
+    starts.push(match.index + front.length);
+  }
   const links = new Set<string>();
   for (const [i, start] of starts.entries()) {
-    const found = firstLink(text.slice(start, starts[i + 1]));
+    let found = firstLink(text.slice(start, starts[i + 1]));
     if (!found) return { kind: 'badLink' };
+    // A link may end in one of these, so drop only the closing half of a pair: _https://…_
+    const mark = text.charAt(start - 1);
+    if (/[_~|]/u.test(mark)) while (found.endsWith(mark)) found = found.slice(0, -1);
     links.add(found);
   }
   const [first] = links;
+  // Another link that the app would have to repair must not be dropped in silence.
+  if (first && /\shttps?:(?!\/\/)\S/iu.test(text)) return { kind: 'badLink' };
   if (first) return links.size > 1 ? { kind: 'links', text: [...links].join('\n') } : link(first);
   return { kind: 'search', query: text };
 }

@@ -13,7 +13,8 @@
 
 ## One Downloads view · approved 2026-12-30
 
-[Frozen plan](docs/plans/2026-12-30-one-downloads-view.md) · [Approved screens](docs/roadmap/prototypes/one-downloads-view/README.md).
+[Frozen plan](docs/plans/2026-12-30-one-downloads-view.md) · [Amendment 1](docs/plans/2026-12-30-one-downloads-view-amendment-1.md) ·
+[Approved screens](docs/roadmap/prototypes/one-downloads-view/README.md).
 Four pull requests to `dev`. None merges before Beta 3 is tagged.
 
 - [ ] Phase 1 — Rules for sections, links and search, with no visible change
