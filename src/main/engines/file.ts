@@ -244,6 +244,17 @@ function stillComplete(stage: Stage): boolean {
   }
 }
 
+/** The final counters of a completed transfer: whole numbers, each zero (not counted) or the size on disk. */
+function countersAllow(size: bigint, ...counters: unknown[]): boolean {
+  return counters.every(count => typeof count === 'string' && /^[0-9]+$/u.test(count) &&
+    Number.isSafeInteger(Number(count)) && (BigInt(count) === 0n || BigInt(count) === size));
+}
+
+/** aria2 answers "GID 0123456789abcdef is not found". Other refusals say nothing about the transfer. */
+function unknownGid(error: unknown): boolean {
+  return error instanceof Aria2RpcError && /^GID [0-9a-f]+ is not found$/iu.test(error.message.trim());
+}
+
 /** Publish without replacing any prior destination. Preserve an unconfirmed result for recovery. */
 async function publish(stage: Stage, dir: string, name: string, done: unknown, total: unknown): Promise<string | number> {
   const target = win32.join(dir, name);
@@ -255,11 +266,7 @@ async function publish(stage: Stage, dir: string, name: string, done: unknown, t
     const { size } = current;
     // Chunked transfers can end with both counters still at zero.
     if (size > BigInt(Number.MAX_SAFE_INTEGER)) return 'finished without a file';
-    for (const count of [done, total]) {
-      if (typeof count !== 'string' || !/^[0-9]+$/u.test(count)) return 'finished without a file';
-      const bytes = Number(count);
-      if (!Number.isSafeInteger(bytes) || (bytes > 0 && BigInt(bytes) !== size)) return 'finished without a file';
-    }
+    if (!countersAllow(size, done, total)) return 'finished without a file';
     stage.verified = current;
     const free = () => absent(target) && absent(target + '.aria2');
     if (!free()) return NAME_TAKEN;
@@ -621,7 +628,7 @@ export class FileEngine implements Engine {
       if (e instanceof Aria2RpcError) {
         let forgotten = false;
         const result = await entry.rpc.call('aria2.tellStatus', [gid, STATUS_KEYS]).catch((error: unknown) => {
-          forgotten = error instanceof Aria2RpcError;
+          forgotten = unknownGid(error);
           return null;
         });
         if (entry.released || entry.publishing) return;
@@ -629,7 +636,7 @@ export class FileEngine implements Engine {
         if (isRecord(result) && status === 'complete') {
           return entry.stage ? this.completeStage(jobId, entry, entry.stage, result) : this.completeInPlace(jobId, entry, result);
         }
-        if (isRecord(result) && FINAL_ERRORS[String(result['errorCode'])] === NAME_TAKEN) this.refused.add(jobId);
+        if (isRecord(result)) this.noteRefusal(jobId, entry, result);
         if (status === 'removed' || status === 'error') return this.confirmStop(jobId, entry, true);
         // Without a stage to protect, a download that aria2 no longer knows has stopped.
         if (forgotten && !entry.stage) return this.confirmStop(jobId, entry);
@@ -657,17 +664,17 @@ export class FileEngine implements Engine {
   private completeInPlace(jobId: string, entry: Tracked, result: Record<string, unknown>): void {
     if (entry.released || this.tracked.get(jobId) !== entry) return;
     void entry.rpc.call('aria2.removeDownloadResult', [entry.gid]).catch(() => undefined);
-    this.settleCompleted(jobId, entry, this.finished(jobId, entry, result['completedLength']));
+    this.settleCompleted(jobId, entry, this.finished(jobId, entry, result));
   }
 
-  private finished(jobId: string, entry: Tracked, reported: unknown): EngineEvent {
+  private finished(jobId: string, entry: Tracked, result: Record<string, unknown>): EngineEvent {
     const failure = (reason: string): EngineEvent => ({ jobId, type: 'error', outcome: 'failed', reason, retryable: false });
     const fileName = finishedLeaf(entry.dir, entry.fileName);
     if (fileName === null) return failure('finished without a file');
     try {
       const size = sizeAt(win32.join(entry.dir, fileName));
       // Another size means that another program replaced the file after aria2 closed it.
-      if (size === null || String(size) !== reported) return failure(NAME_TAKEN);
+      if (size === null || !countersAllow(BigInt(size), result['completedLength'], result['totalLength'])) return failure(NAME_TAKEN);
       return { jobId, type: 'done', fileName, actualHeight: null, finalBytes: size };
     } catch {
       return failure('finished without a file');
@@ -681,6 +688,12 @@ export class FileEngine implements Engine {
     entry.settleStop = null;
     this.finish(jobId, entry, result);
     settle?.(new Error(STOP_FAILED));
+  }
+
+  /** A pending stop hides the event of an ended transfer, but Cancel must still know that the name was taken. */
+  private noteRefusal(jobId: string, entry: Tracked, status: Record<string, unknown>): void {
+    if (entry.released || this.tracked.get(jobId) !== entry) return;
+    if (status['status'] === 'error' && FINAL_ERRORS[String(status['errorCode'])] === NAME_TAKEN) this.refused.add(jobId);
   }
 
   private rejectStop(jobId: string, entry: Tracked): void {
@@ -780,9 +793,9 @@ export class FileEngine implements Engine {
     } catch (e) {
       entry.polling = false;
       if (!this.owns(jobId, entry)) return;
-      // A matching RPC error does not prove that aria2 has stopped writing the private file.
+      // Even an unknown download does not prove that aria2 has stopped writing the private file.
       // Keep polling staged transfers until a terminal status or the original daemon's exit.
-      if (!entry.stage && e instanceof Aria2RpcError) {
+      if (!entry.stage && unknownGid(e)) {
         return this.finish(jobId, entry, { jobId, type: 'error', outcome: 'failed', reason: 'download was removed', retryable: true });
       }
       if (!this.daemonAlive()) {
@@ -799,6 +812,7 @@ export class FileEngine implements Engine {
     if (isRecord(st) && st['status'] === 'complete') {
       return entry.stage ? this.completeStage(jobId, entry, entry.stage, st) : this.completeInPlace(jobId, entry, st);
     }
+    if (isRecord(st)) this.noteRefusal(jobId, entry, st);
     if (!this.owns(jobId, entry)) return;
     entry.failures = 0;
     entry.stallShown = false;
@@ -920,6 +934,9 @@ export function createRpcClient(port: number, secret: string, fetchImpl: typeof 
   };
 }
 
+/** Quit has 5 s in all, so a silent aria2 is killed well before an ordinary call would give up. */
+const SHUTDOWN_ANSWER_MS = 1000;
+
 /** Wraps a started aria2 process: whether it lives, who hears of an exit nobody asked for, and how to stop it. */
 export function daemonHandle(child: ChildProcess, rpc: Aria2Rpc): Aria2Daemon {
   let exited = child.exitCode !== null || child.signalCode !== null;
@@ -941,7 +958,7 @@ export function daemonHandle(child: ChildProcess, rpc: Aria2Rpc): Aria2Daemon {
       // Marked first: aria2 may exit while it answers shutdown.
       asked = true;
       try {
-        await rpc.call('aria2.shutdown', []);
+        await Promise.race([rpc.call('aria2.shutdown', []), delay(SHUTDOWN_ANSWER_MS, undefined, { ref: false })]);
       } catch {
         // not answering any more
       }

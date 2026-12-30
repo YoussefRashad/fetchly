@@ -1402,7 +1402,8 @@ describe('FileEngine on a controlled clock', () => {
       engine.start(job, ctx);
       await untilProgress();
       // Asked for the status after the refusal, aria2 no longer knows the download.
-      for (const method of [...refused, TELL]) rpc.refuse.add(method);
+      for (const method of refused) rpc.refuse.add(method);
+      rpc.forget();
       await engine.stop(job.id);
       const seen = events.length;
       const polls = tellCalls();
@@ -1512,7 +1513,8 @@ describe('FileEngine on a controlled clock', () => {
       const job = fileJob({ bytesDone: 4 });
       engine.start(job, ctx);
       await untilProgress();
-      rpc.refuse.add('aria2.remove').add(TELL);
+      rpc.refuse.add('aria2.remove');
+      rpc.forget();
       await engine.discard(job);
       for (const f of files()) expect(existsSync(f)).toBe(false);
     });
@@ -1691,7 +1693,7 @@ describe('FileEngine on a controlled clock', () => {
       const job = fileJob();
       engine.start(job, ctx);
       await untilProgress();
-      rpc.refuse.add(TELL);
+      rpc.forget();
       await tick();
       expect(errorsOf()).toEqual([errorEvent(job, 'download was removed')]);
       const polls = tellCalls();
@@ -2344,6 +2346,14 @@ describe('daemonHandle', () => {
     await waitFor(() => !daemon.alive());
     await sleep(150);
     expect(called).toBe(0);
+  });
+
+  it('stop kills the process within a second when shutdown gets no answer at all', async () => {
+    const daemon = daemonHandle(child, { call: () => new Promise(() => undefined) });
+    const from = Date.now();
+    await daemon.stop();
+    expect(Date.now() - from).toBeLessThan(2000);
+    await waitFor(() => !daemon.alive());
   });
 
   it('an exit caused by the shutdown call itself is an asked-for one', async () => {

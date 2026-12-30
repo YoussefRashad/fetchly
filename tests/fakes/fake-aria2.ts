@@ -27,6 +27,11 @@ export class FakeAria2 implements Aria2Rpc {
     this.scripts.push(statuses);
   }
 
+  /** aria2 no longer knows any download, as after a removed result was purged. */
+  forget(): void {
+    this.byGid.clear();
+  }
+
   methods(): string[] {
     return this.calls.map((c) => c.method);
   }

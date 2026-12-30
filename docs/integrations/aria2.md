@@ -81,7 +81,7 @@ marks only a verified completion with the download's source URL.
   before a crash. If the name was not refused before, the job is done and aria2 is not asked.
 - The daemon runs with `--continue`, which writes over a shorter file without a control file. Every resumable add
   sets `continue=false`, so a file saved while aria2 waits for the server is kept too.
-- When a resumable transfer completes, the file must have the length that aria2 reports. Another size means that it
+- When a resumable transfer completes, the file must have the length that aria2 reports in both counters (zero means not counted). Another size means that it
   was replaced, and the job fails with "file already exists".
 - Known limits: without a file identity stored in the job, these files are taken for ours:
   - a file no larger than the known size that replaces a paused partial while its `.aria2` file stays;
@@ -111,11 +111,12 @@ before removing any old files. A file's size alone does not prove that the downl
 ## Stop
 
 Pause runs `forcePause`, then `remove`. A refused removal can mean completion won the race. Fetchly then asks for the
-final status. A stop is confirmed by the daemon's exit, by `removed` or `error` and, for a resumable transfer, by
-aria2 no longer knowing the download. On any other answer, or none, the transfer stays ours and is watched again. A
-proven completion wins over a simultaneous Pause or Cancel, also when the answer arrives while the stop waits. During
-Quit the queue still marks and saves such a completion, even after it has saved the interrupted snapshot. The daemon
-receives `aria2.shutdown`, then `child.kill()`, within the 5 s quit budget.
+final status. A stop is confirmed by the daemon's exit, by `removed` or `error` and, for a resumable transfer, by the
+answer "GID … is not found". On any other answer, or none, the transfer stays ours and is watched again. A proven
+completion wins over a simultaneous Pause or Cancel, also when the answer arrives while the stop waits. During Quit
+the queue still marks and saves such a completion, even after it has saved the interrupted snapshot. Within the 5 s
+quit budget, the queue has 3.5 s to finish its stops. Then, or earlier when it is done, the daemon receives
+`aria2.shutdown`, and `child.kill()` follows its answer or 1 s of silence.
 
 Cancel waits for a confirmed stop. Non-resumable cleanup never deletes either final name. Resumable cleanup skips all
 folder reads and deletions if the stored folder fails `isFixedDir`. Otherwise one listing serves both names. Both

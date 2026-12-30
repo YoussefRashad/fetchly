@@ -49,8 +49,10 @@ function lookup(file: string) {
 }
 
 /** The stage log is independent of jobs.json. A removed job can still have a recoverable file. */
-export function stageRecovery(data: string, notify: () => void, reserved: (path: string) => boolean = () => false) {
+export function stageRecovery(data: string, tell: () => void, reserved: (path: string) => boolean = () => false) {
   const log = path.join(data, 'stages.json');
+  /** The window can be gone. That must never undo or hide a change already saved. */
+  const notify = () => { try { tell(); } catch { /* The next status push shows it. */ } };
   const entries = new Map<string, Item>();
   const active = new Set<string>();
   /** The log could not be read at start. It is never written over. */
@@ -116,6 +118,8 @@ export function stageRecovery(data: string, notify: () => void, reserved: (path:
       entries.set(dir, row);
       active.add(dir);
       try { flush(); } catch (error) { active.delete(dir); entries.delete(dir); notify(); throw error; }
+      // The first entry already changes the status while recovery is off.
+      if (!enabled) notify();
       return;
     }
     if (!previous || previous.id !== id || previous.folder !== identity(stage.directory) || previous.payload !== identity(stage.payload)) return;

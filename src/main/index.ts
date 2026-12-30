@@ -555,13 +555,15 @@ if (!app.requestSingleInstanceLock()) {
     const portableStopped = stopPortable?.();
     const startupStopped = host?.stopStarting();
     const cap = new Promise<void>((r) => setTimeout(r, 5000));
+    const queueStopped = (async () => {
+      await serverStopped;
+      await host?.queue()?.shutdown();
+    })();
     const tidy = (async () => {
-      try {
-        await serverStopped;
-        await host?.queue()?.shutdown();
-      } finally {
-        await host?.daemon()?.stop();
-      }
+      // aria2 must end within the cap even when it no longer answers the queue. Its end then settles the queue's stops.
+      await Promise.race([queueStopped.catch(() => undefined), new Promise<void>((r) => setTimeout(r, 3500))]);
+      await host?.daemon()?.stop();
+      await queueStopped;
     })();
     const stopped = Promise.allSettled([tidy, installsStopped, mediaStopped, portableStopped, startupStopped]);
     void Promise.race([stopped, cap]).then(() => app.exit(0));

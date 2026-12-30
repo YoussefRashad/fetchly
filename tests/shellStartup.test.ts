@@ -8,6 +8,7 @@ it.each([
   ['drains pending work on Quit after renderer failure', 'renderer'],
   ['drains pending work on Quit after tray failure', 'tray'],
   ['drains pending work on Quit after startup', 'none'],
+  ['ends aria2 on Quit while the queue still waits for it', 'aria2'],
   ['denies new windows even if Windows rejects the external releases link', 'link'],
 ] as const)('%s', async (_description, failure) => {
   vi.resetModules();
@@ -17,6 +18,8 @@ it.each([
   const stop = vi.fn(async () => {});
   const exit = vi.fn();
   const engineStart = vi.fn();
+  const pendingQueue = Promise.withResolvers<void>();
+  const daemonStop = vi.fn(async () => { pendingQueue.resolve(); });
   const pendingUpdate = Promise.withResolvers<void>();
   const pendingStart = Promise.withResolvers<void>();
   let boot!: () => Promise<void>;
@@ -74,8 +77,8 @@ it.each([
     EngineHost: class {
       start = engineStart;
       stopStarting = () => pendingStart.promise;
-      queue = () => null;
-      daemon = () => null;
+      queue = () => failure === 'aria2' ? { shutdown: () => pendingQueue.promise } : null;
+      daemon = () => failure === 'aria2' ? { stop: daemonStop } : null;
     },
   }));
   vi.useFakeTimers();
@@ -90,6 +93,17 @@ it.each([
       // Let Vitest surface any unhandled rejection before this case finishes.
       await vi.advanceTimersByTimeAsync(1);
       expect(quit).not.toHaveBeenCalled();
+      return;
+    }
+    if (failure === 'aria2') {
+      pendingUpdate.resolve();
+      pendingStart.resolve();
+      quit();
+      await vi.advanceTimersByTimeAsync(3499);
+      expect(daemonStop).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(2);
+      expect(daemonStop).toHaveBeenCalledOnce();
+      expect(exit).toHaveBeenCalledExactlyOnceWith(0);
       return;
     }
     if (failure === 'none') {

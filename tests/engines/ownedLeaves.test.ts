@@ -55,10 +55,10 @@ beforeEach(() => {
   vi.mocked(rmSync).mockImplementation(p => { contents.delete(pathOf(String(p))); });
 });
 
-function fixture(kind: 'printed' | 'scan' | 'signed' | 'aria2', state: Job['state'], over: Partial<Job> = {}, script = [complete(10)]) {
+function fixture(kind: 'printed' | 'scan' | 'signed' | 'aria2', state: Job['state'], over: Partial<Job> = {}, script = [complete(10)], daemonAlive = () => true) {
   const rpc = new FakeAria2();
   rpc.script(...script);
-  const file = new FileEngine(rpc);
+  const file = new FileEngine(rpc, { daemonAlive });
   const media = new MediaEngine({ command: 'unused', prefixArgs: [] }, 'unused', {
     cookieFiles: { write: () => join(dir, 'unused.txt'), remove: vi.fn(), sweep: vi.fn() },
   });
@@ -381,9 +381,54 @@ describe('a resumable transfer that ends while it is being stopped', () => {
     expect((await queue.job(job.id, verb)).ok).toBe(true);
   });
 
-  it('is stopped once aria2 no longer knows it', async () => {
+  it('is not stopped or given up when aria2 refuses to tell its status', async () => {
     const { queue, job, rpc } = await running(active(4, 100, 1));
     rpc.refuse.add('aria2.remove').add('aria2.tellStatus');
+    expect((await queue.job(job.id, 'cancel')).ok).toBe(false);
+    const asked = rpc.methods().length;
+    await waitFor(() => rpc.methods().slice(asked).filter(method => method === 'aria2.tellStatus').length > 1);
+    expect(ACTIVE.has(state(queue)!)).toBe(true);
+    expect([...contents.keys()]).toEqual([leaf, leaf + '.aria2']);
+  });
+
+  it('Cancel keeps a pair whose refusal arrived while it waited, even if aria2 then exits', async () => {
+    let alive = true;
+    const { queue, job, rpc } = fixture('aria2', 'paused', { bytesDone: 4, bytesTotal: 100 }, [failed(13, 'exists')], () => alive);
+    const answer = rpc.hold('aria2.tellStatus');
+    await queue.job(job.id, 'resume');
+    await waitFor(() => rpc.methods().includes('aria2.tellStatus'));
+    contents.set(leaf, 1n);
+    contents.set(leaf + '.aria2', 2n);
+    const release = rpc.hold('aria2.forcePause');
+    const cancelled = queue.job(job.id, 'cancel');
+    await waitFor(() => rpc.methods().includes('aria2.forcePause'));
+    answer();
+    await new Promise(resolve => setTimeout(resolve, 20));
+    alive = false;
+    rpc.transportDown = true;
+    release();
+    expect((await cancelled).ok).toBe(true);
+    expect([...contents.keys()]).toEqual([leaf, leaf + '.aria2']);
+  });
+
+  it.each([
+    ['a total that differs from the file', { completedLength: '10', totalLength: '1000' }],
+    ['a total for an uncounted file', { completedLength: '0', totalLength: '1000' }],
+    ['a counter that is not a number', { completedLength: '10', totalLength: 'x' }],
+  ])('is not done with %s', async (_, counters) => {
+    const { queue, job, rpc, mark } = fixture('aria2', 'paused', { bytesTotal: 100 }, [{ ...complete(10), ...counters }]);
+    const answer = rpc.hold('aria2.tellStatus');
+    await queue.job(job.id, 'resume');
+    contents.set(leaf, 1n);
+    answer();
+    await waitFor(() => state(queue) === 'failed');
+    expect(mark).not.toHaveBeenCalled();
+  });
+
+  it('is stopped once aria2 no longer knows it', async () => {
+    const { queue, job, rpc } = await running(active(4, 100, 1));
+    rpc.refuse.add('aria2.remove');
+    rpc.forget();
     expect((await queue.job(job.id, 'pause')).ok).toBe(true);
     expect(state(queue)).toBe('paused');
   });
