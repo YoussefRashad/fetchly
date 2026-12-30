@@ -154,7 +154,8 @@ describe('a resumable download whose name was taken while it waited', () => {
     ['shorter than the download', { bytesDone: 0, bytesTotal: 100 }],
     ['longer than the download', { bytesDone: 0, bytesTotal: 5 }],
     ['in place of a removed partial', { bytesDone: 40, bytesTotal: 100 }],
-    ['when the size was never known', { bytesDone: 0, bytesTotal: null }],
+    ['of the same size before any progress', { bytesDone: 0, bytesTotal: 10 }],
+    ['when the size was never known', { bytesDone: 4, bytesTotal: null }],
   ])('never hands aria2 a file %s, and Cancel keeps it', async (_, bytes) => {
     contents.set(leaf, 1n);
     const { queue, job, mark, rpc } = fixture('aria2', 'paused', bytes);
@@ -168,16 +169,33 @@ describe('a resumable download whose name was taken while it waited', () => {
   });
 
   it.each([
-    ['its control file is present', { bytesDone: 0, bytesTotal: 100 }, true],
-    ['it finished just before the pause', { bytesDone: 4, bytesTotal: 10 }, false],
-    ['it has progress but no known size', { bytesDone: 4, bytesTotal: null }, false],
-  ])('still resumes when %s', async (_, bytes, controlled) => {
+    ['its control file is present', { bytesDone: 0, bytesTotal: 100 }, true, 'false'],
+    ['it finished just before the pause', { bytesDone: 4, bytesTotal: 10 }, false, undefined],
+  ])('still resumes when %s', async (_, bytes, controlled, adopt) => {
     contents.set(leaf, 1n);
     if (controlled) contents.set(leaf + '.aria2', 2n);
     const { queue, job, rpc } = fixture('aria2', 'paused', bytes);
     await queue.job(job.id, 'resume');
     await waitFor(() => queue.snapshot().jobs[0]?.state === 'done');
-    expect(rpc.methods()).toContain('aria2.addUri');
+    // Only our own complete file may be adopted without a control file.
+    expect((rpc.calls[0]?.params[1] as Record<string, unknown>)['continue']).toBe(adopt);
+  });
+
+  it('forbids aria2 to adopt a file that appears after the check', async () => {
+    const { queue, job, rpc } = fixture('aria2', 'paused', { bytesTotal: 100 });
+    await queue.job(job.id, 'resume');
+    expect(rpc.calls[0]).toMatchObject({ method: 'aria2.addUri', params: [[job.url], { continue: 'false' }] });
+  });
+
+  it('keeps a larger file saved over a partial whose control file is still there', async () => {
+    contents.set(leaf, 1n);
+    contents.set(leaf + '.aria2', 2n);
+    const { queue, job, rpc } = fixture('aria2', 'paused', { bytesDone: 4, bytesTotal: 5 });
+    await queue.job(job.id, 'resume');
+    expect(queue.snapshot().jobs[0]).toMatchObject({ state: 'failed', reason: 'file already exists' });
+    expect(rpc.calls).toEqual([]);
+    expect((await queue.job(job.id, 'cancel')).ok).toBe(true);
+    expect([...contents]).toEqual([[leaf, 1n]]);
   });
 });
 

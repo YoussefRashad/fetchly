@@ -57,8 +57,8 @@ let events: EngineEvent[];
 
 const fileJob = (over: Partial<Job> = {}): Job =>
   makeJob({ kind: 'file', quality: null, baseName: null, url: 'https://example.com/x.zip', dir, fileName: 'x.zip', ...over });
-/** For a spec that writes 'finished' before the start: a file of the full size leaves aria2 nothing to write. */
-const wholeFile = { bytesTotal: 'finished'.length };
+/** For a spec that writes 'finished' before the start: our own complete file leaves aria2 nothing to write. */
+const wholeFile = { bytesDone: 1, bytesTotal: 'finished'.length };
 const ended = () => events.find((e) => e.type === 'done' || e.type === 'error');
 
 type Progress = Extract<EngineEvent, { type: 'progress' }>;
@@ -151,7 +151,7 @@ describe('FileEngine', () => {
       method: 'aria2.addUri',
       params: [['https://example.com/x.zip'], {
         dir: resumable ? dir : options.dir, out: resumable ? 'x.zip' : 'payload.part', 'max-download-limit': '307200',
-        ...(resumable ? {} : { split: '1', 'max-connection-per-server': '1', 'always-resume': 'false' }),
+        ...(resumable ? { continue: 'false' } : { split: '1', 'max-connection-per-server': '1', 'always-resume': 'false' }),
       }],
     });
   });
@@ -285,7 +285,7 @@ describe('FileEngine', () => {
     expect(events.length).toBe(seen);
     expect(ended()).toBeUndefined();
     expect(rpc.calls.filter((c) => c.method !== TELL)).toEqual([
-      { method: 'aria2.addUri', params: [['https://example.com/x.zip'], { dir, out: 'x.zip', 'max-download-limit': '0' }] },
+      { method: 'aria2.addUri', params: [['https://example.com/x.zip'], { dir, out: 'x.zip', 'max-download-limit': '0', continue: 'false' }] },
       { method: 'aria2.forcePause', params: [FIRST_GID] },
       { method: 'aria2.remove', params: [FIRST_GID] },
     ]);
@@ -1930,7 +1930,7 @@ describe('FileEngine on a controlled clock', () => {
       await flush();
       expect(b.calls[0]).toEqual({
         method: 'aria2.addUri',
-        params: [['https://example.com/x.zip'], { dir, out: 'x.zip', 'max-download-limit': '0' }],
+        params: [['https://example.com/x.zip'], { dir, out: 'x.zip', 'max-download-limit': '0', continue: 'false' }],
       });
       await tick(2);
       expect(events.some((e) => e.type === 'progress' && e.bytesDone === 20)).toBe(true);
@@ -2706,12 +2706,12 @@ describe('aria2 stored folder', () => {
       engine.start(job, ctx);
       await waitFor(ended);
       expect(lookup.mock.calls).toEqual(
-        ['x.zip', 'x.zip.aria2', 'x.zip.aria2', 'x.zip'].map(leaf => [join(resolved, leaf)]));
+        ['x.zip', 'x.zip.aria2', 'x.zip'].map(leaf => [join(resolved, leaf)]));
       expect(read.mock.calls).toEqual([[resolved]]);
       expect(ended()).toMatchObject({ type: 'error', reason: 'finished without a file' });
     } finally { read.mockReset(); lookup.mockReset(); }
     expect(rpc.calls[0]).toEqual({
-      method: 'aria2.addUri', params: [[job.url], { dir: resolved, out: 'x.zip', 'max-download-limit': '0' }],
+      method: 'aria2.addUri', params: [[job.url], { dir: resolved, out: 'x.zip', 'max-download-limit': '0', continue: 'false' }],
     });
     expect(job.dir).toBe(folder);
   });

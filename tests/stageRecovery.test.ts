@@ -16,11 +16,12 @@ function setup(reserved: (path: string) => boolean = () => false) {
   writeFileSync(file, 'first');
   const identity = () => ({ dir, directory: lstatSync(dir, { bigint: true }), payload: lstatSync(file, { bigint: true }) });
   const stage = identity();
-  const open = () => stageRecovery(data, () => undefined, reserved);
+  const notify = vi.fn();
+  const open = () => stageRecovery(data, notify, reserved);
   const book = open();
   book.ready(true);
   book.change('id', stage, 'started', 'movie.mp4');
-  return { base, dir, data, file, stage, book, open, identity };
+  return { base, dir, data, file, stage, book, open, identity, notify };
 }
 
 describe('staged transfer recovery', () => {
@@ -196,8 +197,23 @@ describe('staged transfer recovery', () => {
     expect(readFileSync(target, 'utf8')).toBe('first');
   });
 
+  it('reviews a kept file whose last record could not be written, without a restart', async () => {
+    const { book, stage, file, data } = setup();
+    const locked = vi.spyOn(fs, 'renameSync').mockImplementationOnce(() => { throw Error('busy'); });
+    try {
+      expect(() => book.change('id', stage, 'complete')).toThrow();
+    } finally { locked.mockRestore(); }
+    expect(book.status()).toBe('available');
+    const prompt = vi.fn(async () => 'discard' as const);
+    await book.review(prompt);
+    expect(prompt).toHaveBeenCalledWith(expect.objectContaining({ complete: true, file }));
+    expect(existsSync(file)).toBe(false);
+    expect(book.status()).toBeUndefined();
+    expect(JSON.parse(readFileSync(join(data, 'stages.json'), 'utf8'))).toEqual({ version: 1, items: [] });
+  });
+
   it('refuses a new stage while the journal cannot be written, then recovers without a restart', () => {
-    const { base, book, stage, open } = setup();
+    const { base, book, stage, open, notify } = setup();
     const dir = join(base, '.fetchly-abcdefghijklmnop');
     mkdirSync(dir);
     writeFileSync(join(dir, 'payload.part'), 'next');
@@ -205,10 +221,12 @@ describe('staged transfer recovery', () => {
     const locked = vi.spyOn(fs, 'renameSync').mockImplementation(() => { throw Error('busy'); });
     try {
       expect(() => book.change('next', next, 'started', 'other.mp4')).toThrow();
-      expect(() => book.change('id', stage, 'complete')).toThrow();
       expect(book.status()).toBe('unavailable');
+      expect(() => book.change('id', stage, 'complete')).toThrow();
     } finally { locked.mockRestore(); }
+    notify.mockClear();
     book.change('next', next, 'started', 'other.mp4');
+    expect(notify).toHaveBeenCalledOnce();
     expect(book.status()).toBe('available');
     const items = (JSON.parse(readFileSync(join(base, 'data', 'stages.json'), 'utf8')) as { items: { id: string; bytes: string | null }[] }).items;
     // The completion recorded during the failure is written with the next change.

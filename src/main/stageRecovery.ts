@@ -79,7 +79,10 @@ export function stageRecovery(data: string, notify: () => void, reserved: (path:
       const temp = lookup(log + '.tmp');
       if (temp && (!temp.isFile() || temp.nlink !== 1n)) throw failed();
       writeAtomic(data, log, json);
-      unsaved = false;
+      if (unsaved) {
+        unsaved = false;
+        notify();
+      }
     } catch {
       unsaved = true;
       throw failed();
@@ -147,9 +150,10 @@ export function stageRecovery(data: string, notify: () => void, reserved: (path:
   }
 
   function status() {
-    if (unavailable || unsaved || (!enabled && entries.size)) return 'unavailable' as const;
+    if (unavailable || (!enabled && entries.size)) return 'unavailable' as const;
+    // A kept file can be reviewed even if its last record was not saved: the review writes the journal again.
     if ([...entries.keys()].some(dir => !active.has(dir))) return 'available' as const;
-    return undefined;
+    return unsaved ? 'unavailable' as const : undefined;
   }
 
   async function review(ask: (entry: RecoveryOffer) => Promise<Choice>, id?: string) {

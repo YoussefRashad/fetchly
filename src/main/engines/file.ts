@@ -303,19 +303,25 @@ function canWriteOutput(dir: string, fileName: string): boolean {
 }
 
 /**
- * aria2 runs with --continue, so it would write over a shorter file someone else saved under this name.
- * It creates its control file together with the payload and drops it only when the transfer is complete.
+ * What is at a resumable download's name: nothing or our partial (`open`), our complete file (`whole`),
+ * or a file someone else saved there (`taken`). aria2 creates its control file together with the payload
+ * and drops it only when the transfer is complete.
  */
-function occupiedByOther(job: Job, target: string): boolean {
-  if (!absent(target + '.aria2')) return false;
+function outputState(job: Job, target: string): 'open' | 'whole' | 'taken' {
   let size: number;
   try {
     size = lstatSync(target).size;
   } catch (error) {
-    return (error as NodeJS.ErrnoException | null)?.code !== 'ENOENT';
+    return (error as NodeJS.ErrnoException | null)?.code === 'ENOENT' ? 'open' : 'taken';
   }
+  if (!absent(target + '.aria2')) return outgrown(job, size) ? 'taken' : 'open';
   // Finished just before a pause or a crash: nothing is left to write.
-  return job.bytesTotal === null ? job.bytesDone === 0 : size !== job.bytesTotal;
+  return job.bytesDone > 0 && size === job.bytesTotal ? 'whole' : 'taken';
+}
+
+/** A partial never exceeds the known total, so a larger file replaced it and its control file is stale. */
+function outgrown(job: Job, size: number): boolean {
+  return job.bytesTotal !== null && size > job.bytesTotal;
 }
 
 export class FileEngine implements Engine {
@@ -356,8 +362,10 @@ export class FileEngine implements Engine {
       return;
     }
     let stage: Stage | null = null;
+    let output: ReturnType<typeof outputState> | null = null;
     if (job.resumable) {
-      if (occupiedByOther(job, win32.join(dir, job.fileName))) {
+      output = outputState(job, win32.join(dir, job.fileName));
+      if (output === 'taken') {
         this.emit({ jobId, type: 'error', outcome: 'failed', reason: 'file already exists', retryable: false });
         return;
       }
@@ -417,6 +425,9 @@ export class FileEngine implements Engine {
       // With the default, a control file left by a pause makes aria2 give up on a server without ranges.
       options['always-resume'] = 'false';
     }
+    // The daemon's --continue adopts any shorter file without a control file. aria2 opens the file only after the
+    // server answers, so one saved meanwhile would be written over. A control file still resumes without it.
+    if (output === 'open') options['continue'] = 'false';
     // Only the keys `referer` and `user-agent`, each when its value is sendable; never `header`, and never the cookies.
     const headers = sendableHeaders(ctx.extras);
     if (headers.referer !== null) options['referer'] = headers.referer;
@@ -467,7 +478,8 @@ export class FileEngine implements Engine {
       return;
     }
     // Only a verified control file identifies a partial. The payload needs its own proof.
-    if (discardLeaf(job.dir, job.fileName + '.aria2', listed)) discardLeaf(job.dir, job.fileName, listed);
+    const replaced = outputState(job, win32.join(job.dir, job.fileName)) === 'taken';
+    if (discardLeaf(job.dir, job.fileName + '.aria2', listed) && !replaced) discardLeaf(job.dir, job.fileName, listed);
   }
 
   /**

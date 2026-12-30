@@ -62,6 +62,7 @@ Keep the exclusive suite lock for the entire run.
 | 46 | Download a small signed installer (`.exe`) and a `.url` shortcut file, then press Open on each. | Fetchly asks first, with Cancel as the default. Cancel opens nothing. Open on the `.exe` shows the Windows security prompt for a downloaded program. |
 | 47 | Add a direct link to a `.torrent` file (a Linux distribution's torrent works). | The `.torrent` file itself is saved and the job is `done`; nothing is downloaded over BitTorrent and no aria2 port stays open for peers. |
 | 48 | Start the app and paste a video link at once, before the tools have finished starting. | The add dialog opens after a short wait; no "download failed" or "yt-dlp stopped" message. |
+| 49 | Set "Downloads at the same time" to 1 and add two large direct files. While the second waits, save a small file under its name in the same folder. Let it start, press Retry, then remove it. | It fails with "file already exists" both times. Your small file keeps its content. |
 
 ## Non-resumable files on Windows
 
