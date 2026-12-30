@@ -78,7 +78,7 @@ describe('readOmnibox', () => {
     const urls = ['https://example.org/a', 'https://example.org/a_b-c~', 'https://example.org/w?v=A1_&l=2#t', 'https://example.org/F_(x)',
       'https://example.org/My File.zip', 'https://example.org/ملف الدرس.mp4', 'http://example.org:8080/a/'];
     const wraps = [['', ''], ['(', ')'], ['[', ']'], ['"', '"'], ['«', '»'], ['<', '>'], ['`', '`'], ['*', '*'], ['**', '**'], ['_', '_'],
-      ['||', '||'], ['_(', ')_'], ['_*', '*_'], ['[text](', ')'], ['Link:', '']] as const;
+      ['||', '||'], ['_(', ')_'], ['_*', '*_'], ['[text](', ')'], ['_[text](', ')_'], ['~~[a [b]](', ')~~'], ['[text](', ')more'], ['[text](', ' "title")'], ['Link:', '']] as const;
     const before = ['', 'see ', 'شاهد ', 'note: ', 'a/b '];
     const after = ['', '.', ', ok', '؟ شكرا', ' now', '!'];
     for (const url of urls) for (const [open, close] of wraps) for (const front of before) for (const end of after) {
@@ -112,6 +112,11 @@ describe('readOmnibox', () => {
     ['https://example.org/a.zip «https://example.net/b.zip»', ['https://example.org/a.zip', 'https://example.net/b.zip']],
     ['«https://example.org/a»«https://example.net/b»', ['https://example.org/a', 'https://example.net/b']],
     ['https://example.org/My File.zip, https://example.net/b', ['https://example.org/My File.zip', 'https://example.net/b']],
+    ['[a](https://example.org/a)[b](https://example.net/b)', ['https://example.org/a', 'https://example.net/b']],
+    ['[a](https://example.org/a),[b c](https://example.net/b)', ['https://example.org/a', 'https://example.net/b']],
+    ['|[a [x]](https://example.org/a)|[b [y]](https://example.net/F_(x))|', ['https://example.org/a', 'https://example.net/F_(x)']],
+    ['[![Video](https://example.org/a.jpg)](https://example.net/b)', ['https://example.org/a.jpg', 'https://example.net/b']],
+    ['[https://example.org/a](https://example.net/b)', ['https://example.org/a', 'https://example.net/b']],
   ])('never merges or cuts one of several links: %j', (text, urls) => {
     expect(read(text)).toEqual({ kind: 'links', text: urls.join('\n') });
   });
@@ -121,7 +126,8 @@ describe('readOmnibox', () => {
     'https://u:p b.zip c@example.org/x', 'https://www. example.org/a', 'https:/example.org/a b',
     'https:/example.org/a see https://example.net/c', 'https://example.org/a https:/example.net/b',
     'https://example.org/a (https:/example.net/b)', 'https://example.org/a "https:/example.net/b"',
-    'https://example.org/a Mirror:https:/example.net/b', '[a](https://example.org/a)[b](https://example.net/b)',
+    'https://example.org/a Mirror:https:/example.net/b',
+    'https://example.org/a Source/mirror:https:/example.net/b', 'https://example.org/a [b](https:/example.net/b)',
     'https://www.example. org', 'https://www.exam ple.org/a', 'https://www.example .org/a', 'https://www.example. org/a',
     'web.example.org/save/https://example.net/a ok', '(web.example.org/save/https://example.net/a)',
     '192.168.1.1:8080/p/https://example.net/a', 'https://example.org/a or https://alice:1 2@example.net/b',
@@ -178,6 +184,7 @@ describe('readOmnibox', () => {
     read('a.b/'.repeat(50000) + '(https://example.org/');
     read('('.repeat(200000) + 'https://example.org/');
     read(')[a'.repeat(60000) + ' https://example.org/a');
+    read('](https://a.b/('.repeat(20000));
     read('https://a.b' + ' c.zip'.repeat(33333));
     read('https://a.%/x' + ' .7z'.repeat(50000));
     read('_'.repeat(100000) + 'https://a.b/' + '_'.repeat(100000));

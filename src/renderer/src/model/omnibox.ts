@@ -53,6 +53,19 @@ function withoutClosing(link: string, marks = ''): string {
   return link.slice(0, end);
 }
 
+/** Put spaces around the address of each Markdown link, [text](https://…), which ends at its own closing bracket. */
+function spaceMarkdown(text: string): string {
+  const [before = '', ...targets] = text.split(/\]\((?=https?:)/iu);
+  return [before, ...targets.map(target => {
+    let depth = 0;
+    for (let i = 0; i < target.length; i++) {
+      if (target[i] === '(') depth++;
+      else if (target[i] === ')' && --depth < 0) return target.slice(0, i) + ' ' + target.slice(i + 1);
+    }
+    return target;
+  })].join(' ');
+}
+
 // A word can glue something to the front of its link, as in "Mirror:https://". A second link in the same word is part
 // of the first one, as in an archive address.
 const linkStart = /(?:^|[\s<>"“”«»])[^\s<>"“”«»]*?(https?:\/\/)/giu;
@@ -66,7 +79,7 @@ function firstLink(text: string, marks: string): string | null {
   const authority = text.slice(text.indexOf('//') + 2).split(/[/?#\\]/u, 1)[0] ?? '';
   if (/[\s<>"“”«»]/u.test(authority.slice(0, Math.max(0, authority.lastIndexOf('@'))))) return null;
 
-  const [body = ''] = text.split(/[<>"“”«»]|\]\((?=https?:)/iu, 1);
+  const [body = ''] = text.split(/[<>"“”«»]/u, 1);
   // Part of a host cut off by a space can be another site: "https://www.youtube .com".
   if (/^https?:\/\/[^\s/?#]*(?:\s+\.[a-z\d]|\.\s+[a-z][a-z\d-]+(?::\d|[/?#]\S))/iu.test(body)) return null;
   const words = body.split(/(\s+)/u);
@@ -112,8 +125,9 @@ export function readOmnibox(raw: string, isDownload: (text: string) => boolean):
     return { kind: 'badLink' }; // The app would have to repair this link, so it cannot tell where it ends.
   }
 
+  const spaced = spaceMarkdown(text);
   const starts: { at: number; marks: string }[] = [];
-  for (const match of text.matchAll(linkStart)) {
+  for (const match of spaced.matchAll(linkStart)) {
     const front = match[0].slice(0, -(match[1] ?? '').length);
     // An address that carries a link, such as an archive page, is not the link it carries.
     if (/[.:][^.:/?#]+[/?#]/u.test(front.split(/[()[\]]/u).at(-1) ?? '')) return { kind: 'badLink' };
@@ -121,13 +135,13 @@ export function readOmnibox(raw: string, isDownload: (text: string) => boolean):
   }
   const links = new Set<string>();
   for (const [i, { at, marks }] of starts.entries()) {
-    const found = firstLink(text.slice(at, starts[i + 1]?.at), marks);
+    const found = firstLink(spaced.slice(at, starts[i + 1]?.at), marks);
     if (!found) return { kind: 'badLink' };
     links.add(found);
   }
   const [first] = links;
-  // Another link must not be dropped in silence: one the app would have to repair, or [one](https://…)[two](https://…)
-  if (first && (/(?:^|[\s<>"“”«»])[^\s<>"“”«»/?#]*?https?:(?!\/\/)\S/iu.test(text) || /\)\[[^\][]*\]\(https?:/iu.test(text))) return { kind: 'badLink' };
+  // Another link that the app would have to repair must not be dropped in silence.
+  if (first && /(?:^|[\s<>"“”«»])(?:(?!:\/\/)[^\s<>"“”«»])*?https?:(?!\/\/)\S/iu.test(spaced)) return { kind: 'badLink' };
   if (first) return links.size > 1 ? { kind: 'links', text: [...links].join('\n') } : link(first);
   return { kind: 'search', query: text };
 }
