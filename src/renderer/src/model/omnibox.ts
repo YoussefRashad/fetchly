@@ -35,8 +35,11 @@ function trimEdges(text: string): string {
 
 const openers = new Map([[')', '('], [']', '['], ['}', '{']]);
 
-/** Drop the punctuation that closes a sentence, but keep a bracket that the link itself opened. */
-function withoutClosing(link: string): string {
+/**
+ * Drop the punctuation that closes a sentence, but keep a bracket that the link itself opened. A link may really end in
+ * one of `_~|`, so these go only when they are among the marks that stood before it, as in _https://…_
+ */
+function withoutClosing(link: string, marks = ''): string {
   const counts = new Map<string, number>();
   for (const char of link) counts.set(char, (counts.get(char) ?? 0) + 1);
   let end = link.length;
@@ -44,7 +47,7 @@ function withoutClosing(link: string): string {
     const last = link.charAt(end - 1);
     const opener = openers.get(last);
     const closers = counts.get(last) ?? 0;
-    if (opener ? closers <= (counts.get(opener) ?? 0) : !/[.,;:!?'’…،؛؟`*\p{Cf}]/u.test(last)) break;
+    if (opener ? closers <= (counts.get(opener) ?? 0) : !marks.includes(last) && !/[.,;:!?'’…،؛؟`*\p{Cf}]/u.test(last)) break;
     counts.set(last, closers - 1);
   }
   return link.slice(0, end);
@@ -58,21 +61,21 @@ const linkStart = /(?:^|[\s<>"“”«»])[^\s<>"“”«»]*?(https?:\/\/)/giu;
  * The link at the start of a text, or null when it is not safe to cut. A file name with spaces runs to its first word
  * with a file ending. Any other link ends at the first space.
  */
-function firstLink(text: string): string | null {
+function firstLink(text: string, marks: string): string | null {
   // A space in a login would leave its user name as the host.
   const authority = text.slice(text.indexOf('//') + 2).split(/[/?#\\]/u, 1)[0] ?? '';
   if (/[\s<>"“”«»]/u.test(authority.slice(0, Math.max(0, authority.lastIndexOf('@'))))) return null;
 
   const [body = ''] = text.split(/[<>"“”«»]|\]\((?=https?:)/iu, 1);
   // Part of a host cut off by a space can be another site: "https://www.youtube .com".
-  if (/^https?:\/\/[^\s/?#]*(?:\s+\.[a-z\d]|\.\s+[a-z\d-]+[/?#:])/iu.test(body)) return null;
+  if (/^https?:\/\/[^\s/?#]*(?:\s+\.[a-z\d]|\.\s+[a-z][a-z\d-]+(?::\d|[/?#]\S))/iu.test(body)) return null;
   const words = body.split(/(\s+)/u);
-  const plain = withoutClosing(words[0] ?? '');
+  const plain = withoutClosing(words[0] ?? '', marks);
   if (words.length > 1) {
     // "https://www. example.org" is a broken link, not a site named www.
-    if (/^https?:\/\/[^./?#]*$/iu.test(plain)) return null;
+    if (/^https?:\/\/(?:www\.)?[^./?#]*$/iu.test(plain)) return null;
     for (let i = 0; i < words.length && !/[?#]/u.test(plain); i += 2) {
-      const word = withoutClosing(words[i] ?? '');
+      const word = withoutClosing(words[i] ?? '', marks);
       if (!isFileName(word.split(/[?#]/u, 1)[0] ?? '')) continue;
       const named = words.slice(0, i).join('') + word;
       // Only the host can make it invalid, so a longer cut would fail too.
@@ -109,25 +112,22 @@ export function readOmnibox(raw: string, isDownload: (text: string) => boolean):
     return { kind: 'badLink' }; // The app would have to repair this link, so it cannot tell where it ends.
   }
 
-  const starts: number[] = [];
+  const starts: { at: number; marks: string }[] = [];
   for (const match of text.matchAll(linkStart)) {
     const front = match[0].slice(0, -(match[1] ?? '').length);
     // An address that carries a link, such as an archive page, is not the link it carries.
-    if (/[/?#][^()[\]]*$/u.test(front)) return { kind: 'badLink' };
-    starts.push(match.index + front.length);
+    if (/[.:][^.:/?#]+[/?#]/u.test(front.split(/[()[\]]/u).at(-1) ?? '')) return { kind: 'badLink' };
+    starts.push({ at: match.index + front.length, marks: /[([{*`'‘_~|]*$/u.exec(front.slice(-8))?.[0].replace(/[^_~|]/gu, '') ?? '' });
   }
   const links = new Set<string>();
-  for (const [i, start] of starts.entries()) {
-    let found = firstLink(text.slice(start, starts[i + 1]));
+  for (const [i, { at, marks }] of starts.entries()) {
+    const found = firstLink(text.slice(at, starts[i + 1]?.at), marks);
     if (!found) return { kind: 'badLink' };
-    // A link may end in one of these, so drop only the closing half of a pair: _https://…_
-    const mark = text.charAt(start - 1);
-    if (/[_~|]/u.test(mark)) while (found.endsWith(mark)) found = found.slice(0, -1);
     links.add(found);
   }
   const [first] = links;
-  // Another link that the app would have to repair must not be dropped in silence.
-  if (first && /\shttps?:(?!\/\/)\S/iu.test(text)) return { kind: 'badLink' };
+  // Another link must not be dropped in silence: one the app would have to repair, or [one](https://…)[two](https://…)
+  if (first && (/(?:^|[\s<>"“”«»])[^\s<>"“”«»/?#]*?https?:(?!\/\/)\S/iu.test(text) || /\)\[[^\][]*\]\(https?:/iu.test(text))) return { kind: 'badLink' };
   if (first) return links.size > 1 ? { kind: 'links', text: [...links].join('\n') } : link(first);
   return { kind: 'search', query: text };
 }
