@@ -177,6 +177,18 @@ describe('publishing', () => {
     expect(list()).toEqual(['Clip (2).en.vtt', 'Clip (2).mp4', 'Clip.en.vtt']);
   });
 
+  it('gives the subtitles the stem of a video that lost the race for its name', async () => {
+    const { folder } = prepared({ 'media.f18.mp4': 'film', 'media.f18.en.vtt': 'text' });
+    const ready = await markReady(folder, 'Clip',
+      [{ from: 'media.f18.mp4', rest: '.mp4' }, { from: 'media.f18.en.vtt', rest: '.en.vtt' }], never);
+    vi.mocked(linkSync).mockImplementationOnce(() => {
+      writeFileSync(join(dir, 'Clip.mp4'), 'someone else');
+      throw fault('EEXIST');
+    });
+    expect(await publishReady(folder, ready, never)).toMatchObject({ name: 'Clip (2).mp4' });
+    expect(list()).toEqual(['Clip (2).en.vtt', 'Clip (2).mp4', 'Clip.mp4']);
+  });
+
   it('uses the move where the drive has no hard links', async () => {
     const { folder } = prepared({ 'payload.part': 'ours' });
     vi.mocked(linkSync).mockImplementationOnce(() => { throw fault('EPERM'); });
