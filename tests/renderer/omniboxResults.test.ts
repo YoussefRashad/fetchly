@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { queueCommands } from '../../src/renderer/src/components/queueCommands';
 import { readOmnibox } from '../../src/renderer/src/model/omnibox';
 import { fieldResults, type Choice } from '../../src/renderer/src/model/omniboxResults';
-import { typeDraft, editDraft, endSearch, replacesText, settleDraft, type UrlDraft } from '../../src/renderer/src/model/urlDraft';
+import { checkDraft, typeDraft, editDraft, endSearch, replacesText, settleDraft, type UrlDraft } from '../../src/renderer/src/model/urlDraft';
 import type { ListItem } from '../../src/renderer/src/rows';
 import { setLanguage } from '../../src/renderer/src/strings';
 import type { Group, Job } from '../../src/shared/types';
@@ -135,6 +135,24 @@ describe('a search typed over a link', () => {
     const paste = { inputType: 'insertFromPaste', data: null };
     expect(type(start, 'lesson', paste)).toMatchObject({ kept: { text: url } });
     expect(type(type(start, 'lesson', paste), 'https://example.net/b', paste)).not.toHaveProperty('kept');
+  });
+
+  it('does not keep a link that undo took back, and has nothing to go back to once undo brings the kept link', () => {
+    const paste = { inputType: 'insertFromPaste', data: null }, undo = { inputType: 'historyUndo', data: null };
+    const pasted = type(editDraft(start, 'example'), 'example.org', paste);
+    expect(isLink(pasted.text)).toBe(true);
+    expect(type(pasted, 'example', undo)).not.toHaveProperty('kept');
+    const search = type(start, 'lesson', paste);
+    expect(type(search, url, undo)).not.toHaveProperty('kept');
+    expect(type(type(search, url, undo), 'lesson', { ...undo, inputType: 'historyRedo' })).not.toHaveProperty('kept');
+  });
+
+  it('forgets the old link once a new one is checked, also when that check is cancelled', () => {
+    const typed = keys(start, 'https://example.net/b');
+    expect(typed).toMatchObject({ kept: { text: url } });
+    const checked = checkDraft(typed);
+    expect(checked).toEqual({ text: typed.text, revision: typed.revision, failure: null });
+    expect(type(checked, 'https', cut)).not.toHaveProperty('kept');
   });
 
   it('does not keep a link that is only being shortened, and an accepted link is gone', () => {
