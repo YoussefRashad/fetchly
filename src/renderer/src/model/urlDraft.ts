@@ -15,22 +15,30 @@ export function editDraft(draft: UrlDraft, text: string): UrlDraft {
   return { text, revision: draft.revision + 1, failure: null };
 }
 
+/** 'replace' put a new text in place of the whole old one. 'change' only added to it or shortened it. */
+export type EditKind = 'replace' | 'change' | 'undo' | 'redo';
+
 /**
- * Whether an edit by hand put a new text in place of the whole old one, and did not only add to it or shorten it. The
- * letters alone cannot tell: "h" can be a search over a link or what is left of it. `data` is null for a paste.
+ * What an edit by hand did. The letters alone cannot tell: "h" can be a search over a link or what is left of it.
+ * `data` is null for a paste.
  */
-export function replacesText(old: string, next: string, { inputType = '', data = null }: { inputType?: string; data?: string | null }): boolean {
-  // Undo and redo go back and forth between texts of the same writing.
-  return !/^(?:delete|history)/.test(inputType) && (data === null ? !next.includes(old) : data === next);
+export function editKind(old: string, next: string, { inputType = '', data = null }: { inputType?: string; data?: string | null }): EditKind {
+  if (inputType === 'historyUndo') return 'undo';
+  if (inputType === 'historyRedo') return next.includes(old) || old.includes(next) ? 'redo' : 'replace';
+  if (inputType.startsWith('delete')) return 'change';
+  return (data === null ? !next.includes(old) : data === next) ? 'replace' : 'change';
 }
 
-/** An edit by hand. `isLink` tells whether a text is one link, and `replaced` whether nothing is left of the old text. */
-export function typeDraft(draft: UrlDraft, text: string, replaced: boolean, isLink: (text: string) => boolean): UrlDraft {
+/** An edit by hand. `isLink` tells whether a text is one link. */
+export function typeDraft(draft: UrlDraft, text: string, kind: EditKind, isLink: (text: string) => boolean): UrlDraft {
   const next = editDraft(draft, text);
-  // An undo can bring the kept link back into the field, and then there is nothing left to go back to.
-  if (!text.trim() || (replaced && isLink(text)) || text === draft.kept?.text) return next;
+  if (!text.trim() || (kind === 'replace' && isLink(text))) return next;
+  // After an undo the field can hold the kept link itself. A redo goes back to the search over it. Any other edit starts
+  // from that link, so it is kept again only when a new text replaces it.
+  const onKept = draft.text === draft.kept?.text;
   // A name can look like a link on its way, as "report.pd" does before "report.pdf", so only a whole link is kept.
-  const kept = replaced && isLink(draft.text) ? { text: draft.text, failure: draft.failure } : draft.kept;
+  const kept = onKept ? (kind === 'replace' || kind === 'redo' ? draft.kept : undefined)
+    : kind === 'replace' && isLink(draft.text) ? { text: draft.text, failure: draft.failure } : draft.kept;
   return kept === undefined ? next : { ...next, kept };
 }
 

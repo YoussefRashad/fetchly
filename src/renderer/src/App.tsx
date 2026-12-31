@@ -511,7 +511,10 @@ export function App() {
   const awaiting = added !== null && !dialogOpen && !docked;
   useEffect(() => {
     if (!awaiting) return;
-    const moved = (e: Event) => { if (!(e instanceof KeyboardEvent) || e.key === 'Tab') setAdded(null); };
+    // Any key but one that is still held from Add, or a modifier on its own.
+    const moved = (e: Event) => {
+      if (!(e instanceof KeyboardEvent) || !(e.repeat || ['Control', 'Shift', 'Alt', 'Meta'].includes(e.key))) setAdded(null);
+    };
     window.addEventListener('keydown', moved, true);
     window.addEventListener('pointerdown', moved, true);
     return () => {

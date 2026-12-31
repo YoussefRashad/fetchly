@@ -96,6 +96,10 @@ export async function oneList(check) {
       const box = await button.boundingBox();
       for (const [down, up] of [
         [() => page.keyboard.down('Space'), () => page.keyboard.up('Space')],
+        [() => page.keyboard.down('Space'), async () => {
+          for (const key of ['Shift', 'Enter']) await page.keyboard.press(key);
+          await page.keyboard.up('Space');
+        }],
         [async () => { await page.mouse.move(box.x + 10, box.y + 10); await page.mouse.down(); }, () => page.mouse.up()],
       ]) {
         await publish(page, [job('run', 'downloading'), job('held', 'paused')]);
@@ -110,6 +114,15 @@ export async function oneList(check) {
       await button.press('Space');
       await settle(page);
       assert.deepEqual(await commands(page), [['job', 'held', 'resume']], 'A new press means what the button says now');
+      await publish(page, [job('run', 'downloading'), job('held', 'paused')]);
+      await page.mouse.move(box.x + 10, box.y + 10);
+      await page.mouse.down();
+      await page.mouse.move(box.x + 10, box.y + 200);
+      await page.mouse.up();
+      await publish(page, [job('run', 'done'), job('held', 'paused')]);
+      await button.evaluate(el => el.click());
+      await settle(page);
+      assert.equal((await commands(page)).length, 2, 'A press that ended outside does not block the next click of a tool');
     });
 
     await run('a failure past the limit goes back behind the button when the focus leaves the list', failures(4), async page => {
@@ -120,11 +133,20 @@ export async function oneList(check) {
       assert.deepEqual(await failed(), ['bad-0', 'bad-1', 'bad-2', 'bad-3']);
       await row(page, 'bad-3').locator('[data-action=more]').click();
       await page.locator('.file-menu').waitFor();
-      assert.equal((await failed()).length, 4, 'Its own menu does not hide it');
+      assert.deepEqual(await failed(), ['bad-0', 'bad-1', 'bad-2', 'bad-3'], 'Its own menu does not hide it');
       await page.keyboard.press('Escape');
       await page.locator('.rail-settings').focus();
       await settle(page);
       assert.deepEqual(await failed(), ['bad-0', 'bad-1', 'bad-2', 'more']);
+      await page.locator('.urlbar input').focus();
+      await page.keyboard.press('Control+k');
+      await page.keyboard.type('bad-3');
+      await page.keyboard.press('Enter');
+      await page.locator('[data-queue-id=bad-3][data-toast-target]').waitFor();
+      await page.mouse.click(4, page.viewportSize().height - 4);
+      assert.equal(await page.evaluate(() => document.activeElement === document.body), true);
+      await settle(page);
+      assert.deepEqual(await failed(), ['bad-0', 'bad-1', 'bad-2', 'more'], 'A press on an empty place leaves the list too');
     });
 
     await run('a playlist closed under one filter still shows what another filter finds', [member('m1', 'paused', 1), member('m2', 'failed', 2)], async page => {
@@ -239,6 +261,23 @@ export async function oneList(check) {
       assert.equal(await focusedRow(page), at);
       assert.notEqual(at, 'new');
       assert.equal(await page.locator('[data-toast-target]').count(), 0);
+    });
+
+    await run('a late list does not take the focus from a field that was edited or searched', queue, async page => {
+      for (const act of [
+        async () => { await page.keyboard.type('x'); await page.keyboard.press('Backspace'); },
+        () => page.keyboard.press('Control+k'),
+        () => page.locator('.urlbar input').click(),
+      ]) {
+        await publish(page, queue);
+        await add(page);
+        await page.locator('.urlbar input').focus();
+        await act();
+        await publish(page, [...queue, job('new', 'queued', { url: link })]);
+        assert.ok(await page.evaluate(() => document.activeElement.matches('.urlbar input')));
+        assert.equal(await page.locator('[data-toast-target]').count(), 0);
+        await page.keyboard.press('Escape');
+      }
     });
 
     await run('a text typed after Add keeps the focus', queue, async page => {
