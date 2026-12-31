@@ -56,8 +56,6 @@ export interface FileEngineOptions {
   stageChanged?: (jobId: string, stage: StageIdentity, state: 'started' | 'recover' | 'complete' | 'released', fileName?: string) => void;
   /** Offer explicit recovery choices after a confirmed non-resumable Cancel. */
   reviewDiscarded?: (jobId: string) => Promise<void>;
-  /** Whether another job holds this final path. Default: none does. */
-  reserved?: (path: string, jobId: string) => boolean;
   /** Poll period in ms. Default 500. */
   pollMs?: number;
   /** false = the aria2 process is gone. Default: always alive. */
@@ -93,6 +91,8 @@ interface Tracked {
   /** The service this download was added to; every call for it goes there. */
   rpc: Aria2Rpc;
   fileName: string;
+  /** StartContext.reserved. */
+  reserved: (path: string) => boolean;
   dir: string;
   /** Null while addUri is pending or its outcome is unknown. Neither proves there is no writer. */
   gid: string | null;
@@ -357,7 +357,6 @@ export class FileEngine implements Engine {
   private readonly unreadable = new Set<string>();
   private readonly stageChanged: FileEngineOptions['stageChanged'];
   private readonly reviewDiscarded: FileEngineOptions['reviewDiscarded'];
-  private readonly reserved: (path: string, jobId: string) => boolean;
 
   constructor(
     private rpc: Aria2Rpc,
@@ -365,7 +364,6 @@ export class FileEngine implements Engine {
   ) {
     this.stageChanged = opts.stageChanged;
     this.reviewDiscarded = opts.reviewDiscarded;
-    this.reserved = opts.reserved ?? (() => false);
     this.pollMs = opts.pollMs ?? 500;
     this.daemonAlive = opts.daemonAlive ?? (() => true);
   }
@@ -393,6 +391,7 @@ export class FileEngine implements Engine {
     let hadControl = false;
     let controlFree = false;
     let fileName = job.fileName;
+    const reserved = ctx.reserved ?? (() => false);
     if (job.resumable) {
       folder = privateFolder(job);
       try {
@@ -413,7 +412,7 @@ export class FileEngine implements Engine {
       this.retryCleanup(jobId);
       try {
         // The stage record holds this name, so it cannot change later.
-        fileName = freeLeaf(dir, fileName, this.reservedFor(jobId));
+        fileName = freeLeaf(dir, fileName, reserved);
         stage = reserveStage(dir, failed => { void this.cleanup(jobId, failed, false); });
         this.stageChanged?.(jobId, stage, 'started', fileName);
         // The row takes the name now, so no download that is added meanwhile gets it too.
@@ -428,6 +427,7 @@ export class FileEngine implements Engine {
     const entry: Tracked = {
       rpc: this.rpc,
       fileName,
+      reserved,
       dir,
       gid: null,
       timer: null,
@@ -667,7 +667,7 @@ export class FileEngine implements Engine {
     const rest = win32.extname(entry.fileName);
     let ready: ReadyFile[];
     try {
-      ready = await markReady(folder, win32.basename(entry.fileName, rest), [{ from: PAYLOAD, rest }], this.reservedFor(jobId));
+      ready = await markReady(folder, win32.basename(entry.fileName, rest), [{ from: PAYLOAD, rest }], entry.reserved);
     } catch {
       return this.settleCompleted(jobId, entry, { jobId, type: 'error', outcome: 'failed', reason: CANNOT_WRITE, retryable: false });
     }
@@ -680,7 +680,7 @@ export class FileEngine implements Engine {
     try {
       // Told after the queue has finished starting its jobs.
       await Promise.resolve();
-      const saved = await publishReady(folder, ready, this.reservedFor(jobId));
+      const saved = await publishReady(folder, ready, entry.reserved);
       if (saved) result = { jobId, type: 'done', fileName: saved.name, actualHeight: null, finalBytes: saved.bytes };
       else {
         startOver(folder);
@@ -691,10 +691,6 @@ export class FileEngine implements Engine {
       result = { jobId, type: 'error', outcome: 'failed', reason: CANNOT_WRITE, retryable: true };
     }
     this.settleCompleted(jobId, entry, result);
-  }
-
-  private reservedFor(jobId: string): (path: string) => boolean {
-    return path => this.reserved(path, jobId);
   }
 
   /** Emits the result first, then tells a pending stop that the transfer had already ended. */

@@ -9,6 +9,7 @@ import { moveStagedFile, supportsStageMove } from '../src/main/engines/stagePubl
 import { Queue, type QueueDeps } from '../src/main/jobs/queue';
 import { Store } from '../src/main/jobs/store';
 import { markFromInternet } from '../src/main/fileSafety';
+import { nameConflicts } from '../src/main/naming';
 import { oldPartials } from '../src/main/oldPartials';
 import {
   dropFinished, dropPrivate, insidePrivateFolder, isReady, markReady, openPrivate, privateFolder, publishReady, readReady, startOver, type ReadyFile,
@@ -173,6 +174,14 @@ describe('publishing', () => {
     expect(await publishReady(folder, payload(), path => path === join(dir, 'x.zip'))).toMatchObject({ name: 'x (2).zip' });
   });
 
+  it('leaves a numbered stem that would hold up the name of another job', async () => {
+    const { folder } = prepared({ 'media.f18.mp4': 'film' });
+    writeFileSync(join(dir, 'Clip.mp4'), 'someone else');
+    // As Queue.reservesPath answers for a row with the name `Clip (2).zip`.
+    const reserved = (path: string) => nameConflicts(path.slice(dir.length + 1), ['Clip (2).zip'], []);
+    expect(await markReady(folder, 'Clip', [{ from: 'media.f18.mp4', rest: '.mp4' }], reserved)).toMatchObject([{ name: 'Clip (3).mp4' }]);
+  });
+
   it('uses one stem for a video and its subtitles', async () => {
     const { folder } = prepared({ 'media.f18.mp4': 'film', 'media.f18.en.vtt': 'text' });
     writeFileSync(join(dir, 'Clip.en.vtt'), 'someone else');
@@ -309,16 +318,14 @@ describe('publishing', () => {
 });
 
 /** The queue, the store and the engine under test, as the app wires them. A second call is a restart. */
-function run(engine: (reserved: (path: string, id: string) => boolean) => { file?: FileEngine; media?: MediaEngine }, jobs?: Job[],
+function run(engine: () => { file?: FileEngine; media?: MediaEngine }, jobs?: Job[],
   extrasFor: QueueDeps['extrasFor'] = job =>
     job.oneShotLogin ? { referer: null, userAgent: null, cookies: { origin: 'oneShot', cookies: [cookie] } } : null,
   markDownloaded: QueueDeps['markDownloaded'] = () => undefined) {
   const store = new Store(dir, dir);
   const unused = { on: vi.fn(), start: vi.fn(), stop: vi.fn(), discard: vi.fn(), setRateLimit: vi.fn() };
-  let queue: Queue | null = null;
-  const engines = engine((path, id) => queue?.reservesPath(path, id) ?? false);
-  queue = new Queue({
-    store, media: unused as Engine, file: unused as unknown as FileEngine, ...engines, straysCleared: true,
+  const queue = new Queue({
+    store, media: unused as Engine, file: unused as unknown as FileEngine, ...engine(), straysCleared: true,
     initial: jobs ? { jobs, groups: [] } : store.load().snapshot, settings: makeSettings({ autoResumeOnStart: false }),
     extrasFor, markDownloaded,
   });
@@ -329,7 +336,7 @@ function run(engine: (reserved: (path: string, id: string) => boolean) => { file
 describe('direct downloads', () => {
   let rpc: FakeAria2;
   let alive: boolean;
-  const build = (jobs?: Job[]) => run(reserved => ({ file: new FileEngine(rpc, { pollMs: 5, daemonAlive: () => alive, reserved }) }), jobs);
+  const build = (jobs?: Job[]) => run(() => ({ file: new FileEngine(rpc, { pollMs: 5, daemonAlive: () => alive }) }), jobs);
   const fileJob = (over: Partial<Job> = {}) => makeJob({
     dir, kind: 'file', quality: null, baseName: null, fileName: 'x.zip', url: 'https://example.com/x.zip', state: 'paused', ...over,
   });
@@ -574,6 +581,13 @@ describe('direct downloads', () => {
     expect(queue.snapshot().jobs.map(other => other.fileName)).toEqual(['x (2).zip', 'x (3).zip']);
   });
 
+  it('the first download after the start of the app leaves the name of a waiting row', () => {
+    writeFileSync(join(dir, 'x.zip'), 'someone else');
+    const rows = ['x.zip', 'x (2).zip'].map(fileName => fileJob({ resumable: false, fileName, state: 'queued' }));
+    const { queue } = build(rows);
+    expect(queue.snapshot().jobs.map(other => other.fileName)).toEqual(['x (3).zip', 'x (2).zip']);
+  });
+
   it('Remove keeps a complete file that only lacks its final name', async () => {
     const { job: stored, folder } = prepared({ 'p': 'ours' }, { state: 'failed', reason: 'cannot write to folder' });
     await markReady(folder, 'x', [{ from: 'p', rest: '.zip' }], never);
@@ -618,9 +632,9 @@ describe('media downloads', () => {
       console.log('FETCHLY_PROGRESS 1 2 NA 1 1');
       if (s.report) console.log('FETCHLY_FILE 720 ' + folder + '\\\\' + s.report);
       if (s.hold) setInterval(() => {}, 1000); else process.exitCode = s.code ?? 0;`;
-    return run(reserved => {
+    return run(() => {
       const media = new MediaEngine({ command: process.execPath, prefixArgs: ['-e', source, '--'] }, 'ffmpeg', {
-        reserved, cookieFiles: testCookieFiles(dir), kill, folderInUse,
+        cookieFiles: testCookieFiles(dir), kill, folderInUse,
       });
       engines.push(media);
       return { media };
@@ -901,7 +915,7 @@ describe('downloads that Beta 1 left unfinished', () => {
     const rpc = new FakeAria2();
     rpc.added = () => writeFileSync(join((rpc.calls.at(-1)!.params[1] as { dir: string }).dir, 'p'), 'new');
     rpc.script(complete(3));
-    const { queue, job } = run(reserved => ({ file: new FileEngine(rpc, { pollMs: 5, reserved }) }), [old(direct)]);
+    const { queue, job } = run(() => ({ file: new FileEngine(rpc, { pollMs: 5 }) }), [old(direct)]);
     await queue.job(job().id, 'resume');
     await waitFor(() => job().state === 'done');
     expect([read('x.zip'), read('x.zip.aria2'), read('x (2).zip')]).toEqual(['old', 'old', 'new']);

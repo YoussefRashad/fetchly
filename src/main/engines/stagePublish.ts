@@ -22,7 +22,7 @@ function missing(path: string): boolean {
 }
 
 /** The files that Fetchly and its tools finish inside a private folder. */
-const PRIVATE_LEAF = /^(?:payload\.(?:part|bin)|media\.[^\\/:]+)$/u;
+const PRIVATE_LEAF = /^(?:p|payload\.(?:part|bin)|media\.[^\\/:]+)$/u;
 
 // File.Move without overwrite on the same volume is a rename. Paths are data only.
 // Wait for permission so starting PowerShell does not widen the ownership-check window.

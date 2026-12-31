@@ -201,7 +201,8 @@ function freeStem(parent: string, base: string, rests: readonly string[], reserv
   let tries = 0;
   return freeName(base, '', stem => {
     if (++tries > NAME_TRIES) throw new Error('No free name');
-    return stem === base || rests.some(rest => !isStableLeaf(stem + rest) || nameConflicts(stem + rest, [], disk) || held(stem + rest));
+    // The row takes the stem as its base name, which can also hold up another job's name (`Clip (2).zip`).
+    return stem === base || reserved(path.join(parent, stem)) || rests.some(rest => !isStableLeaf(stem + rest) || nameConflicts(stem + rest, [], disk) || held(stem + rest));
   });
 }
 

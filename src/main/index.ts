@@ -276,9 +276,6 @@ async function main(): Promise<void> {
   };
   const pushStatus = (): void => send('fetchly:status', appStatus());
 
-  /** A finished download never takes the name of another job. */
-  const reserved = (path: string, jobId: string): boolean => engines.queue()?.reservesPath(path, jobId) ?? false;
-
   // Construct, wire and dispose the queue (F2). After a queue whose wiring failed, the next one
   // starts from that queue's final list, not from the list read at start.
   const lifecycle = createQueueLifecycle({
@@ -287,8 +284,8 @@ async function main(): Promise<void> {
     initial: loaded.snapshot,
     settings: () => settings,
     engines: (daemon) => ({
-      media: new MediaEngine({ command: binaries.path('yt-dlp'), prefixArgs: [] }, binaries.path('ffmpeg'), { cookieFiles, getWorkFolder, reserved }),
-      file: new FileEngine(daemon.rpc, { reserved, daemonAlive: () => daemon.alive(), stageChanged: recovery.change, reviewDiscarded: reviewRecovery }),
+      media: new MediaEngine({ command: binaries.path('yt-dlp'), prefixArgs: [] }, binaries.path('ffmpeg'), { cookieFiles, getWorkFolder }),
+      file: new FileEngine(daemon.rpc, { daemonAlive: () => daemon.alive(), stageChanged: recovery.change, reviewDiscarded: reviewRecovery }),
     }),
     send,
     attachTray: (queue) => {

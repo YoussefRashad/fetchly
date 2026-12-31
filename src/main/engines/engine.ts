@@ -46,6 +46,8 @@ export interface StartContext {
   rateLimitBytes: number | null;
   /** The headers (and, from A5, the sign-in) of this one start; null = none. */
   extras: RunExtras | null;
+  /** Whether another job holds this final path: a finished download never takes it. Absent: none does. */
+  reserved?: (path: string) => boolean;
 }
 
 /**

@@ -46,12 +46,11 @@ So the control file stays only beside a payload of exactly the job's known size,
 file first from 5 MiB (5,242,880 bytes) up. A smaller unfinished file can start again. After error 1 with 0 bytes twice in a row,
 each with a control file that nothing held open, the control file is deleted and the next attempt starts from zero.
 
-Non-resumable jobs also send `always-resume=false`. Each attempt reserves a new directory named
+Non-resumable jobs also send `always-resume=false`. Each attempt first chooses the next free name if something, also an older
+version's partial or its `.aria2` file, has the final name. The row takes that name, so no other download gets it. Then it reserves a new directory named
 `.fetchly-<random>` under the resolved destination and an empty `payload.part` with exclusive creation.
 These become `dir` and `out`. Fetchly records their volume IDs, file IDs and creation times before calling
-aria2. This also covers a probe with a known length followed by a GET without a length. A pre-existing final
-payload or `.aria2` file, including an older version's partial, stays: the download and its row take the next free name before its stage
-is recorded, so no download that is added later gets the same one. A name taken later gives "file already exists" and keeps the stage for review. The random suffix is 16 base64url characters. A preflight checks hard-link
+aria2. This also covers a probe with a known length followed by a GET without a length. A name taken later gives "file already exists" and keeps the stage for review. The random suffix is 16 base64url characters. A preflight checks hard-link
 support. On Windows, an unsupported link can select a same-volume move through the system PowerShell
 without overwriting a destination. Both paths need verifiable file identities.
 

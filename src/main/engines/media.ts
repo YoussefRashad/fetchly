@@ -35,8 +35,6 @@ function stableOutput(job: Job): boolean {
 }
 
 export interface MediaEngineOptions {
-  /** Whether another job holds this final path. Default: none does. */
-  reserved?: (path: string, jobId: string) => boolean;
   getWorkFolder?: () => string;
   deferRelease?: (callback: () => void) => void;
   /** Time limit of the height check before a Best download (ms). Default 30000. */
@@ -64,6 +62,8 @@ export interface MediaEngineOptions {
 
 interface Running {
   folder: string;
+  /** StartContext.reserved. */
+  reserved: (path: string) => boolean;
   /** The process that runs now: the height check first, then the download. */
   child: ChildProcess | null;
   releaseWithoutChild(): void;
@@ -295,6 +295,7 @@ export class MediaEngine implements Engine {
     let released = false;
     const entry: Running = {
       folder,
+      reserved: ctx.reserved ?? (() => false),
       child: null,
       releaseWithoutChild: () => release(null),
       stopping: null,
@@ -325,7 +326,7 @@ export class MediaEngine implements Engine {
       ({ jobId: job.id, type: 'error', outcome: 'failed', reason, retryable });
     // Told after the queue has finished starting its jobs.
     void Promise.resolve()
-      .then(() => publishReady(folder, ready, path => this.opts.reserved?.(path, job.id) ?? false))
+      .then(() => publishReady(folder, ready, entry.reserved))
       .then(async (saved): Promise<EngineEvent> => {
         if (saved) return { jobId: job.id, type: 'done', fileName: saved.name, actualHeight, finalBytes: saved.bytes };
         startOver(folder);
@@ -352,7 +353,7 @@ export class MediaEngine implements Engine {
     if (!main || bytes === null || (job.kind === 'media' && bytes === 0)) {
       return release({ jobId: job.id, type: 'error', outcome: 'failed', reason: 'finished without a file', retryable: false });
     }
-    void markReady(folder, base, [main, ...others], path => this.opts.reserved?.(path, job.id) ?? false).then(
+    void markReady(folder, base, [main, ...others], entry.reserved).then(
       ready => this.publish(job, folder, ready, actualHeight, entry, release),
       () => release({ jobId: job.id, type: 'error', outcome: 'failed', reason: CANNOT_WRITE, retryable: false }),
     );

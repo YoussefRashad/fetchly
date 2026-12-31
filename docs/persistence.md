@@ -43,7 +43,8 @@ of more than 219 characters has no control file, so Resume starts from zero, and
 to folder". Media downloads work there (tested at 230). Two copies of one profile that share a destination share these folders. A power cut can lose bytes that aria2's
 control file already counts. On a drive without hard links, a crash right after the move together with a foreign file of the same
 name, size and time is taken for the finished file. A subtitle that could not be saved after the last retry is deleted with the
-folder; its row says so. A crash during the flush leaves a complete file without a record, so it is downloaded again.
+folder; its row says so. A crash during the flush leaves a complete file without a record, so it is
+downloaded again, and Remove of a row that failed meanwhile deletes it.
 
 **From Beta 1.** It wrote unfinished data at the final name. Those downloads start from zero. Their old files are looked for once,
 to name them in a notice at start (`src/main/oldPartials.ts`), and are never read, moved or deleted.

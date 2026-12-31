@@ -1134,7 +1134,9 @@ export class Queue {
         this.limits.set(job.id, { bytes: limit });
         this.starting = { id: job.id, failed: false, terminal: failedAtStart };
         try {
-          this.engineOf(job).start(job, { settings: this.settings, rateLimitBytes: limit, extras });
+          this.engineOf(job).start(job, {
+            settings: this.settings, rateLimitBytes: limit, extras, reserved: path => this.reservesPath(path, job.id),
+          });
           if (this.starting.failed) failedThisRound = true;
         } finally {
           this.starting = null;
