@@ -6,7 +6,7 @@ the tools it downloads and runs, and the files it hands to the user. Changes in 
 
 ## 1. Local server, pairing and the signed proof (sensitive)
 
-Files: `src/main/server/{server,routes,handoffRoutes,pairing}.ts`, `src/main/handoff.ts`, `src/shared/protocol.ts`,
+Files: `src/main/server/{server,routes,handoffRoutes,pairing}.ts`, `src/main/handoff{,Http}.ts`, `src/shared/protocol.ts`,
 the pairing and hand-off handlers in `src/main/ipc.ts`, and the extension (below). Local rules: `src/main/server/AGENTS.md`.
 
 Invariants:
@@ -34,7 +34,7 @@ Invariants:
 For the threat model and the planned stored-login route, see the frozen
 `docs/superpowers/plans/2026-11-22-phase2-architecture.md`, sections 2 and 3.
 
-### Hand-off (`src/main/handoff.ts`, `src/main/fallback.ts`, `src/main/server/handoffRoutes.ts`; sensitive)
+### Hand-off (`src/main/handoff.ts`, `src/main/handoffHttp.ts`, `src/main/fallback.ts`, `src/main/server/handoffRoutes.ts`; sensitive)
 
 - One slot: one browser hand-off at a time, from its probe to its add dialog (states `probing`, `ready`, `shown`). A
   second one gets `429 busy` and the window is shown; no queue gives `503 not_ready`. Routes and answers:
@@ -67,10 +67,21 @@ For the threat model and the planned stored-login route, see the frozen
   ranges. It also rejects single-label or empty-label names, localhost and the suffixes `.localhost`, `.local`,
   `.internal` and `.home.arpa` after stripping trailing dots. Rejected hosts are skipped. The resolver
   deduplicates by canonical `href` and uses that same string for the probe, offer and job.
-- The host check does no DNS lookup. A public name can resolve internally, and redirects and manifest variants
-  can take the tools to internal hosts during a probe or download. The file probe checks the final URL only
-  after the request arrives. Rejecting it prevents that file offer. A paired, trusted click can expose the
-  outcome and elapsed time to the page. Candidate response bodies and headers stay out of the result.
+- `src/main/handoffHttp.ts` holds the network rules of a hand-off. For a candidate, and for a menu link whose page is
+  public and on another host or port, `mayStart` resolves the link's host before any tool starts. An address that is
+  not public ends the probe as `UNREACHABLE`. A failed or slow lookup lets the tool report its own error.
+- Every hand-off's file probe goes through `request`, one hop at a time, at most 10 redirects. Each hop's name is
+  resolved once, all its addresses are judged, and the socket can use only those. Once a hop was public, every later
+  one must be. Three hand-offs may start on an internal address: a `button` one, a link on the page's own host and port,
+  and a link on a page whose address is itself internal. A page without a Referer counts as public, and the Store
+  extension never sends one. An answer that mixes public and private addresses never counts as internal.
+- Two DNS answers are not refused: `198.18.0.0/15`, which VPN and proxy tunnels give for every name (the address
+  behind it is then unknown), and NAT64 `64:ff9b::/96`, judged by the IPv4 address inside. Neither is accepted as a
+  literal in a URL. Beside a tunnel answer, a private `fc00::/7` one is left out of Fetchly's own request.
+- This PC's own addresses, and the IPv6 networks it is on, count as internal even when they are public ones.
+- yt-dlp and aria2 make their own requests. Their redirects, manifest variants and later DNS lookups are not checked
+  (`TODO.md`). A paired, trusted click can expose the outcome and elapsed time to the page. Candidate response
+  bodies and headers stay out of the result.
 - Referer and User-Agent are checked at the route (`reduceReferer`, `isUserAgent`), in `parseJob` and again in
   `sendableHeaders` (`src/main/ytdlp/args.ts`, used by `headerArgs` and by `engines/file.ts`), before each becomes one `--add-headers` argv element or an aria2 `referer` / `user-agent` option. A
   Referer never carries a query, a fragment or userinfo, and never holds `"`.

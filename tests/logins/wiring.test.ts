@@ -13,7 +13,7 @@ it('C31 composes held cookies and stored headers', () => {
 });
 it('C31 maps all four combinations of resolver options without extra keys', async () => {
   const exe = { command: 'fake', prefixArgs: [] };
-  const deps = { getWorkFolder: () => 'work', exe: vi.fn(() => exe), probeUrl: vi.fn(), fetch: vi.fn(), cookieFiles: { write: vi.fn(), remove: vi.fn(), sweep: vi.fn() } };
+  const deps = { getWorkFolder: () => 'work', exe: vi.fn(() => exe), probeUrl: vi.fn(), fetch: vi.fn(), net: { mayStart: vi.fn(), request: vi.fn() }, cookieFiles: { write: vi.fn(), remove: vi.fn(), sweep: vi.fn() } };
   const headers = { referer: null, userAgent: null };
   const signal = new AbortController().signal;
   for (const signIn of [undefined, { cookies: [cookie], tools: 'chain' as const }]) {
@@ -22,7 +22,7 @@ it('C31 maps all four combinations of resolver options without extra keys', asyn
       deps.probeUrl.mockResolvedValueOnce(result);
       expect(await resolverProbe(deps)('url', headers, signal, acceptFinalUrl, signIn)).toBe(result);
       expect(deps.probeUrl.mock.lastCall).toStrictEqual(['url', exe, deps.fetch, 30000, {
-        getWorkFolder: deps.getWorkFolder, headers, signal, ...(acceptFinalUrl && { acceptFinalUrl }), ...(signIn && { signIn, cookieFiles: deps.cookieFiles }),
+        getWorkFolder: deps.getWorkFolder, net: deps.net, headers, signal, ...(acceptFinalUrl && { acceptFinalUrl }), ...(signIn && { signIn, cookieFiles: deps.cookieFiles }),
       }]);
     }
   }

@@ -599,17 +599,23 @@ from the implemented views. The proposed plan revisions alone do not close them.
 - Not defended by design (stated in `README.md`): same-user programs can read `pairing.json` and the extension's
   storage; any local process can fill the server's 16 connections or hold its port.
 - `src/main/server/handoffRoutes.ts`, `checkedUrl` (A3): a hand-off URL may name any host, loopback and private
-  ranges included, and redirects are not re-checked, so a page can have the app probe an address on the user's
+  ranges included, and (until 2026-12-30) redirects were not re-checked, so a page could have the app probe an address on the user's
   machine or network. Each probe needs the user's trusted click, and the page then reads `server answered N` (or a
   fixed reason) in the toast: a status oracle (the status itself is an accepted residual, amendment 3, AM3-5). Owner
   decision: refuse loopback, link-local and private targets for hand-offs (every redirect hop and the resolved
   address, DNS rebinding included), or show only a generic `probe_failed` for them. A4's open A4-Q10 covers the same
   residual. Found by an automated security review on 2026-11-29.
+  Status 2026-12-30: links from a public page to an internal address are refused, except on the page's own host and
+  port, and Fetchly's own request checks every redirect hop and DNS answer (`src/main/handoffHttp.ts`). The owner
+  approved the direct-link part on 2026-12-30. Intranet sites with ordinary-looking names need the link pasted, without cookies.
+  The Store extension sends no Referer, so every local link from it is refused, on a local page too.
+  A tunnel that answers from a private range other than `198.18.0.0/15`, and NAT64 on `64:ff9b:1::/48`, get those
+  hand-offs refused whose address must be public. The remaining follow-ups are in the owner's private notes.
 - **Resolved locally with `rendererSnapshot` and pull/push regression tests.** Original A3b NB2: `Queue.snapshot()` and the `fetchly:changed` push send whole jobs to the renderer, including the
   stored (query-free) Referer and the browser's User-Agent. The hand-off offer itself carries neither. Fix: project the
   renderer's job fields at both IPC boundaries, keeping the full snapshot for persistence.
 
-- A4-Q10 (plan 4.1). The candidate host rule skips directly excluded addresses before probing. It does no DNS
+- A4-Q10 (plan 4.1; as it was before `src/main/handoffHttp.ts`, 2026-12-30). The candidate host rule skips directly excluded addresses before probing. It does no DNS
   resolution or decoding of unlisted transition prefixes. yt-dlp was observed following redirects and fetching
   manifest variants on internal hosts. The file probe sees the final URL after the target receives the request.
   Download tools can make further requests with the hand-off headers. aria2 redirects and Chrome's own network
@@ -617,8 +623,8 @@ from the implemented views. The proposed plan revisions alone do not close them.
   per-tab throttle and three considered candidates limit exposure. The page can observe an outcome and timing
   per click. The renderer receives the chosen URL. Decided on 2026-11-29 by the orchestrator, with the owner's
   delegated authority: the plan's default residual is accepted for A4, with no code change (see Provisional
-  decisions). Follow-up: (b) re-validate every redirect hop on the file probe's fetch path (manual redirects with a
-  per-hop host check, at most 10 hops); (c) evaluate a filtering loopback proxy for yt-dlp and aria2, which would
+  decisions). Follow-up: (b, done 2026-12-30) re-validate every redirect hop on the file probe's fetch path
+  (manual redirects with a per-hop host check, at most 10 hops); (c) evaluate a filtering loopback proxy for yt-dlp and aria2, which would
   also close redirects, manifest variants and DNS (a sensitive component with its own plan).
 - A4 classification (plan 4.3). yt-dlp echoes a decoded file stem or unsupported URL into text read by
   `classifyError`. If every considered candidate looks protected, even an innocent name can produce a false

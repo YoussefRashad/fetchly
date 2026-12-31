@@ -17,6 +17,7 @@ import { MediaEngine } from './engines/media';
 import { createResolver } from './fallback';
 import { markFromInternet } from './fileSafety';
 import { createHandoff, type Handoffs } from './handoff';
+import { createHandoffHttp } from './handoffHttp';
 import { createHandlers, ipcHandler, type Handlers } from './ipc';
 import type { Queue } from './jobs/queue';
 import { DownloadListUnavailable, SettingsUnavailable, Store } from './jobs/store';
@@ -330,6 +331,7 @@ async function main(): Promise<void> {
         probeUrl: (...a) => tools.shared(() => probeUrl(...a)),
         exe: () => ({ command: binaries.path('yt-dlp'), prefixArgs: [] }),
         fetch,
+        net: createHandoffHttp(),
         cookieFiles,
         getWorkFolder,
       }),

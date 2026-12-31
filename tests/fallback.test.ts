@@ -232,6 +232,7 @@ describe('Y22–Y26 resolver precedence', () => {
     else expect(await p).toStrictEqual({ pass: 1, url: h.url, referer: h.referer, probe: result });
     expect(probe).toHaveBeenCalledTimes(1);
     expect(probe.mock.calls[0]?.[1]).toStrictEqual({ referer: h.referer, userAgent: h.userAgent });
+    // The link is on the page's own host.
     expect(probe.mock.calls[0]?.[3]).toBeUndefined();
     expect(setTimer).not.toHaveBeenCalled();
   });
@@ -456,6 +457,38 @@ describe.each([[94_000, 100_000], [10_000, 30_000]] as const)('review-1 #5: cand
     await expect(resolve(h, signal())).rejects.toMatchObject({ reason: TIMED_OUT });
     expect(probe.mock.calls.map(([url]) => url)).toEqual([h.url, candidate(0).url]);
     expect(timers.pending()).toEqual([]);
+  });
+});
+
+describe('which menu links may lead to an internal address', () => {
+  const link = 'http://nas.example:8080/file.zip';
+  it.each([
+    [link, 'https://page.example/', true], [link, null, true],
+    [link, 'http://nas.example:8080/list', false], [link, 'http://nas.example/list', true],
+    ['http://nas.example/f', 'https://nas.example/', false], ['https://nas.example:8443/f', 'https://nas.example/', true],
+    ...['127.0.0.1', '10.1.2.3', '100.64.0.1', '169.254.1.1', '172.16.0.1', '192.168.1.5', '[::1]', '[fd00::1]', '[fe80::1]', '[::ffff:10.0.0.1]',
+      'localhost', 'printer', 'nas.local', 'nas.lan', 'x.corp', 'x.home', 'x.home.arpa', 'x.internal', 'nas.local.']
+      .map((host): [string, string, boolean] => [link, `http://${host}/`, false]),
+    // Refused as targets, but a stranger's page can sit there, so its links get no exception.
+    ...['8.8.8.8', '[64:ff9b::808:808]', '[2002:808:808::1]', '198.18.0.1', '0.0.0.0', 'local.example', 'corp.example', 'localhost.example']
+      .map((host): [string, string, boolean] => [link, `http://${host}/`, true]),
+  ])('%s from %s must stay public: %s', async (url, referer, checked) => {
+    for (const steps of [[media], [fail(LOGIN_REQUIRED), media]]) {
+      const r = scripted(steps);
+      await r.resolve(button([], { source: 'menu', url, referer }), signal(), () => [cookie]);
+      expect(r.probe.mock.calls.map((args) => args[3] !== undefined)).toEqual(steps.map(() => checked));
+    }
+  });
+  it.each(['menu', 'button'] as const)('probes and returns the same canonical link (%s)', async (source) => {
+    const r = scripted([media]);
+    const result = await r.resolve(button([], { source, url: String.raw`http://a.example\@127.0.0.1/` }), signal());
+    expect(r.probe.mock.calls[0]?.[0]).toBe('http://a.example/@127.0.0.1/');
+    expect(result.url).toBe('http://a.example/@127.0.0.1/');
+  });
+  it('leaves the button page itself free to be internal', async () => {
+    const r = scripted([media]);
+    await r.resolve(button([], { url: 'http://192.168.1.5/' }), signal());
+    expect(r.probe.mock.calls[0]?.[3]).toBeUndefined();
   });
 });
 

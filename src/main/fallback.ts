@@ -29,15 +29,15 @@ export class NoVideo extends Error {
 }
 
 /** Y17a: rejected IPv4 ranges. These rules also match the IPv4-mapped IPv6 forms (PA4-1). */
-const V4_DENIED: readonly [string, number][] = [
+const V4_DENIED: readonly [net: string, prefix: number, internal?: true][] = [
   ['0.0.0.0', 8],
-  ['10.0.0.0', 8],
-  ['100.64.0.0', 10],
-  ['127.0.0.0', 8],
-  ['169.254.0.0', 16],
-  ['172.16.0.0', 12],
+  ['10.0.0.0', 8, true],
+  ['100.64.0.0', 10, true],
+  ['127.0.0.0', 8, true],
+  ['169.254.0.0', 16, true],
+  ['172.16.0.0', 12, true],
   ['192.0.0.0', 24],
-  ['192.168.0.0', 16],
+  ['192.168.0.0', 16, true],
   ['198.18.0.0', 15],
   ['224.0.0.0', 4],
   ['240.0.0.0', 4],
@@ -46,20 +46,30 @@ const V4_DENIED: readonly [string, number][] = [
  * Y17b: rejected IPv6 ranges, checked only with IPv6 addresses. `::ffff:0:0/96` is never added to either list: it makes
  * every IPv4 address match (PA4-1). The two lists are separate objects so an IPv4 address never meets an IPv6 subnet.
  */
-const V6_DENIED: readonly [string, number][] = [
+const V6_DENIED: readonly [net: string, prefix: number, internal?: true][] = [
   ['::', 96],
   ['64:ff9b::', 96],
   ['2002::', 16],
-  ['fe80::', 10],
-  ['fc00::', 7],
-  ['fec0::', 10],
+  ['fe80::', 10, true],
+  ['fc00::', 7, true],
+  ['fec0::', 10, true],
   ['ff00::', 8],
 ];
 
 const V4_LIST = new BlockList();
-for (const [net, prefix] of V4_DENIED) V4_LIST.addSubnet(net, prefix, 'ipv4');
+/** The rows marked internal: only this PC or its network can have such an address. */
+const V4_INTERNAL = new BlockList();
+for (const [net, prefix, internal] of V4_DENIED) {
+  V4_LIST.addSubnet(net, prefix, 'ipv4');
+  if (internal) V4_INTERNAL.addSubnet(net, prefix, 'ipv4');
+}
 const V6_LIST = new BlockList();
-for (const [net, prefix] of V6_DENIED) V6_LIST.addSubnet(net, prefix, 'ipv6');
+const V6_INTERNAL = new BlockList();
+V6_INTERNAL.addAddress('::1', 'ipv6');
+for (const [net, prefix, internal] of V6_DENIED) {
+  V6_LIST.addSubnet(net, prefix, 'ipv6');
+  if (internal) V6_INTERNAL.addSubnet(net, prefix, 'ipv6');
+}
 
 /** Y17: names that never leave this PC or the local network. */
 const LOCAL_SUFFIXES = ['.localhost', '.local', '.internal', '.home.arpa'];
@@ -124,8 +134,9 @@ export function rankCandidates(list: readonly Candidate[]): Candidate[] {
 
 export interface ResolverDeps {
   /**
-   * Reads a link with these headers; aborting the signal ends the run. `acceptFinalUrl` is given for candidates only
-   * (Y19). `signIn` (A5) is given only for a page's pass 2, never with `acceptFinalUrl`: candidates never get cookies.
+   * Reads a link with these headers; aborting the signal ends the run. `acceptFinalUrl` is given for candidates (Y19)
+   * and for a menu link of another public page: every address must then be public. `signIn` (A5) is given only for a
+   * page's pass 2: candidates never get cookies.
    */
   probe(
     url: string,
@@ -169,6 +180,30 @@ function call(deps: ResolverDeps, url: string, headers: ProbeHeaders, signal: Ab
 
 const acceptFinalUrl = (u: string): boolean => hostAllowed(u) !== null;
 
+const INTERNAL_NAME = /^[^.]+$|\.(?:localhost|local|internal|home\.arpa|lan|home|corp|localdomain)$/u;
+
+/** Whether only this PC or its network can reach the address: a denied one that no remote host can also have. */
+export function isInternalAddress(address: string): boolean {
+  if (isIP(address) === 4) return V4_INTERNAL.check(address, 'ipv4');
+  return isIP(address) === 6 && (V4_INTERNAL.check(address, 'ipv6') || V6_INTERNAL.check(address, 'ipv6'));
+}
+
+/** Whether a URL's host itself says that it is on this PC or its network. No DNS: a page controls its answers. */
+export function isInternalHost(url: URL): boolean {
+  const host = url.hostname.replace(/^\[|\]$/gu, '');
+  return isIP(host) === 0 ? INTERNAL_NAME.test(host.replace(/\.+$/u, '')) : isInternalAddress(host);
+}
+
+/**
+ * Whether a menu link may lead to an internal address: it is on the page's own host and port (80 for http and 443 for
+ * https count as the same one), or the page is internal itself. A page without a Referer counts as public.
+ */
+function mayBeInternal(link: string, referer: string | null): boolean {
+  if (referer === null) return false;
+  const page = new URL(referer);
+  return new URL(link).host === page.host || isInternalHost(page);
+}
+
 /** The cookie getter of a caller that gives none (A4's two-argument calls). */
 const noCookies = (): null => null;
 
@@ -184,9 +219,12 @@ export function createResolver(
   deps: ResolverDeps,
 ): (h: Handoff, signal: AbortSignal, cookies?: () => readonly WireCookie[] | null) => Promise<Resolution> {
   return (h, signal, cookies = noCookies) => {
+    // The parser's own text, so that the checks and the tools read the same host (as Y18 does for candidates).
+    const link = new URL(h.url).href;
     const pageHeaders: ProbeHeaders = { referer: h.referer, userAgent: h.userAgent };
     if (h.source !== 'button') {
-      return runPasses(deps.probe, h.url, pageHeaders, cookies, signal).then(({ probe, pass }) => ({ url: h.url, referer: h.referer, probe, pass }));
+      const accept = mayBeInternal(link, h.referer) ? undefined : acceptFinalUrl;
+      return runPasses(deps.probe, link, pageHeaders, cookies, signal, accept).then(({ probe, pass }) => ({ url: link, referer: h.referer, probe, pass }));
     }
     return new Promise<Resolution>((resolve, reject) => {
       const t0 = deps.now();
@@ -238,13 +276,13 @@ export function createResolver(
       };
       onDeadline = pageTimedOut;
       // A5: through runPasses like a menu page; a button hand-off holds no cookies (C2), so this is pass 1 only.
-      runPasses(deps.probe, h.url, pageHeaders, cookies, page.signal).then(
+      runPasses(deps.probe, link, pageHeaders, cookies, page.signal).then(
         ({ probe, pass }) => {
           if (pageOver || done) return;
           if (pastBudget()) return pageTimedOut();
           pageOver = true;
           // Row 0a: the frozen §5 definition, unchanged.
-          finish(() => resolve({ url: h.url, referer: h.referer, probe, pass }));
+          finish(() => resolve({ url: link, referer: h.referer, probe, pass }));
         },
         (e: unknown) => {
           if (pageOver || done) return;

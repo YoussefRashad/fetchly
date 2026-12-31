@@ -431,7 +431,10 @@ folder. Open the Fetchly icon's popup, type the pairing string from
   a video or audio with no link uses its source. A `blob:` or `data:` source
   cannot be sent, and the message says so. The menu item needs no script in
   the page, so it also works on a page that was open before the extension was
-  reloaded. Choosing the menu item sends the link's eligible cookies to Fetchly for this
+  reloaded. A link from a public page to an address on this PC or the local network is
+  refused with "could not reach the server". Paste such a link in Fetchly instead. The Store
+  extension sends no page address, so there every local link has to be pasted.
+  Choosing the menu item sends the link's eligible cookies to Fetchly for this
   one download. Fetchly tries the link without them first. If the site requires sign-in,
   Fetchly can use them for a single video or file. A site that requires partitioned cookies
   cannot use this sign-in. If you quit Fetchly before the download finishes, send the link
