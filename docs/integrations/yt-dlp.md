@@ -131,7 +131,7 @@ last. Ties keep the extension's order.
 
 `parseLine` reads the progress lines, the final file line and the `FETCHLY_POST started` lines of `Merger`,
 `ExtractAudio` and `VideoRemuxer` (shown as merging). yt-dlp's own `[Merger]` lines never appear: `--print` turns on
-its quiet mode. Fetchly requests UTF-8 so Windows preserves Arabic names in the output pipe. 
+its quiet mode, which also moves the `FETCHLY_POST` lines to stderr. Fetchly requests UTF-8 so Windows preserves Arabic names in the output pipe. 
 
 ffmpeg writes MP3, M4A and MP4 straight to the name of the finished file, and yt-dlp takes such a file for a finished one. An
 interrupted conversion would so end as a cut file reported done (measured: 287 of 900 seconds for an MP3). Before each launch

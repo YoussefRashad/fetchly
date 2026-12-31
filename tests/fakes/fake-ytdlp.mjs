@@ -117,8 +117,9 @@ function download(name) {
       progress(100, 1000);
       progress(500, 1000);
       progress(1000, 1000);
-      // As the real one with --print: its own [Merger] line is silent, and only a requested template reports the step.
-      if (args.includes('postprocess:FETCHLY_POST %(progress.status)s %(progress.postprocessor)s')) out('FETCHLY_POST started Merger');
+      // As the real one with --print: its own [Merger] line is silent, and only a requested template reports the step,
+      // on stderr (yt-dlp 2026.12.12).
+      if (args.includes('postprocess:FETCHLY_POST %(progress.status)s %(progress.postprocessor)s')) err('FETCHLY_POST started Merger');
       writeFileSync(outputPath, 'video');
       out(`FETCHLY_FILE 1080 ${outputPath}`);
       break;

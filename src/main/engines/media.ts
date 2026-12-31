@@ -126,6 +126,18 @@ function captureStderr(child: ChildProcess): () => string {
  * the job downloads with no known height (the height only chooses the container). Default of `probeOutputCap`.
  */
 const PROBE_OUTPUT_CAP = 64 * 1024 * 1024;
+/** Calls back once for each complete line. The function it returns gives a last line without an end. */
+function readLines(stream: ChildProcess['stdout'], onLine: (line: string) => void): () => void {
+  let rest = '';
+  stream?.setEncoding('utf8');
+  stream?.on('data', (chunk: string) => {
+    const lines = (rest + chunk).split('\n');
+    rest = lines.pop()!;
+    for (const line of lines) onLine(line);
+  });
+  return () => { if (rest !== '') onLine(rest); };
+}
+
 const STOP_UNCONFIRMED = 'could not confirm that the download stopped';
 
 /** Any media file in the private folder, as yt-dlp names it: `media.f137+140.mp4`. */
@@ -598,7 +610,6 @@ export class MediaEngine implements Engine {
     );
     if (child === null) return;
 
-    let stdoutBuf = '';
     const stderr = captureStderr(child);
     let file: { height: number | null; path: string } | null = null;
 
@@ -613,16 +624,9 @@ export class MediaEngine implements Engine {
       else if (parsed.type === 'file' && file?.path !== '') file = { height: parsed.height, path: parsed.path };
     };
 
-    child.stdout?.setEncoding('utf8');
-    child.stdout?.on('data', (chunk: string) => {
-      stdoutBuf += chunk;
-      let nl = stdoutBuf.indexOf('\n');
-      while (nl !== -1) {
-        onLine(stdoutBuf.slice(0, nl));
-        stdoutBuf = stdoutBuf.slice(nl + 1);
-        nl = stdoutBuf.indexOf('\n');
-      }
-    });
+    const lastLine = readLines(child.stdout, onLine);
+    // With `--print` yt-dlp reports the steps after the transfer here, and nothing else of use.
+    readLines(child.stderr, line => { if (parseLine(line).type === 'merging') onLine(line); });
 
     child.on('error', () => {
       // Only a failed spawn ends the job here; a running process ends with 'close'.
@@ -632,7 +636,7 @@ export class MediaEngine implements Engine {
 
     // 'close' fires after the output streams are drained, so no line is lost.
     child.on('close', (code) => {
-      if (stdoutBuf !== '') onLine(stdoutBuf);
+      lastLine();
       if (code !== 0) {
         return release(entry.stopping !== null ? null : { jobId: job.id, type: 'error', ...classify(stderr(), cookies) });
       }
@@ -672,7 +676,6 @@ export class MediaEngine implements Engine {
     );
     if (child === null) return;
 
-    let stdoutBuf = '';
     const stderr = captureStderr(child);
     const onLine = (line: string): void => {
       if (entry.stopping !== null) return;
@@ -681,16 +684,7 @@ export class MediaEngine implements Engine {
       const { bytesDone, bytesTotal, speed, eta } = parsed;
       this.emit({ jobId: job.id, type: 'progress', bytesDone, bytesTotal, speed, eta });
     };
-    child.stdout?.setEncoding('utf8');
-    child.stdout?.on('data', (chunk: string) => {
-      stdoutBuf += chunk;
-      let nl = stdoutBuf.indexOf('\n');
-      while (nl !== -1) {
-        onLine(stdoutBuf.slice(0, nl));
-        stdoutBuf = stdoutBuf.slice(nl + 1);
-        nl = stdoutBuf.indexOf('\n');
-      }
-    });
+    const lastLine = readLines(child.stdout, onLine);
 
     child.on('error', () => {
       // Only a failed spawn ends the job here; a running process ends with 'close'.
@@ -699,7 +693,7 @@ export class MediaEngine implements Engine {
     });
 
     child.on('close', (code) => {
-      if (stdoutBuf !== '') onLine(stdoutBuf);
+      lastLine();
       if (code !== 0) {
         if (entry.stopping !== null) return release(null);
         const c = safeClassify(stderr());

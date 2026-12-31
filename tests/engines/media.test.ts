@@ -207,6 +207,8 @@ function expectMkvFallback(lines: string[][]): void {
 }
 
 const ended = () => events.find((e) => e.type === 'done' || e.type === 'error');
+/** The finishing line comes over stderr, so its place among the progress lines is not fixed. */
+const eventTypes = () => [...events.filter(e => e.type !== 'merging'), ...events.filter(e => e.type === 'merging')].map(e => e.type);
 const probedEvents = () => events.filter((e) => e.type === 'probed');
 const errorEvents = () => events.filter((e) => e.type === 'error');
 
@@ -274,7 +276,7 @@ describe('MediaEngine', () => {
   it('reports progress, the merge, then the finished file', async () => {
     const job = start('ok');
     await waitFor(ended);
-    expect(events.map((e) => e.type)).toEqual(['progress', 'progress', 'progress', 'merging', 'done']);
+    expect(eventTypes()).toEqual(['progress', 'progress', 'progress', 'done', 'merging']);
     expect(events[1]).toEqual({ jobId: job.id, type: 'progress', bytesDone: 500, bytesTotal: 1000, speed: 1000, eta: 5 });
     expect(events[4]).toEqual({ jobId: job.id, type: 'done', fileName: 'Clip.mp4', actualHeight: 1080,
       finalBytes: readFileSync(join(job.dir, 'Clip.mp4')).length });
@@ -435,7 +437,7 @@ describe('MediaEngine height check before a Best download', () => {
     const download = lastLine(lines());
     expect(valueOf(download, '-f')).toContain('vcodec^=avc1');
     expect(valueOf(download, '--merge-output-format')).toBe('mp4');
-    expect(events.map((e) => e.type)).toEqual(['probed', 'progress', 'progress', 'progress', 'merging', 'done']);
+    expect(eventTypes()).toEqual(['probed', 'progress', 'progress', 'progress', 'done', 'merging']);
   });
 
   it('uses mkv for a source above 1080p', async () => {
@@ -460,7 +462,7 @@ describe('MediaEngine height check before a Best download', () => {
     await waitFor(ended);
     expect(lines()).toHaveLength(2);
     expect(probedEvents()).toHaveLength(0);
-    expect(events.map((e) => e.type)).toEqual(['progress', 'progress', 'progress', 'merging', 'done']);
+    expect(eventTypes()).toEqual(['progress', 'progress', 'progress', 'done', 'merging']);
     expect(valueOf(lastLine(lines()), '--merge-output-format')).toBe('mkv');
   });
 

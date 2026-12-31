@@ -665,6 +665,7 @@ describe('media downloads', () => {
     ['merge', {}, { 'media.f137+140.f137.mp4': 'v', 'media.f137+140.f140.m4a': 'a', 'media.f18.temp.mp4': 'cut' }, ['media.f137+140.f137.mp4', 'media.f137+140.f140.m4a']],
     ['replaced source', audio, { 'media.f18.orig.m4a': 'x', 'media.f18.temp.m4a': 'cut' }, []],
     ['conversion whose source is gone', audio, { 'media.f18.mp3': 'cut' }, []],
+    ['conversion to webm', {}, { 'media.f18.temp.webm': 'cut', 'media.f18.orig.webm': 'x' }, []],
     ['unfinished source', audio, { 'media.f18.webm.part': 'part', 'media.f18.webm.ytdl': 'state' }, ['media.f18.webm.part', 'media.f18.webm.ytdl']],
   ])('never offers yt-dlp the output of an interrupted %s', async (_, over, files, before) => {
     const { queue, job } = build({ before, files: { 'media.f18.mp3': 'whole' }, report: 'media.f18.mp3' }, [left(files as Record<string, string>, over)]);
