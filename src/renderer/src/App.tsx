@@ -632,12 +632,13 @@ export function App() {
     <div className="app" data-docked={docked || undefined} data-view={view} data-filter={filter} data-reduced={motionState.reduced || undefined}>
       {!dialogOpen && !docked && <ActionHint />}
       <Rail updateAvailable={updates.available} onOpenSettings={() => requestSettings(updates.available ? 'tools' : null)} settingsDisabled={settingsDisabled} inert={dialogOpen}>
-        <ViewControls view={view} setView={switchView} openInsights={() => setPanel('insights')}
+        <ViewControls view={view} setView={switchView}
           openDock={openDock} dockDisabled={dockDisabled} />
       </Rail>
 
       <div className="frame" inert={dialogOpen}>
-        <SummaryStrip summary={totals} view={view} reduced={motionState.reduced} modal={dialogOpen} />
+        <SummaryStrip summary={totals} view={view} reduced={motionState.reduced} modal={dialogOpen}
+          insights={{ disabled: dockDisabled, open: () => setPanel('insights') }} />
         <PlaylistGroups value={snapshot.groups}>
         <Omnibox
           defaultQuality={settings.defaultQuality}

@@ -381,8 +381,6 @@ export const AR: Strings = {
   railLabel: 'التصفية والإعدادات',
   filterGroup: 'تصفية التنزيلات',
   railCount: (n) => `التنزيلات: ${n}`,
-  expandDashboard: 'توسيع لوحة المعلومات',
-  collapseDashboard: 'طي لوحة المعلومات',
   moreActions: 'المزيد من الإجراءات',
   actionHints: {
     openFolder: 'عرض التنزيل في المجلد',

@@ -357,8 +357,6 @@ export const EN = {
   filterGroup: 'Filter downloads',
   railCount: (n: number) => `Downloads: ${n}`,
   /** The summary strip: its name, the four labels and their hints. */
-  expandDashboard: 'Expand dashboard',
-  collapseDashboard: 'Collapse dashboard',
   moreActions: 'More actions',
   actionHints: {
     openFolder: 'Show the download in its folder',

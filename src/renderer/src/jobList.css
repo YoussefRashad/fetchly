@@ -1,6 +1,6 @@
 /* Section headings and the button after three failed downloads are items of the one list, but not rows. */
 .jobs > .list-heading, .jobs > .list-more { background: none; border: 0; border-radius: 0; margin: 0; }
-.list-heading h2 { margin: 0; padding: 12px 10px 5px; font-size: .92rem; font-weight: 500; line-height: 1.5; color: var(--muted); }
+.list-heading h2 { margin: 0; padding: 8px 10px 3px; font-size: .92rem; font-weight: 500; line-height: 1.5; color: var(--muted); }
 .list-heading[data-section='attention'] h2 { color: var(--bad); }
 .list-more { padding-block: 7px; }
 [data-view='atlas'] .jobs > .list-more { grid-column: 1 / -1; padding-block: 0; }
@@ -15,3 +15,6 @@
 }
 .empty [data-action='connect'] { margin-block-start: 6px; }
 .file-menu [aria-disabled='true'] { color: var(--muted); cursor: default; }
+@media (max-height: 550px) {
+  .list-heading h2 { padding-block: 4px 1px; }
+}

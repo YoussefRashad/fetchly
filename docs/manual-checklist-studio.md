@@ -25,7 +25,7 @@ Keep the system volume at a comfortable level. Audio checks use short generated 
 
 - Start with sound muted. Changing packs or saving should make no sound and previews should be disabled.
 - Turn on **Sound for this session**. This takes effect immediately, including if you later cancel
-  appearance edits. Verify that it matches the sound button on the main window.
+  appearance edits. Verify that the Sound effects entry in the link field shows the same state.
 - Try Paused, Resumed and Finished in each pack. Expect short descending and ascending tones.
   Glass uses a higher register, Wood uses shorter, lower tones and Classic keeps the original cues.
   Repeated clicks should replace the previous tone. Mute, close the drawer or switch to another window

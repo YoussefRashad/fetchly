@@ -47,18 +47,15 @@ and lists such items as `skipped: protected`.
 
 These options are off by default and available starting with Beta 2.
 
-- **One Downloads screen.** It opens with live speed, running downloads, remaining size
+- **One Downloads screen.** One line at the top shows live speed, running downloads, remaining size
   and time to finish. The totals cover the whole queue even when filtered. The
   decorative wave responds to speed. Downloads that need attention come first, then
   unfinished ones, then finished ones. With more than three failures, a button opens the rest.
   A playlist starts closed. Choose Show to see its items. Pause all and Resume all appear when
   nothing is filtered or searched. Pause all pauses waiting items first to avoid starting the next transfer.
-- **List and Grid.** Two layouts of the same downloads. The grid's summary sits above the cards
-  so it can show three columns at 1120 pixels. It shows saved media thumbnails when available. Otherwise it
-  uses bundled artwork for archives, audio, video and other files.
-  The dashboard starts collapsed in windows up to 550 pixels high. Use its
-  arrow to expand or collapse it. Fetchly remembers the two height ranges
-  separately while the window stays open.
+- **List and Grid.** Two layouts of the same downloads. The grid shows four
+  columns at 1120 pixels. It uses saved media thumbnails when available. Otherwise each kind of file has
+  a flat pattern and an icon. Fetchly opens with the layout you used last.
 - **File actions.** Both layouts show the next action for each download,
   such as Pause, Resume, Retry or Open. Hover over a control or focus it
   with the keyboard for a hint. For more commands, use More actions (…),
@@ -82,7 +79,7 @@ These options are off by default and available starting with Beta 2.
   The close button dismisses the notification.
 - **[One field](docs/manual-checklist-command-palette.md).** Paste a link, or type to find a download, a tool
   or a setting in English or Arabic. Press Ctrl+K in any main view to reach it. A link is checked only after Enter or Add.
-- **[Download insights](docs/manual-checklist-insights.md).** Select the bar chart in the top bar
+- **[Download insights](docs/manual-checklist-insights.md).** Select the bar chart in the summary line
   to see live speed, the last minute of peak speeds and queue totals. Space estimates use recorded sizes.
 - **[Playlist Sync](docs/manual-checklist-playlist-sync.md).** Paste a standard YouTube playlist page
   and choose Save playlist. Use Saved playlists in the Tools menu to check for new videos and review what to add.
@@ -147,10 +144,9 @@ These options are off by default and available starting with Beta 2.
   Back to Fetchly returns to the queue. Hiding the player pauses the video.
   Files must be on a supported local drive. Codec support depends on Electron.
   The regular Open action still uses your default app.
-- **Motion and sound.** The motion control respects system reduction. Optional
-  sounds for pause, resume and completion start muted and only play in the foreground.
-  Windows notification sounds are independent. View, motion and sound choices last
-  for the current window session.
+- **Motion and sound.** Both are in Settings → Appearance, and the link field finds them by name. Motion
+  respects system reduction. It applies at once and is remembered. Optional sounds for pause, resume and
+  completion start muted every session and only play in the foreground. Windows notification sounds are independent.
 
 - **Videos and playlists.** Probe a link, pick a quality (by height, or audio
   only), choose which playlist items to keep, and download them into one
@@ -177,7 +173,7 @@ These options are off by default and available starting with Beta 2.
   arrived and, when known, its size (for a video, the size of the stream being
   downloaded, marked `~`). When a new media download finishes, Fetchly
   shows the measured size of the saved file. Older downloads may have no
-  recorded size. The Downloading filter includes queued jobs. The dashboard
+  recorded size. The Downloading filter includes queued jobs. The summary
   and Dock count only transfers that are starting, downloading or finishing.
 - **One-time setup** that fetches the three tools from their official
   release pages and verifies them by checksum.

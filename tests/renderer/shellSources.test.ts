@@ -252,7 +252,7 @@ describe('styles.css (6.8)', () => {
   it.each([
     '(width < 900px)',
     'grid-template-columns: auto auto 1fr auto',
-    'grid-template-columns: repeat(auto-fill, minmax(min(100%, 252px), 1fr))',
+    'grid-template-columns: repeat(auto-fill, minmax(min(100%, 220px), 1fr))',
     '--name-min: 98px',
     '(max-width: 800px)',
     'html[data-hidden]',
@@ -621,12 +621,12 @@ describe('components/showAllContext.ts (beyond 6.8: 4.6)', () => {
 });
 
 describe('components/SummaryStrip.tsx (beyond 6.8: 4.3)', () => {
-  it.each(['S.summaryTitle', 'S.summaryHints', 'S.summary[', '<dl', '<dt>', '<dd', 'className="strip"', 'sr-only', '<bdi dir="ltr">'])('contains %s', (needle) => {
+  it.each(['S.summaryTitle', 'S.summaryHints', 'S.summary[', '<dl', '<dt', '<dd', 'className="strip"', 'sr-only', '<bdi dir="ltr">'])('contains %s', (needle) => {
     expect(code(SRC + 'components/SummaryStrip.tsx')).toContain(needle);
   });
 
   it('receives global summary and the scene lifecycle inputs', () => {
-    expect(propNames(SRC + 'components/SummaryStrip.tsx')).toEqual(['summary', 'view', 'reduced', 'modal']);
+    expect(propNames(SRC + 'components/SummaryStrip.tsx')).toEqual(['summary', 'view', 'reduced', 'modal', 'insights']);
   });
 });
 

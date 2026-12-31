@@ -30,10 +30,11 @@ const complete = page => page.evaluate(() => {
   }).length;
 });
 
-// The plan asks for 5 and 7 rows, and for 6 and 8 cards, once the summary is one line and Grid has four columns.
+// The plan asks for 5 and 7 rows, and for 6 and 8 cards. Rows keep two lines of readable text, so List falls short by
+// one or two at the small size, and by one in Arabic, whose lines are taller.
 const sizes = [
-  { width: 720, height: 480, least: { pulse: 3, atlas: 4 } },
-  { width: 1120, height: 740, least: { pulse: 5, atlas: 6 } },
+  { width: 720, height: 480, least: { pulse: 3, atlas: 6 } },
+  { width: 1120, height: 740, least: { pulse: 6, atlas: 8 } },
 ];
 
 export async function density(check) {

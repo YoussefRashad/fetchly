@@ -43,7 +43,7 @@ export async function pulse(test) {
         const height = node => node.evaluate(el => el.offsetHeight);
         const allHeight = await height(done);
         await page.locator('.rail-filters button').nth(3).click();
-        assert.ok(await height(done) < allHeight);
+        assert.equal(await height(done), allHeight, 'A finished row has one height in every filter');
         assert.match(await speed.innerText(), /18.2\s*MB\/s/);
         assert.equal(await page.locator('.job').count(), 1);
         const overflow = await page.evaluate(() => ['body', '.frame', 'main', '.job', '.strip', '.rail-filters']
@@ -111,9 +111,6 @@ export async function pulse(test) {
         await page.keyboard.press('Escape');
         await page.getByRole('dialog').waitFor({ state: 'hidden' });
         await page.setViewportSize({ width: 1150, height: 940 });
-        // matchMedia switches the dashboard after the browser resizes. Measure
-        // the open action in the expanded layout, after the drawer releases focus.
-        await page.locator('.strip[data-compact="false"]').waitFor();
         await open.focus();
         await last.evaluate(el => el.scrollIntoView({ block: 'end', behavior: 'instant' }));
         await settle();

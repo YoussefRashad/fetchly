@@ -219,7 +219,7 @@ function JobRowView({ job, live, onError, thumbSrc }: Props) {
             <span className="name-stem">{stem}</span>{suffix && <bdi dir="ltr" className="name-suffix">{suffix}</bdi>}
           </bdi>
         </span>
-        <span className="job-quality">{quality !== '' ? <bdi dir="ltr">{quality}</bdi> : '—'}</span>
+        <span className="job-quality">{quality !== '' ? <bdi dir="ltr">{quality}</bdi> : thumbSrc === undefined && '—'}</span>
         <SizeCell job={job} />
         <span className="job-status" title={waitLabel ?? statusText(job)} tabIndex={hasDetails ? 0 : undefined} aria-describedby={hasDetails ? nameId : undefined}>
           {waitLabel ? <span>{S.destination.waiting} <bdi dir="ltr">{waiting}</bdi></span> : job.state === 'failed' ? (

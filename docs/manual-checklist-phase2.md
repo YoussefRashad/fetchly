@@ -30,7 +30,8 @@ uses simulated events. Verify the following separately on Windows before release
       minimization, modal dialogs and recovery. Confirm no late flash after motion was disabled.
 - [ ] Test muted startup and opt-in volume, with Windows notification sounds separately on and
       off. Blur the window while it is still visible. Check there are no delayed success sounds.
-- [ ] Reopen the window and verify List and muted startup. Check that the existing Settings
+- [ ] Choose Grid and turn Motion off in Settings → Appearance, then press Escape. Reopen the window. Verify Grid, no motion
+      and muted startup. Check that the existing Settings
       language, theme and queue survive the session change.
 
 ## A1: local server and pairing
