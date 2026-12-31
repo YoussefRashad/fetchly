@@ -300,7 +300,8 @@ input[type='checkbox'] {
   :lang(ar) .rail button { font-size: 14px; }
 }
 
-@media (max-width: 679px) {
+/* The names stay as tooltips and for a screen reader. */
+@media (max-width: 840px) {
   .rail .preferences span, .rail .rail-settings span { display: none; }
 }
 
@@ -1452,7 +1453,7 @@ ul {
 }
 
 .install button {
-  min-block-size: 44px;
+  min-block-size: 0px;
   margin-block-start: 12px;
 }
 
@@ -2387,6 +2388,10 @@ html[data-hidden] *::after {
   [data-view='atlas'] .job-main :is(.job-name, .job-status, .job-quality, .job-size) { line-height: 21px; }
   [data-view='atlas'] .job-main .job-status { grid-column: 1 / -1; padding-inline-end: 104px; }
   [data-view='atlas'] .job-main .job-status:focus { padding-inline-end: 0; }
+  /* The full reason takes the line that the quality stands on. */
+  [data-view='atlas'] .job-main:has(.job-status:focus) .job-quality { visibility: hidden; }
+  /* And it starts below the cover, also when no size fills the second line. */
+  [data-view='atlas'] .job-main:has(.job-status:focus) .job-name { min-block-size: 44px; }
   [data-view='atlas'] .job-main .job-eta { justify-self: end; }
   [data-view='atlas'] .job:is([data-simple-progress], .state-done) .job-status { padding-inline-end: 8px; }
   [data-view='atlas'] .job .lanes-single { height: 21px; }

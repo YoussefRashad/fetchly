@@ -171,16 +171,41 @@ export async function layout(test) {
         }
       });
     }
+    const failed = snapshot([job('row-0', 'failed', { reason: 'Synthetic reason that needs several lines of a narrow card before it is over. '.repeat(2) })]);
     for (const [width, height] of [[720, 480], [1120, 650]]) {
+      await test({ language, name: 'A full failure reason in Grid at ' + width, snapshot: failed, width, height }, async page => {
+        await page.locator('[data-control=atlas]').click();
+        const status = row(page, 0).locator('.job-status');
+        await status.focus();
+        await render(page);
+        assert.ok(await status.evaluate(el => {
+          const text = document.createRange();
+          text.selectNodeContents(el);
+          const lines = [...text.getClientRects()];
+          const card = el.closest('.job');
+          return lines.length > 2 && [...card.querySelectorAll('.gallery-tile, .job-quality, .job-actions')]
+            .filter(n => window.getComputedStyle(n).visibility !== 'hidden').map(n => n.getBoundingClientRect())
+            .every(b => lines.every(l => l.right <= b.left || l.left >= b.right || l.bottom <= b.top + 1 || l.top >= b.bottom - 1));
+        }), 'nothing covers the reason');
+      });
       await test({ language, name: 'Visible controls and compact transfers at ' + width, snapshot: active, width, height }, async page => {
         await render(page);
-        for (const selector of ['.rail-settings', '[data-control=dock]']) {
+        for (const selector of ['.rail-settings', '[data-control=dock]', '[data-control=tools]']) {
           const control = page.locator(selector);
-          assert.ok((await control.innerText()).trim(), selector + ' has a visible label');
+          const names = await control.locator('span').evaluateAll(nodes => nodes.some(n => n.getClientRects().length > 0 && n.textContent.trim()));
+          assert.equal(names, width > 840, selector + ' has a visible name only where there is room');
+          assert.ok(await control.locator('.icon').first().isVisible(), selector + ' has an icon');
+          assert.ok(await control.getAttribute('title') && await control.getAttribute('aria-label'), selector + ' keeps its name');
           assert.ok(await control.evaluate(el => el.scrollWidth <= el.clientWidth + 1 && el.getBoundingClientRect().right <= window.innerWidth &&
             el.getBoundingClientRect().left >= 0), selector + ' fits');
         }
         assert.ok(await page.locator('.rail-name').isVisible());
+        assert.equal(await page.locator('.strip-fig dt').last().innerText(), language === 'ar' ? 'تنتهي الجارية خلال' : 'Active done in');
+        assert.ok(await page.locator('.strip-fig').evaluateAll(nodes => {
+          const boxes = nodes.map(n => n.getBoundingClientRect());
+          return Math.max(...boxes.map(b => b.top)) < Math.min(...boxes.map(b => b.bottom)) &&
+            boxes.every(b => b.left >= 0 && b.right <= window.innerWidth);
+        }), 'the figures stay on one line');
         const first = row(page, 0);
         assert.ok(await first.locator('.lane-label').isVisible(), 'identify a current-part percentage');
         assert.ok((await first.boundingBox()).height <= 76, 'simple progress takes two lines');

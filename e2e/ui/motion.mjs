@@ -94,6 +94,10 @@ export async function motion(test) {
       await page.locator('.rail-settings').click();
       assert.ok(await page.locator('.drawer [data-control=motion][aria-checked=false]').isDisabled());
       await page.keyboard.press('Escape');
+      await command(page, 'motion');
+      await page.locator('.drawer [data-control=motion]:visible').waitFor();
+      await page.keyboard.press('Escape');
+      await page.locator('.drawer').waitFor({ state: 'detached' });
       await page.emulateMedia({ reducedMotion: 'no-preference' });
       await moving(page);
       await command(page, 'motion');

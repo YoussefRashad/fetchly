@@ -397,7 +397,7 @@ export const AR: Strings = {
     speed: 'السرعة',
     active: 'قيد التنزيل',
     remaining: 'المتبقي',
-    eta: 'بالسرعة الكلية',
+    eta: 'تنتهي الجارية خلال',
   },
   summaryUnits: { hours: 'س', minutes: 'د', seconds: 'ث' },
   summaryHints: {

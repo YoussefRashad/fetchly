@@ -82,7 +82,7 @@ These keys live outside the JSON files. They can be read by software with access
 | Key | Scope | Recovery |
 | --- | --- | --- |
 | `fetchly.studio.v1` | Four validated preset names for accent, background, visualizer and sound pack. | Unsupported values use defaults. A blocked write reports that other settings were saved. Reset and save to return to the original presets. |
-| `fetchly.layout.v1` | The last layout, List or Grid, and whether Motion is on. Written at once, without Save. | An unknown value uses the default for that choice alone. If a write is blocked, the choice holds until the window closes. |
+| `fetchly.layout.v1` | The last layout, List or Grid, and whether Motion is on. Written at once, without Save. | An unknown value uses the default for that choice alone. A text over 256 characters is ignored. If a write is blocked, the choice holds until the window closes. |
 | `fetchly.playlists.v1` | At most 16 opt-in playlist IDs and 2000 known video IDs per list. IDs can identify viewing interests. | Corrupt history requires confirmation to clear. Failed writes after Add keep the new IDs in memory and offer a retry of storage alone. Forgetting the last list removes the key. |
 
 Saving the Studio presets follows a successful main-process save. The writes are separate.

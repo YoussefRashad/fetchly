@@ -15,7 +15,7 @@ interface Targets {
   saved?: () => void;
   review?: () => void;
   tool(mode: 'find' | 'remote' | 'convert'): void;
-  /** Undefined when Windows turns animation off. */
+  /** Undefined when Windows turns animation off. The result then opens Appearance, which says so. */
   motion?: () => void;
   sound(): void;
   state: { resume: boolean; view: View; failed: boolean; motion: boolean; sound: boolean };
@@ -49,7 +49,8 @@ export function queueCommands(target: Targets): Command[] {
   add('convert', 'retry', t => t.mediaTools.convert, () => target.tool('convert'), 'convert تصغير تحويل');
   add('appearance', 'palette', t => t.appearance, () => target.settings('appearance'),
     [EN.studio.title, AR.studio.title, EN.studio.pack, AR.studio.pack, 'language theme dark light لون لغة سمة أصوات'].join(' '));
-  if (target.motion) add('motion', 'motion', t => t.motion, target.motion, 'animation تحريك', { on: state.motion });
+  add('motion', 'motion', t => t.motion, target.motion ?? (() => target.settings('appearance')), 'animation تحريك',
+    target.motion ? { on: state.motion } : undefined);
   add('sound', 'sound', t => t.sound, target.sound, 'audio صوت', { on: state.sound });
   add('folders', 'folder', t => t.organize.title, () => target.settings('folders'));
   add('speed', 'pulse', t => t.settingsNav.speed, () => target.settings('speed'));

@@ -71,6 +71,22 @@ describe('the results of the one field', () => {
     }
   });
 
+  it('still finds Motion when Windows turns animation off, and opens Appearance, which says so', () => {
+    const { spy } = commands();
+    for (const [language, text] of [['en', 'motion'], ['ar', 'الحركة']] as const) {
+      setLanguage(language);
+      const list = queueCommands({ ...spy, motion: undefined, state: { resume: false, view: 'pulse', failed: false, motion: true, sound: false } });
+      const found = results(text, [], { commands: list }).flatMap(section => section.choices)
+        .find(choice => choice.kind === 'command' && choice.command.id === 'motion');
+      if (found?.kind !== 'command') throw new Error('Motion is not in the results for ' + text);
+      expect(found.command.on).toBeUndefined();
+      spy.settings.mockClear();
+      found.command.run();
+      expect(spy.settings).toHaveBeenCalledWith('appearance');
+    }
+    expect(spy.motion).not.toHaveBeenCalled();
+  });
+
   it('keeps to this screen while a link is checked', () => {
     const running = [...results('', [], { checking: true }), ...results('settings', [], { checking: true }), ...results('dock', [], { checking: true })];
     expect(running.flatMap(section => section.choices.map(name))).toEqual(['atlas']);

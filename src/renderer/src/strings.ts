@@ -373,7 +373,7 @@ export const EN = {
     speed: 'Speed',
     active: 'Downloading',
     remaining: 'Remaining',
-    eta: 'At total speed',
+    eta: 'Active done in',
   },
   summaryUnits: { hours: 'h', minutes: 'm', seconds: 's' },
   summaryHints: {

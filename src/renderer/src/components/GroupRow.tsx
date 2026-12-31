@@ -81,9 +81,9 @@ function GroupRowView({ group, members, visible, scope, gallery, live, today, on
           ))}
         </span>
         <span className="job-speed">{speed !== '' && <bdi dir="ltr">{speed}</bdi>}</span>
-        <span className="job-added" title={addedTitle(group.createdAt)}>
+        {!view.unfinished && <span className="job-added" title={addedTitle(group.createdAt)}>
           <bdi>{addedText(group.createdAt)}</bdi>
-        </span>
+        </span>}
         <span className="job-actions">
           <button type="button" data-action="show" aria-expanded={open} aria-controls={open ? id : undefined}
             aria-describedby={nameId} onClick={toggle}>

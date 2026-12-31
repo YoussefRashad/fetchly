@@ -67,18 +67,10 @@
 @media (forced-colors: active) {
   .omnibox-results [aria-selected='true'] { outline: 2px solid Highlight; outline-offset: -2px; }
 }
-@media (max-width: 820px) {
-  .omnibox-row:has(.paste-resume) .omnibox-tools span { display: none; }
+@media (max-width: 840px) {
+  .omnibox-tools [data-control=tools] span { display: none; }
 }
 @media (max-width: 1010px) {
   .rail .preferences button { padding-inline: 5px; gap: 4px; }
   .rail .view-switch button { padding-inline: 6px; gap: 4px; min-width: 0; }
-}
-@media (max-width: 840px) {
-  .rail .view-switch button .icon, .rail [data-control=dock] .icon, .rail .rail-settings .icon { display: none; }
-  .rail .preferences button, .rail .rail-settings { padding-inline: 4px; }
-  .rail .rail-brand { margin-inline-end: 2px; }
-}
-@media (max-width: 679px) {
-  .rail [data-control=dock] .icon, .rail .rail-settings .icon { display: inline; }
 }
