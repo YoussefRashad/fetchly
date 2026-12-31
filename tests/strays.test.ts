@@ -1,6 +1,7 @@
+import { spawn } from 'node:child_process';
 import { killThenSweep } from '../src/main/logins/wiring';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { killStrays, strayKillScript } from '../src/main/strays';
+import { folderInUse, killStrays, strayKillScript } from '../src/main/strays';
 
 /** How many times a pattern (with the g flag) matches. */
 const count = (text: string, pattern: RegExp): number => (text.match(pattern) ?? []).length;
@@ -218,4 +219,38 @@ describe('killStrays', () => {
     expect(seen).toHaveLength(1);
     expect(seen[0]).toEqual(['-NoProfile', '-NonInteractive', '-Command', strayKillScript('C:\\x\\bin')]);
   });
+});
+
+describe('folderInUse', () => {
+  const folder = 'C:\\Files\\.fetchly-AAAAAAAAAAAAAAA_';
+  afterEach(() => vi.unstubAllEnvs());
+
+  it('asks for the random folder name on any command line but its own, and ends nothing', async () => {
+    vi.stubEnv('SystemRoot', 'X:\\Test OS');
+    const run = vi.fn(async (_file: string, args: string[]) => void args);
+    expect(await folderInUse(folder, run)).toBe(false);
+    const script = run.mock.calls[0]![1].at(-1)!;
+    expect(script).toContain("$_.CommandLine.Contains('.fetchly-AAAAAAAAAAAAAAA_')");
+    expect(script).toContain('$_.ProcessId -ne $PID');
+    expect(script).not.toMatch(/Stop-Process|taskkill/iu);
+  });
+
+  it('counts a match, a failed query and a name that is not a private folder as in use', async () => {
+    vi.stubEnv('SystemRoot', 'X:\\Test OS');
+    expect(await folderInUse(folder, () => Promise.reject(new Error('exit 1')))).toBe(true);
+    const run = vi.fn(async () => undefined);
+    expect(await folderInUse("C:\\Files\\x'); exit", run)).toBe(true);
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it.runIf(process.platform === 'win32')('finds a real process, and its end', async () => {
+    const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)', folder], { windowsHide: true });
+    try {
+      expect(await folderInUse(folder)).toBe(true);
+    } finally {
+      child.kill();
+      await new Promise(done => child.once('close', done));
+    }
+    expect(await folderInUse(folder)).toBe(false);
+  }, 40000);
 });

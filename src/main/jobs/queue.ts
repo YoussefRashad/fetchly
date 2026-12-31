@@ -5,14 +5,15 @@ import { extname, join, win32 } from 'node:path';
 import { ERROR_TEXT, NOT_REGULAR_FILE, SAVE_FAILED_PREFIX } from '../../shared/errors';
 import { scheduleStatus } from '../../shared/speedWindow';
 import type { AddRequest, Group, GroupVerb, Job, JobVerb, Result, Settings, Snapshot } from '../../shared/types';
-import { ExtrasError, type Engine, type EngineEvent, type RunExtras } from '../engines/engine';
+import { ExtrasError, WriterMayRemain, type Engine, type EngineEvent, type RunExtras, type SavedFile } from '../engines/engine';
 import { AddRefused, dirKey, folderName, freeName, itemBaseName, nameConflicts, nameKey } from '../naming';
 import { FOLDER_NOT_FIXED } from '../extras';
+import { isReady, mayBeReady } from '../privateFolder';
 import { directoryKeys, folderIdentity, isFixedDir, touchesToolDir } from '../reservedDir';
 import { localMinute } from '../schedule';
 import { ACTIVE, canApply, transition, type JobEvent } from './state';
 import type { Store } from './store';
-import { isUsableDoneName } from './validate';
+import { isBaseName, isUsableDoneName } from './validate';
 
 export const RETRY_DELAYS_MS = [5000, 20000, 60000];
 /** While the last save failed, the save is tried again after this delay (OQ2). */
@@ -36,6 +37,8 @@ const fail = (code: 'pauseNotConfirmed' | 'cancelNotConfirmed' | 'closing' | 'cu
   code,
 });
 const noop = (): void => undefined;
+/** Every other direct download uses a new private stage for each attempt. */
+const hasPrivateFolder = (job: Job): boolean => usesYtdlp(job) || job.resumable;
 
 function claimedName(job: Job): string | null {
   if (job.state === 'skipped') return null;
@@ -250,6 +253,8 @@ export class Queue {
   private closed = false;
   /** Active snapshots let a staged completion racing shutdown finish via the normal transition. */
   private readonly closingFiles = new Map<string, Job>();
+  /** Finished jobs whose result is not on disk yet. */
+  private readonly unsettled = new Map<string, Job>();
   private closing: Promise<void> | null = null;
 
   constructor(deps: QueueDeps) {
@@ -308,7 +313,7 @@ export class Queue {
   }
 
   /** Playlist folders can be reused, but never take a destination claimed by a job. */
-  reservesPath(fullPath: string): boolean {
+  reservesPath(fullPath: string, exceptId?: string): boolean {
     // Recursive creation may also take a pending file's name in a missing parent.
     const keys = directoryKeys();
     const folders = new Map<string, string>();
@@ -321,7 +326,7 @@ export class Queue {
       path = parent;
     }
     return this.jobs.some((job) => {
-      const name = claimedName(job);
+      const name = job.id === exceptId ? null : claimedName(job);
       return name !== null && keys(job.dir).some((key) => {
         const folder = folders.get(key);
         return folder !== undefined && nameConflicts(folder, [name], []);
@@ -638,8 +643,11 @@ export class Queue {
       // Stop first: the slot is freed only once the engine has released the job.
       try {
         await this.engineOf(job).stop(id);
-      } catch {
-        if (this.find(id)?.state === 'done') return ok();
+      } catch (error) {
+        if (this.keepCutOff(id, error, batch)) return fail('cutOff');
+        // The transfer ended before the stop: nothing is running.
+        const state = this.find(id)?.state;
+        if (state === 'done' || state === 'failed') return ok();
         return fail('pauseNotConfirmed');
       }
     }
@@ -672,6 +680,16 @@ export class Queue {
     return ok();
   }
 
+  /** A stop that left a process of the tool running keeps the job cut off, as after a crash. False: any other failure. */
+  private keepCutOff(id: string, error: unknown, batch?: VerbBatch): boolean {
+    const job = this.find(id);
+    if (!(error instanceof WriterMayRemain) || !job || !ACTIVE.has(job.state)) return false;
+    this.replace({ ...transition(job, { type: 'interrupt' }), interrupted: true });
+    if (batch) void batch.flush();
+    else this.commit();
+    return true;
+  }
+
   /** A legacy snapshot may hold two rows for the same destination through different junctions. */
   private sharedDestination(job: Job, keys = directoryKeys(), jobs: readonly Job[] = this.jobs): boolean {
     const name = claimedName(job);
@@ -695,14 +713,14 @@ export class Queue {
     this.cancelling.add(id);
     try {
       const engine = this.engineOf(job);
-      // After stopping a real writer, refresh both folder guards in case a junction changed.
-      if (this.inToolDir) {
-        await engine.stop(id);
-        if (!this.inToolDir(job.dir) && !this.sharedDestination(job)) await engine.discard(job);
-      } else if (this.sharedDestination(job, batch?.keys)) await engine.stop(id);
+      // After stopping a real writer, check the folder again in case a junction changed. A private folder belongs to
+      // this job alone; any other partial file may belong to the row that shares its destination.
+      if (this.inToolDir) await engine.stop(id);
+      if (this.inToolDir?.(job.dir) || (!hasPrivateFolder(job) && this.sharedDestination(job))) await engine.stop(id);
       else await engine.discard(job);
-    } catch {
+    } catch (error) {
       this.cancelling.delete(id);
+      if (this.keepCutOff(id, error, batch)) return fail('cutOff');
       if (this.find(id)?.state === 'done') return ok();
       // The row stays; a queued job held back meanwhile may take a free slot again.
       if (this.find(id)?.state === 'queued') {
@@ -738,6 +756,13 @@ export class Queue {
         }
       }
     }
+    // The unfinished data of a failed job is in a private folder that nothing can use once its row is gone.
+    // A complete file that only lacks its final name stays. Non-resumable files keep their own review.
+    if (job.state !== 'done' && hasPrivateFolder(job) && !mayBeReady(job) && !this.inToolDir?.(job.dir)) {
+      try {
+        await this.engineOf(job).discard(job);
+      } catch { /* The row goes; the folder stays. */ }
+    }
     this.remove(id);
     if (batch) await batch.flush();
     else this.commit();
@@ -752,7 +777,8 @@ export class Queue {
     if (this.limits.get(id)?.bytes === this.share()) return ok();
     try {
       await this.media.stop(id);
-    } catch {
+    } catch (error) {
+      this.keepCutOff(id, error);
       return ok(); // keeps its old limit; the next settings change tries again
     }
     if (this.closed) return ok();
@@ -770,7 +796,7 @@ export class Queue {
     this.closed = true;
     const active = this.jobs.filter((j) => ACTIVE.has(j.state));
     for (const job of active) {
-      if (job.kind === 'file' && !job.resumable) this.closingFiles.set(job.id, job);
+      this.closingFiles.set(job.id, job);
       this.replace({ ...transition(job, { type: 'interrupt' }), interrupted: true });
     }
     // Saved as cut off before any stop: a crash from here on still finds them marked.
@@ -795,7 +821,6 @@ export class Queue {
   private onEngineEvent(ev: EngineEvent): void {
     if (this.closed && ev.type !== 'done') return;
     const job = this.closed ? this.closingFiles.get(ev.jobId) : this.find(ev.jobId);
-    if (this.closed && ev.type === 'done' && ev.fileName !== job?.fileName) return;
     if (!job || !ACTIVE.has(job.state)) return; // late event for a job that was paused, cancelled or finished
 
     switch (ev.type) {
@@ -824,53 +849,70 @@ export class Queue {
         this.save();
         this.notify();
         return;
+      case 'named':
+        // A name the stored list would not load again is not taken: the row keeps its own.
+        if (!isUsableDoneName(ev.fileName)) return;
+        this.replace({ ...job, fileName: ev.fileName });
+        this.save();
+        return;
       case 'merging':
         if (canApply(job, 'merging')) {
           this.apply(job.id, { type: 'merging' });
           this.commit();
         }
         return;
-      case 'done': {
-        // Only a usable name is saved (isUsableDoneName): one the stored list loads
-        // again, not made only of whitespace and dots. Anything else, a non-string
-        // included, is "finished without a file" (no usable file name), not retried,
-        // and the job keeps its previous name. The media engine reports a missing
-        // file as the same not-retryable failure.
-        if (!isUsableDoneName(ev.fileName)) {
-          this.onFailure(job, { outcome: 'failed', reason: 'finished without a file', retryable: false });
-          return;
-        }
-        const height = (count(ev.actualHeight) ?? 0) > 0 ? ev.actualHeight : null;
-        const next = transition(job, { type: 'done', fileName: ev.fileName, actualHeight: height });
-        // Marked before the window can list it as done, so it is never opened unmarked.
-        try {
-          this.markDownloaded(join(job.dir, ev.fileName), job.url);
-        } catch {
-          // best effort: a drive that cannot hold the mark never fails the download
-        }
-        const { finalBytes } = ev;
-        if (job.kind === 'media' && finalBytes !== undefined && Number.isSafeInteger(finalBytes) && finalBytes > 0) {
-          next.finalBytes = finalBytes;
-        }
-        if (job.kind === 'file' && finalBytes !== undefined && Number.isSafeInteger(finalBytes) && finalBytes >= 0) {
-          next.bytesTotal = finalBytes;
-        }
-        this.replace({ ...next, bytesDone: next.bytesTotal ?? next.bytesDone });
-        if (this.closed) {
-          this.closingFiles.delete(job.id);
-          this.save();
-          return;
-        }
-        this.announcingOnce(() => {
-          this.commit();
-          this.announce(job);
-        });
+      case 'done':
+        this.onDone(job, ev);
         return;
-      }
       case 'error':
         this.onFailure(job, ev);
         return;
     }
+  }
+
+  private mark(job: Job, fileName: string): void {
+    try {
+      this.markDownloaded(join(job.dir, fileName), job.url);
+    } catch {
+      // best effort: a drive that cannot hold the mark never fails the download
+    }
+  }
+
+  /** `missing` says what could not be saved with the file; null when nothing is missing. */
+  private onDone(job: Job, ev: { fileName: string; actualHeight: number | null; finalBytes?: number }, missing: string | null = null): void {
+    // Only a usable name is saved (isUsableDoneName): one the stored list loads
+    // again, not made only of whitespace and dots. Anything else, a non-string
+    // included, is "finished without a file" (no usable file name), not retried,
+    // and the job keeps its previous name. The media engine reports a missing
+    // file as the same not-retryable failure.
+    if (!isUsableDoneName(ev.fileName)) {
+      this.onFailure(job, { outcome: 'failed', reason: 'finished without a file', retryable: false });
+      return;
+    }
+    const height = (count(ev.actualHeight) ?? 0) > 0 ? ev.actualHeight : null;
+    const next = transition(job, { type: 'done', fileName: ev.fileName, actualHeight: height });
+    // Marked before the window can list it as done, so it is never opened unmarked.
+    this.mark(job, ev.fileName);
+    const { finalBytes } = ev;
+    if (job.kind === 'media' && finalBytes !== undefined && Number.isSafeInteger(finalBytes) && finalBytes > 0) {
+      next.finalBytes = finalBytes;
+    }
+    if (job.kind === 'file' && finalBytes !== undefined && Number.isSafeInteger(finalBytes) && finalBytes >= 0) {
+      next.bytesTotal = finalBytes;
+    }
+    const stem = win32.parse(ev.fileName).name;
+    if (job.kind === 'media' && isBaseName(stem)) next.baseName = stem;
+    this.replace({ ...next, reason: missing, bytesDone: next.bytesTotal ?? next.bytesDone });
+    this.unsettled.set(job.id, job);
+    if (this.closed) {
+      this.closingFiles.delete(job.id);
+      this.save();
+      return;
+    }
+    this.announcingOnce(() => {
+      this.commit();
+      this.announce(job);
+    });
   }
 
   /** A stream switch or replay may lower the displayed count. Only new peaks earn retries. */
@@ -891,11 +933,13 @@ export class Queue {
   }
 
   /** A job's engine gave up on it: retried after a delay when it may be, else failed or skipped and announced. */
-  private onFailure(job: Job, ev: { outcome: 'failed' | 'skipped'; reason: string; retryable: boolean }): void {
+  private onFailure(job: Job, ev: { outcome: 'failed' | 'skipped'; reason: string; retryable: boolean; saved?: SavedFile }): void {
     const start = this.starting?.id === job.id ? this.starting : null;
     if (start) start.failed = true;
     if (ev.outcome === 'failed' && ev.retryable && job.attempts < MAX_ATTEMPTS) {
       const attempts = job.attempts + 1;
+      // The video has its name already, and stays when the download is cancelled before its subtitles are saved.
+      if (ev.saved) this.mark(job, ev.saved.fileName);
       this.replace({ ...job, state: 'queued', attempts, reason: `retrying (${attempts}/${MAX_ATTEMPTS})`, speed: 0, eta: null });
       this.waitToken += 1;
       const token = this.waitToken;
@@ -909,6 +953,7 @@ export class Queue {
       if (!start) this.commit();
       return;
     }
+    if (ev.saved) return this.onDone(job, ev.saved, ev.reason);
     const type = ev.outcome === 'skipped' && canApply(job, 'skip') ? 'skip' : 'fail';
     this.apply(job.id, { type, reason: ev.reason });
     if (start) {
@@ -1068,7 +1113,8 @@ export class Queue {
         let extras: RunExtras | null;
         try {
           if (this.inToolDir?.(job.dir)) throw new ExtrasError(FOLDER_NOT_FIXED);
-          extras = this.extrasFor(job);
+          // Complete since an earlier run: nothing is downloaded, so no sign-in is asked for.
+          extras = hasPrivateFolder(job) && isReady(job) ? null : this.extrasFor(job);
         } catch (e) {
           // No text of another throw is forwarded: it may hold a path or a link.
           this.apply(id, { type: 'fail', reason: e instanceof ExtrasError ? e.reason : COULD_NOT_START });
@@ -1088,7 +1134,9 @@ export class Queue {
         this.limits.set(job.id, { bytes: limit });
         this.starting = { id: job.id, failed: false, terminal: failedAtStart };
         try {
-          this.engineOf(job).start(job, { settings: this.settings, rateLimitBytes: limit, extras });
+          this.engineOf(job).start(job, {
+            settings: this.settings, rateLimitBytes: limit, extras, reserved: path => this.reservesPath(path, job.id),
+          });
           if (this.starting.failed) failedThisRound = true;
         } finally {
           this.starting = null;
@@ -1140,12 +1188,25 @@ export class Queue {
       }
       this.store.saveSnapshot(snapshot);
       this.lastSavedJobs = snapshot.jobs;
+      this.settleSaved(snapshot.jobs);
     } catch (e) {
       this.setSaveError(`${SAVE_FAILED_PREFIX}${messageOf(e)}`);
       this.armSaveRetry();
       return;
     }
     this.setSaveError(null);
+  }
+
+  /** Only a saved result makes the record in a private folder unnecessary. */
+  private settleSaved(saved: readonly Job[]): void {
+    for (const job of [...this.unsettled.values()]) {
+      const row = saved.find(other => other.id === job.id);
+      if (row && row.state !== 'done') continue;
+      this.unsettled.delete(job.id);
+      try {
+        this.engineOf(job).settled?.(job);
+      } catch { /* A leftover folder never fails a save. */ }
+    }
   }
 
   private armSaveRetry(): void {

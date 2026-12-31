@@ -1,0 +1,15 @@
+{
+  "language": "ar",
+  "theme": "system",
+  "downloadDir": "D:\\Downloads\\Fetchly",
+  "askEveryTime": false,
+  "maxConcurrent": 2,
+  "speedLimitKbps": 500,
+  "autoResumeOnStart": false,
+  "preferMp4Max1080": false,
+  "defaultQuality": {
+    "kind": "best"
+  },
+  "subtitleLangs": [],
+  "serverPort": 38917
+}

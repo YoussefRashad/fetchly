@@ -111,7 +111,8 @@ export function statusParts(job: Job): string[] {
     case 'merging':
       return [t.finishing];
     case 'done':
-      return [t.done];
+      // The file is there; the reason says what could not be saved with it.
+      return job.reason ? [t.done, reasonText(job.reason)] : [t.done];
     case 'failed':
       return [job.reason ? t.failedWith(reasonText(job.reason)) : t.failed];
     case 'skipped':

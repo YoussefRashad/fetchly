@@ -211,6 +211,12 @@ export interface HandoffProbe {
   sizes(): { handoffs: number; polls: number };
 }
 
+/** One accepted click. `turn` is the X12 time a media click may still give back: null once it calls the app. */
+interface Delivery {
+  tabId: number;
+  turn: number | null;
+}
+
 export function registerHandoff(deps: HandoffDeps): HandoffProbe {
   const { runtime, contextMenus, tabs, i18n, client, nav } = deps;
   /** X12: the time of the last accepted hand-off, per tab. */
@@ -218,11 +224,20 @@ export function registerHandoff(deps: HandoffDeps): HandoffProbe {
   /** X20: per tab, the start of the last accepted poll and whether its call is still running. */
   const polls = new Map<number, { last: number; inFlight: boolean }>();
 
-  // Menu clicks and iframe senders have no top-frame document ID. Invalidate only
-  // pending deliveries, leaving the user's hand-off and throttle intact.
-  const pending = new Set<{ tabId: number }>();
+  // Menu clicks and iframe senders have no top-frame document ID. Invalidate only pending deliveries: a hand-off
+  // already on its way to the app goes on and keeps its tab's turn.
+  const pending = new Set<Delivery>();
   function leave(tabId: number): void {
-    for (const item of pending) if (item.tabId === tabId) pending.delete(item);
+    for (const item of pending) {
+      if (item.tabId !== tabId) continue;
+      pending.delete(item);
+      giveBack(item);
+    }
+  }
+  /** X12: a media click that has made no call returns its tab's turn, once, and never the turn of a later click. */
+  function giveBack(item: Delivery): void {
+    if (item.turn !== null && lastHandoff.get(item.tabId) === item.turn) lastHandoff.delete(item.tabId);
+    item.turn = null;
   }
   tabs.onUpdated?.addListener((tabId, change) => {
     if (change.status === 'loading' || typeof change.url === 'string') leave(tabId);
@@ -288,13 +303,13 @@ export function registerHandoff(deps: HandoffDeps): HandoffProbe {
         (restrictedHost(source.info.pageUrl) || restrictedHost(source.info.frameUrl))))) {
       return tell(tabId, toast('badLink'), click);
     }
-    for (const [id, at] of lastHandoff) if (now - at >= HANDOFF_GAP_MS) lastHandoff.delete(id);
-    lastHandoff.set(tabId, now);
     // Playback cannot make an excluded source, blob selector or oversized URL eligible.
     if (click?.mediaUrl !== undefined && (click.mediaUrl.length > MEDIA_SELECTOR_MAX || !eligibleMedia(click.mediaUrl))) {
       return tell(tabId, toast('badLink'), click);
     }
-    const delivery = { tabId };
+    for (const [id, at] of lastHandoff) if (now - at >= HANDOFF_GAP_MS) lastHandoff.delete(id);
+    lastHandoff.set(tabId, now);
+    const delivery: Delivery = { tabId, turn: click?.mediaUrl === undefined ? null : now };
     pending.add(delivery);
     const deliver = (message: TabMessage) => pending.delete(delivery) ? tell(tabId, message, click) : undefined;
     const picked = preview || deps.storeEdition || click === null ? Promise.resolve<Candidate[]>([]) : selection(tabId, click);
@@ -312,10 +327,10 @@ export function registerHandoff(deps: HandoffDeps): HandoffProbe {
           // DOM input is a selector only. Use the browser-observed record for this exact document. A redirected
           // player's record has another address: it is taken only when the selection is that one record.
           const match = candidates.find(item => item.url === click.mediaUrl) ?? (candidates.length === 1 ? candidates[0] : undefined);
-          if (!pending.has(delivery)) return null;
-          if (!match || !eligibleMedia(match.url)) return { ok: false, kind: 'unmatched_media' };
+          if (!pending.has(delivery) || !match || !eligibleMedia(match.url)) return { ok: false, kind: 'unmatched_media' };
           const target = buildHandoff({ source: 'button', tabUrl: match.url, tabTitle: null }, null);
           if (!target.ok) return { ok: false, kind: 'unmatched_media' };
+          delivery.turn = null;
           return send(target.handoff);
         }
         const withList = candidates.length === 0 ? built : buildHandoff(source, nav.userAgent, candidates);
@@ -328,8 +343,12 @@ export function registerHandoff(deps: HandoffDeps): HandoffProbe {
         return menuCookies(handoff.url).then((cookies) => send({ ...handoff, cookies }));
       })
       .then(
-        (result) => deliver(isRecord(result) && result['kind'] === 'unmatched_media'
-          ? toast('mediaUnavailable') : handoffMessage(result)),
+        (result) => {
+          if (!isRecord(result) || result['kind'] !== 'unmatched_media') return deliver(handoffMessage(result));
+          // No call was made, whether the record is missing or its store failed, and the toast asks for another try.
+          giveBack(delivery);
+          return deliver(toast('mediaUnavailable'));
+        },
         // The real client never rejects; if it did, the catch-all.
         () => deliver(toast('mismatch')),
       );
