@@ -45,6 +45,30 @@ Electron moves from 45.8.2 to 45.8.3. The overrides move minimatch from 11.0.23 
 
 Packages built before this change, including the `ec30a1e` candidate, contain Electron 45.8.2. The Windows, browser and transfer results above belong to those builds. Rebuild and repeat the packaged checks before publishing.
 
+## Acceptance run · 2026-12-31
+
+Built from `dev` at `34e1f07` with Node 24.22.1 and Electron 45.8.3, unsigned. The full suite passed under the shared lock: 157 files, 16,815 tests and one intentional expected failure. Hosted CI passed on Node 22 and 24. The checks used the Portable itself with scratch profiles and off-screen windows.
+
+| File | SHA-256 |
+| --- | --- |
+| `Fetchly-0.1.0-beta.3-portable-x64.exe` | `5e911770cb15d5f8f72ca45517612188c0c7a1f13c2d958396a4aa464c8db02d` |
+| `Fetchly-0.1.0-beta.3-extension.zip` | `a9bf8d058e2026d7677b86e05c04cad2b98873c88dcd6981aaec1107f87bffee` |
+| `Fetchly-0.1.0.3-store.zip` | `e58ff7821ac02e0bc7bf0518e8dcfd369389c3241bec809954adb9898113fe87` |
+
+| Area | Result |
+| --- | --- |
+| Real sites | First tool installation, a YouTube video as MP4 and MP3, pause and resume, Quit in the middle, three playlist items and a direct file passed. Every saved file decoded or matched the server's size |
+| Upgrade from Beta 1 | A copy of a profile made with the published Beta 1 kept its queue, settings and pairing. An unfinished download restarted from zero, the notice appeared and the old file was unchanged |
+| Extension | The full ZIP in Chrome for Testing 160 and Edge 159, and the Store ZIP in Chrome: pairing, button, handoff to Add and unpairing passed. Nothing was added without confirmation |
+| Library and organization | A batch of 48 files across a restart, clips, 360p to 720p copies, cancelled conversion, Find Media, folder rules and the start window passed. Originals were unchanged |
+| Windows and appearance | First launch, Settings, themes, sound pack, Mini Player, Dock, Insights, Command Palette and Playlist Sync passed. 92 screenshots in both languages and both themes at 720 × 480 and 1120 × 760 showed no clipped text |
+
+Six follow-ups are recorded in [TODO](../../TODO.md). Users are most likely to notice the speed limit: it is divided by the slots, so one download alone stays well below it.
+
+The app window stopped once during a 720p conversion, at the moment the test script reached its time limit and closed what it had started. No crash was recorded and the repeated conversion passed. The script is the likely cause, not a proven one.
+
+Not tested: focus and window order in front of a user, dragging windows by hand, toasts, audible sound, several monitors, sleep and wake, clock changes, exFAT and FAT32 drives, network shares, a full disk, the browser's own context menu, a Web Store installation, sites that need a sign-in, and a signed build.
+
 ## Release boundary
 
 The owner delegated pre-commit review of the sensitive changes. Two independent reviewers approved their respective scopes after follow-up. Check hosted CI for the combined revision and verify final distribution files before publishing. Local browser checks use temporary profiles and generated media. They do not cover every site or a Web Store installation. The Beta 2 audit's dependency comparison describes its original snapshot. The integrated lock uses cross-spawn 7.1.2, tar 8.2.1 and node-gyp 13.2.0. Recheck the actual release revision using the [Windows release procedure](../windows-release.md).

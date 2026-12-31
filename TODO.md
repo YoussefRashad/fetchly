@@ -7,8 +7,8 @@
 - [x] Address local audit and review findings, including non-blocking feedback on final sizes, counter validation, shutdown assertions, stop semantics and batch profile creation order. See [local verification](docs/releases/beta-3-local-verification.md).
 - [x] Complete the owner-delegated sensitive review for integration into `dev`. Resolve the non-blocking RPC finding by checking the envelope, transfer ID and status fields before cleanup. Preserve the staged bytes when confirmation is missing.
 - [x] Refresh Electron, minimatch and tar, and run CI on pushes to `dev`. See the [dependency refresh](docs/releases/beta-3-local-verification.md#dependency-refresh--2026-12-30).
-- [ ] Rebuild the Portable with Electron 45.8.3 and repeat the packaged Windows checks, including the Mini Player and Dock.
-- [ ] Upgrade a copy of a populated Beta 1 profile to the rebuilt Beta 3. Confirm the queue, settings and pairing survive.
+- [x] Rebuild the Portable with Electron 45.8.3 and repeat the packaged Windows checks, including the Mini Player and Dock. See the [acceptance run](docs/releases/beta-3-local-verification.md#acceptance-run--2026-12-31).
+- [x] Upgrade a copy of a populated Beta 1 profile to the rebuilt Beta 3. Confirm the queue, settings and pairing survive.
 - [ ] Verify the final distribution files and confirm release approval separately from integration into `dev`.
 
 ## Private download folders · review follow-ups (NON-BLOCKING)
@@ -22,10 +22,23 @@ From the last external review of PR #31. No file is lost and nothing is shown as
   fail until the file is moved or renamed (`Queue.reservesPath` checks names of files, not of folders).
 - [ ] The web mark can be missing on a video when Quit comes between the video and its failed subtitles.
 
+## Beta 3 acceptance run · follow-ups (NON-BLOCKING)
+
+- [ ] Divide the speed limit by the downloads that are running, not by the slots (`share` in `src/main/jobs/queue.ts`). With 3 slots, one
+  download alone got about 0.3 MB/s of a 1 MB/s limit. A new share restarts yt-dlp downloads, so decide how often it may change.
+- [ ] Try the next checked address when the first one drops the connection (`publicAddress` in `src/main/publicHttp.ts`). Only one is tried.
+- [ ] Keep the video button off a site's own controls. At 1280 px it covers part of YouTube's search button (`extension/src/content.ts`).
+- [ ] Command Palette in Arabic: the Enter hint sits beside the command name instead of at the end of the row
+  (`src/renderer/src/commandPalette.css`).
+- [ ] Expanded Dock in English: the text of **Open Fetchly** touches the edges of its button (`src/renderer/src/dock.css`).
+- [ ] Remember where the user left the Dock. It returns to its first position each time.
+
 ## Pending owner review · 2026-12-21
 
 The owner has not reviewed this batch. Keep each item open until the owner checks it and records a decision.
 Automated checks, delegated engineering review and a Git merge do not count as owner acceptance or release approval.
+On 2026-12-31 the owner delegated the hands-on checks. The [acceptance run](docs/releases/beta-3-local-verification.md#acceptance-run--2026-12-31)
+covers most of them. The items stay open for what it lists as not tested and for the owner's decisions.
 
 - [ ] **A6 Stored Logins** — Review the [draft amendment and decisions D1–D4](docs/roadmap/a6-stored-logins-amendment-draft.md#decisions-to-settle-before-freeze). Discuss host scope, automatic use, retention and consent. The amendment still needs critique and approval before freeze. A6 is planning only.
 - [ ] **Settings and setup** — Walk through first launch, one-click updates, section navigation, theme and language preview, Save and Cancel. Check [remaining device tests](docs/todo-verification.md).

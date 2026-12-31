@@ -163,8 +163,11 @@ These options are off by default and available starting with Beta 2.
   If Fetchly kept a copy after an interruption or name conflict, choose **Review files**
   before retrying. Save it under a new name, discard it after confirmation or decide later.
   Unconfirmed copies keep a `.part` extension.
-- **A global speed limit**, shared across the running downloads and applied
-  to them without losing progress. Settings and Dock offer Unlimited, 2, 5 or
+- **A global speed limit**, applied to running downloads without losing
+  progress. The limit is divided by the number of downloads allowed at a time,
+  so one download alone stays below it. With 3 at a time and a limit of 1 MB/s
+  it gets about a third. Set the number to 1 to give one download the whole
+  limit. Settings and Dock offer Unlimited, 2, 5 or
   10 MB/s. In Settings, choose Custom to enter an exact positive whole
   number in KB/s (1 MB/s = 1024 KB/s). Choose Unlimited to remove the cap.
 - **Tray app.** Closing the window keeps downloads running; the tray tooltip
