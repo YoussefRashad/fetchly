@@ -91,6 +91,42 @@ export async function oneList(check) {
       assert.equal((await commands(page)).length, 2);
     });
 
+    await run('a press on Pause all that ends on Resume all does nothing', [job('run', 'downloading'), job('held', 'paused')], async page => {
+      const button = page.locator('[data-action=changeAll]');
+      const box = await button.boundingBox();
+      for (const [down, up] of [
+        [() => page.keyboard.down('Space'), () => page.keyboard.up('Space')],
+        [async () => { await page.mouse.move(box.x + 10, box.y + 10); await page.mouse.down(); }, () => page.mouse.up()],
+      ]) {
+        await publish(page, [job('run', 'downloading'), job('held', 'paused')]);
+        await button.focus();
+        await down();
+        await publish(page, [job('run', 'done'), job('held', 'paused')]);
+        assert.equal(await button.getAttribute('data-verb'), 'resume');
+        await up();
+        await settle(page);
+        assert.deepEqual(await commands(page), []);
+      }
+      await button.press('Space');
+      await settle(page);
+      assert.deepEqual(await commands(page), [['job', 'held', 'resume']], 'A new press means what the button says now');
+    });
+
+    await run('a failure past the limit goes back behind the button when the focus leaves the list', failures(4), async page => {
+      const failed = async () => (await rows(page)).filter(id => id.startsWith('bad') || id === 'more');
+      await page.locator('.urlbar input').fill('bad-3');
+      await page.keyboard.press('Enter');
+      await page.locator('[data-queue-id=bad-3][data-toast-target]').waitFor();
+      assert.deepEqual(await failed(), ['bad-0', 'bad-1', 'bad-2', 'bad-3']);
+      await row(page, 'bad-3').locator('[data-action=more]').click();
+      await page.locator('.file-menu').waitFor();
+      assert.equal((await failed()).length, 4, 'Its own menu does not hide it');
+      await page.keyboard.press('Escape');
+      await page.locator('.rail-settings').focus();
+      await settle(page);
+      assert.deepEqual(await failed(), ['bad-0', 'bad-1', 'bad-2', 'more']);
+    });
+
     await run('a playlist closed under one filter still shows what another filter finds', [member('m1', 'paused', 1), member('m2', 'failed', 2)], async page => {
       await page.locator('.rail-filters [data-filter=paused]').click();
       await page.locator('.group [data-action=show]').click();
@@ -164,6 +200,38 @@ export async function oneList(check) {
       await row(page, 'only').locator('[data-action=more]').focus();
       await publish(page, []);
       assert.ok(await page.evaluate(() => document.activeElement.matches('.rail-filters [aria-pressed=true]')));
+    });
+
+    await run('two added downloads that fail at once are both shown and marked past the limit', failures(3), async page => {
+      const urls = [link + '1', link + '2'];
+      await page.locator('.urlbar input').fill(urls.join(' '));
+      await page.keyboard.press('Enter');
+      await page.locator('.paste-review').waitFor();
+      await page.locator('[data-paste=files]').click();
+      for (const fileName of ['one.zip', 'two.zip']) {
+        await page.waitForFunction(() => window.fixture.pending.length === 1);
+        await page.evaluate(name => window.fixture.settle('ok', { kind: 'file', size: 1, fileName: name, resumable: true }), fileName);
+      }
+      await page.locator('[data-paste=queue-files]').click();
+      await page.waitForFunction(() => window.fixture.adds.length === 2);
+      await settle(page);
+      if (await page.locator('.paste-review').count()) await page.keyboard.press('Escape');
+      await page.locator('.paste-review').waitFor({ state: 'detached' });
+      await publish(page, [...failures(3), ...urls.map((url, i) => job('new-' + i, 'failed', { url, reason: 'network error' }))]);
+      await page.locator('[data-queue-id=new-1][data-toast-target]').waitFor();
+      assert.equal(await page.locator('[data-toast-target]').count(), 2);
+      assert.equal(await focusedRow(page), 'new-0');
+    });
+
+    await run('a late list does not take the focus from a user who moved on', queue, async page => {
+      await add(page);
+      await row(page, 'row-0').locator('[data-action=more]').focus();
+      await page.keyboard.press('Tab');
+      const at = await focusedRow(page);
+      await publish(page, [...queue, job('new', 'queued', { url: link })]);
+      assert.equal(await focusedRow(page), at);
+      assert.notEqual(at, 'new');
+      assert.equal(await page.locator('[data-toast-target]').count(), 0);
     });
 
     await run('a text typed after Add keeps the focus', queue, async page => {

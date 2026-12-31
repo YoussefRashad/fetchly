@@ -19,8 +19,10 @@ interface Props {
   filter: Filter;
   /** The search of the list, blank for none. */
   search: string;
-  /** The download or playlist that was last asked for. A limit never hides it. */
-  shown: string | null;
+  /** The downloads and playlists that were last asked for. A limit never hides them. */
+  shown: readonly string[];
+  /** The focus went to another part of the window. */
+  onLeave(): void;
   /** All failed downloads, playlist items included, as the Failed filter counts them. */
   failed: number;
   onShowFailed(): void;
@@ -32,7 +34,7 @@ export function JobList(props: Props) {
   return <QueueFocusBoundary><QueueContent {...props} /></QueueFocusBoundary>;
 }
 
-function QueueContent({ snapshot, filter, search, shown, failed, onShowFailed, onConnect, onError }: Props) {
+function QueueContent({ snapshot, filter, search, shown, onLeave, failed, onShowFailed, onConnect, onError }: Props) {
   const [focused, setFocused] = useState<string | null>(null);
   const showAll = useContext(ShowAllContext);
   const thumbs = useContext(GalleryContext);
@@ -101,7 +103,7 @@ function QueueContent({ snapshot, filter, search, shown, failed, onShowFailed, o
     for (const name of SECTIONS) {
       const all = sections[name];
       if (all.length === 0) continue;
-      const some = name === 'attention' && !matching ? limitItems(all, new Set([shown, focused])) : all;
+      const some = name === 'attention' && !matching ? limitItems(all, new Set(focused === null ? shown : [...shown, focused])) : all;
       // Cards flow in one grid. A heading would leave most of a row empty.
       if (thumbs === null) list.push(<li key={`section:${name}`} className="list-heading" data-section={name}><h2>{S.list[name]}</h2></li>);
       list.push(...some.map(row));
@@ -126,6 +128,12 @@ function QueueContent({ snapshot, filter, search, shown, failed, onShowFailed, o
         // A row that gets the focus stays, even when it later moves past the limit.
         const top = event.target.closest('.jobs > li');
         setFocused(top instanceof HTMLElement ? top.dataset.queueId ?? null : null);
+      }} onBlur={event => {
+        // Not for a dialog, which gives the focus back, nor when the whole window loses it.
+        const to = event.relatedTarget;
+        if (!to || event.currentTarget.contains(to) || to.closest('[role=dialog], [role=alertdialog]')) return;
+        setFocused(null);
+        onLeave();
       }}>{list}</ul>
     </>
   );

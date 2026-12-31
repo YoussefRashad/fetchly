@@ -32,6 +32,6 @@ export const ATTENTION_LIMIT = 3;
 export const itemId = (item: ListItem) => item.kind === 'job' ? item.job.id : item.group.id;
 
 /** The first items of a long section, and any later one that was asked for or has the focus, in their own order. */
-export function limitItems(items: ListItem[], keep: ReadonlySet<string | null>): ListItem[] {
+export function limitItems(items: ListItem[], keep: ReadonlySet<string>): ListItem[] {
   return items.filter((item, i) => i < ATTENTION_LIMIT || keep.has(itemId(item)));
 }

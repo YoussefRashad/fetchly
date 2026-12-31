@@ -166,7 +166,7 @@ export function App() {
     setFilter('all');
     setSearch('');
   }, []);
-  const [revealRow, shown] = useQueueReveal();
+  const [revealRow, shown, forgetShown] = useQueueReveal();
   const reveal = useCallback((target: Destination) => {
     clearList();
     revealRow(target);
@@ -499,6 +499,18 @@ export function App() {
   // While a dialog is open the rail and the frame are inert: Tab and clicks cannot reach the list, the strip, the banners
   // or the rail behind it.
   const dialogOpen = settingsAt !== null || adding !== null || batch.visible || deletion !== null || editor !== null || panel !== null;
+  // The user went on to something else while the list was late, so nothing may take the focus from there.
+  const awaiting = added !== null && !dialogOpen && !docked;
+  useEffect(() => {
+    if (!awaiting) return;
+    const moved = (e: Event) => { if (!(e instanceof KeyboardEvent) || e.key === 'Tab') setAdded(null); };
+    window.addEventListener('keydown', moved, true);
+    window.addEventListener('pointerdown', moved, true);
+    return () => {
+      window.removeEventListener('keydown', moved, true);
+      window.removeEventListener('pointerdown', moved, true);
+    };
+  }, [awaiting]);
   // Take the user to what they added, once every window is closed. A text typed since then keeps the focus.
   useEffect(() => {
     if (!added || dialogOpen || docked) return;
@@ -695,7 +707,7 @@ export function App() {
                     <RequestDeleteContext value={requestDelete}>
                       <FollowContext value={dockDisabled ? null : follow}>
                       <MediaContext value={setEditor}>
-                        <JobList search={search} snapshot={snapshot} filter={filter} shown={shown} failed={counts.failed}
+                        <JobList search={search} snapshot={snapshot} filter={filter} shown={shown} onLeave={forgetShown} failed={counts.failed}
                           onShowFailed={showFailed}
                           onConnect={() => requestSettings('browser')} onError={setMessage} />
                       </MediaContext>
