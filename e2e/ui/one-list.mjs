@@ -151,6 +151,13 @@ export async function oneList(check) {
       assert.deepEqual(await commands(page), [['group', group.id, 'pause']]);
     });
 
+    await run('a playlist shows its date only once it has finished', [member('m1', 'done', 1), member('m2', 'queued', 2)], async page => {
+      const date = page.locator('.group-head .job-added');
+      assert.equal(await date.count(), 0);
+      await publish(page, [member('m1', 'done', 1), member('m2', 'done', 2)]);
+      assert.equal(await date.count(), 1);
+    });
+
     await run('an open playlist menu closes when what it offers changes', [member('m1', 'queued', 1)], async page => {
       await groupAction(page, 'pause');
       await publish(page, [member('m1', 'failed', 1)]);

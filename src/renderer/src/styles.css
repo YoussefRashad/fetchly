@@ -1453,7 +1453,7 @@ ul {
 }
 
 .install button {
-  min-block-size: 0px;
+  min-block-size: 44px;
   margin-block-start: 12px;
 }
 
@@ -2388,10 +2388,8 @@ html[data-hidden] *::after {
   [data-view='atlas'] .job-main :is(.job-name, .job-status, .job-quality, .job-size) { line-height: 21px; }
   [data-view='atlas'] .job-main .job-status { grid-column: 1 / -1; padding-inline-end: 104px; }
   [data-view='atlas'] .job-main .job-status:focus { padding-inline-end: 0; }
-  /* The full reason takes the line that the quality stands on. */
-  [data-view='atlas'] .job-main:has(.job-status:focus) .job-quality { visibility: hidden; }
-  /* And it starts below the cover, also when no size fills the second line. */
-  [data-view='atlas'] .job-main:has(.job-status:focus) .job-name { min-block-size: 44px; }
+  /* The full reason takes the whole third line, so the quality moves up. Its height keeps the reason below the cover. */
+  [data-view='atlas'] .job-main:has(.job-status:focus) .job-quality { grid-area: 2 / 2; min-block-size: 21px; }
   [data-view='atlas'] .job-main .job-eta { justify-self: end; }
   [data-view='atlas'] .job:is([data-simple-progress], .state-done) .job-status { padding-inline-end: 8px; }
   [data-view='atlas'] .job .lanes-single { height: 21px; }

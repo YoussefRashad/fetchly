@@ -183,8 +183,9 @@ export async function layout(test) {
           text.selectNodeContents(el);
           const lines = [...text.getClientRects()];
           const card = el.closest('.job');
-          return lines.length > 2 && [...card.querySelectorAll('.gallery-tile, .job-quality, .job-actions')]
-            .filter(n => window.getComputedStyle(n).visibility !== 'hidden').map(n => n.getBoundingClientRect())
+          const quality = card.querySelector('.job-quality').getBoundingClientRect();
+          return lines.length > 2 && quality.width > 0 && [...card.querySelectorAll('.gallery-tile, .job-quality, .job-actions')]
+            .map(n => n.getBoundingClientRect())
             .every(b => lines.every(l => l.right <= b.left || l.left >= b.right || l.bottom <= b.top + 1 || l.top >= b.bottom - 1));
         }), 'nothing covers the reason');
       });
