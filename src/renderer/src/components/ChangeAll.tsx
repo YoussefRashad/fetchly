@@ -25,6 +25,14 @@ export function ChangeAll({ jobs, visible, onError }: Props) {
   const targets = jobs.filter(job => allowedVerbs(job).includes(verb));
   if (!visible || (targets.length === 0 && sending === null)) return null;
 
+  function press() {
+    pressed.current = verb;
+  }
+  /** The click of a press comes right after its release, so forget the press only then. A tool can click without one. */
+  function release() {
+    window.setTimeout(() => { pressed.current = null; });
+  }
+
   async function run() {
     const meant = pressed.current ?? verb;
     pressed.current = null;
@@ -46,8 +54,22 @@ export function ChangeAll({ jobs, visible, onError }: Props) {
   return (
     <button type="button" className="change-all" data-action="changeAll" data-verb={verb} aria-disabled={sending !== null || undefined}
       // The action changes once it is done, so a held key or a double click must not start the opposite one.
-      onKeyDown={event => { if (event.repeat) event.preventDefault(); else pressed.current = verb; }}
-      onPointerDown={() => { pressed.current = verb; }} onBlur={() => { pressed.current = null; }}
+      onKeyDown={event => {
+        if (event.key !== ' ' && event.key !== 'Enter') return;
+        if (event.repeat || pressed.current !== null) event.preventDefault();
+        else press();
+      }}
+      onKeyUp={event => { if (event.key === ' ' || event.key === 'Enter') release(); }}
+      onPointerDown={event => {
+        if (event.button !== 0) return;
+        press();
+        // It can end outside the button.
+        const done = new AbortController();
+        for (const name of ['pointerup', 'pointercancel']) {
+          window.addEventListener(name, () => { done.abort(); release(); }, { signal: done.signal });
+        }
+      }}
+      onBlur={() => { pressed.current = null; }}
       onClick={event => { if (event.detail < 2) void run(); }}>
       <Icon name={verb === 'pause' ? 'pause' : 'play'} size={15} />
       {S.groupVerbs[verb]}

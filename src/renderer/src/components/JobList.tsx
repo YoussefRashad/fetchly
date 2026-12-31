@@ -14,6 +14,8 @@ import { QueueFocusBoundary } from './QueueFocusBoundary';
 import { ShowAllContext } from './showAllContext';
 import '../jobList.css';
 
+const DIALOG = '[role=dialog], [role=alertdialog]';
+
 interface Props {
   snapshot: Snapshot;
   filter: Filter;
@@ -130,10 +132,21 @@ function QueueContent({ snapshot, filter, search, shown, onLeave, failed, onShow
         setFocused(top instanceof HTMLElement ? top.dataset.queueId ?? null : null);
       }} onBlur={event => {
         // Not for a dialog, which gives the focus back, nor when the whole window loses it.
+        const list = event.currentTarget;
         const to = event.relatedTarget;
-        if (!to || event.currentTarget.contains(to) || to.closest('[role=dialog], [role=alertdialog]')) return;
-        setFocused(null);
-        onLeave();
+        const leave = () => {
+          setFocused(null);
+          onLeave();
+        };
+        if (to) {
+          if (!list.contains(to) && !to.closest(DIALOG)) leave();
+          return;
+        }
+        // A press on an empty place gives the focus to nothing. See first that no row or dialog takes it.
+        requestAnimationFrame(() => {
+          if (list.isConnected && document.hasFocus() && document.activeElement === document.body &&
+            !list.closest('[inert]') && !document.querySelector(DIALOG)) leave();
+        });
       }}>{list}</ul>
     </>
   );
