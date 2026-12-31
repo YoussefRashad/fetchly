@@ -10,10 +10,11 @@ export type Destination = { also?: string[] } & (
 /**
  * Shows one download or playlist in the list, focuses its name and marks it for a moment. The caller clears the filter
  * and the search first. A playlist opens when it, or one of its items, is asked for.
- * `shown` is the row of the list that was last asked for, for the caller to keep in view.
+ * `shown` holds the rows of the list that were last asked for, for the caller to keep in view until it calls `forget`.
  */
-export function useQueueReveal(): [reveal: (target: Destination) => void, shown: string | null] {
+export function useQueueReveal(): [reveal: (target: Destination) => void, shown: readonly string[], forget: () => void] {
   const [destination, setDestination] = useState<Destination | null>(null);
+  const [shown, setShown] = useState<readonly string[]>([]);
 
   // Run once for the click, after React renders the new filter. Later progress
   // updates must not pull focus back to a previously revealed download.
@@ -60,7 +61,10 @@ export function useQueueReveal(): [reveal: (target: Destination) => void, shown:
   }, [destination]);
 
   // A new object each time, so asking twice for the same download shows it twice.
-  const reveal = useCallback((target: Destination) => setDestination({ ...target }), []);
-  const shown = destination && (destination.kind === 'job' && destination.groupId !== null ? destination.groupId : destination.id);
-  return [reveal, shown];
+  const reveal = useCallback((target: Destination) => {
+    setDestination({ ...target });
+    setShown([target.kind === 'job' && target.groupId !== null ? target.groupId : target.id, ...target.also ?? []]);
+  }, []);
+  const forget = useCallback(() => setShown(old => old.length === 0 ? old : []), []);
+  return [reveal, shown, forget];
 }

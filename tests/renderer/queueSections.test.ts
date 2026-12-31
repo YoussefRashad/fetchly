@@ -60,11 +60,11 @@ describe('queueSections', () => {
 
 describe('limitItems', () => {
   const items = listItems({ jobs: Array.from({ length: 6 }, (_, i) => makeJob({ id: 'f' + i, state: 'failed' })), groups: [] }, 'all');
-  const ids = (keep: (string | null)[]) => limitItems(items, new Set(keep)).map(item => item.kind === 'job' && item.job.id);
+  const ids = (keep: string[]) => limitItems(items, new Set(keep)).map(item => item.kind === 'job' && item.job.id);
 
   it('shows three, as the owner chose', () => {
     expect(ATTENTION_LIMIT).toBe(3);
-    expect(ids([null])).toEqual(['f0', 'f1', 'f2']);
+    expect(ids([])).toEqual(['f0', 'f1', 'f2']);
   });
 
   it('keeps a later item that was asked for or has the focus, in its own place', () => {
