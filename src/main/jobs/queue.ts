@@ -849,6 +849,12 @@ export class Queue {
         this.save();
         this.notify();
         return;
+      case 'named':
+        // A name the stored list would not load again is not taken: the row keeps its own.
+        if (!isUsableDoneName(ev.fileName)) return;
+        this.replace({ ...job, fileName: ev.fileName });
+        this.save();
+        return;
       case 'merging':
         if (canApply(job, 'merging')) {
           this.apply(job.id, { type: 'merging' });
@@ -861,6 +867,14 @@ export class Queue {
       case 'error':
         this.onFailure(job, ev);
         return;
+    }
+  }
+
+  private mark(job: Job, fileName: string): void {
+    try {
+      this.markDownloaded(join(job.dir, fileName), job.url);
+    } catch {
+      // best effort: a drive that cannot hold the mark never fails the download
     }
   }
 
@@ -878,11 +892,7 @@ export class Queue {
     const height = (count(ev.actualHeight) ?? 0) > 0 ? ev.actualHeight : null;
     const next = transition(job, { type: 'done', fileName: ev.fileName, actualHeight: height });
     // Marked before the window can list it as done, so it is never opened unmarked.
-    try {
-      this.markDownloaded(join(job.dir, ev.fileName), job.url);
-    } catch {
-      // best effort: a drive that cannot hold the mark never fails the download
-    }
+    this.mark(job, ev.fileName);
     const { finalBytes } = ev;
     if (job.kind === 'media' && finalBytes !== undefined && Number.isSafeInteger(finalBytes) && finalBytes > 0) {
       next.finalBytes = finalBytes;
@@ -928,6 +938,8 @@ export class Queue {
     if (start) start.failed = true;
     if (ev.outcome === 'failed' && ev.retryable && job.attempts < MAX_ATTEMPTS) {
       const attempts = job.attempts + 1;
+      // The video has its name already, and stays when the download is cancelled before its subtitles are saved.
+      if (ev.saved) this.mark(job, ev.saved.fileName);
       this.replace({ ...job, state: 'queued', attempts, reason: `retrying (${attempts}/${MAX_ATTEMPTS})`, speed: 0, eta: null });
       this.waitToken += 1;
       const token = this.waitToken;

@@ -4,6 +4,7 @@ import type { Job, Settings } from '../../shared/types';
 export type EngineEvent = { jobId: string } & (
   | { type: 'progress'; bytesDone: number; bytesTotal: number | null; speed: number; eta: number | null }
   | { type: 'merging' }
+  | { type: 'named'; fileName: string }
   | { type: 'done'; fileName: string; actualHeight: number | null; finalBytes?: number }
   /** `saved`: the file itself is published, so a job without another retry is done, and `reason` says what is missing. */
   | { type: 'error'; outcome: 'failed' | 'skipped'; reason: string; retryable: boolean; saved?: SavedFile }

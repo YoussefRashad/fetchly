@@ -101,9 +101,16 @@ export function removePrivate(dir: string, name: string): void {
   }
 }
 
-/** Deletes the data first and the record of its completion last. Throws as removePrivate does. */
+/**
+ * Deletes everything. The record is replaced by an invalid one first, so a crash on the way starts over again, and is
+ * deleted last. Throws as removePrivate does.
+ */
 export function startOver(dir: string): void {
-  for (const name of readdirSync(dir)) if (name !== READY) removePrivate(dir, name);
+  const names = readdirSync(dir);
+  if (names.includes(READY)) {
+    try { writeAtomic(dir, path.join(dir, READY), '{}'); } catch { /* Deleting it last is the next best order. */ }
+  }
+  for (const name of names) if (name !== READY) removePrivate(dir, name);
   removePrivate(dir, READY);
 }
 
@@ -258,7 +265,7 @@ export async function publishReady(dir: string, ready: readonly ReadyFile[], res
     const source = path.join(dir, file.from);
     const kept = stat(source);
     const published = stat(path.join(parent, file.name));
-    if (kept && published && sameFile(kept, published)) {
+    if (kept && published && sameFile(kept, published) && kept.size === BigInt(file.bytes)) {
       // An earlier run linked it, and its result was not saved.
     } else if (kept?.nlink === 1n && unchanged(kept, file)) {
       try {

@@ -135,8 +135,8 @@ its quiet mode. Fetchly requests UTF-8 so Windows preserves Arabic names in the 
 
 ffmpeg writes MP3, M4A and MP4 straight to the name of the finished file, and yt-dlp takes such a file for a finished one. An
 interrupted conversion would so end as a cut file reported done (measured: 287 of 900 seconds for an MP3). Before each launch
-Fetchly therefore deletes every `media.f<ID>.mp3`, `.m4a` and `.mp4` and every `.temp.` and `.orig.` file. The halves of a merge
-(`media.f137+140.f137.mp4`) are complete and stay. If a deleted file was in fact a complete source, it is downloaded again. When a delete fails, for example because a converter still runs, no yt-dlp
+Fetchly therefore deletes every `media.f<ID>.mp3`, `.m4a` and `.mp4` and every `.temp.` and `.orig.` file. The halves of a merge are complete and
+stay: the name of the whole, then `.f` and one of its formats (`media.f137+140.f137.mp4`). If a deleted file was in fact a complete source, it is downloaded again. When a delete fails, for example because a converter still runs, no yt-dlp
 starts and the attempt is retried.
 
 The format ID is part of every private name. Without it yt-dlp continued a partial file of one format with the data of another

@@ -416,6 +416,8 @@ export class FileEngine implements Engine {
         fileName = freeLeaf(dir, fileName, this.reservedFor(jobId));
         stage = reserveStage(dir, failed => { void this.cleanup(jobId, failed, false); });
         this.stageChanged?.(jobId, stage, 'started', fileName);
+        // The row takes the name now, so no download that is added meanwhile gets it too.
+        if (fileName !== job.fileName) this.emit({ jobId, type: 'named', fileName });
       } catch (error) {
         if (stage) void this.cleanup(jobId, stage, false);
         const reason = stage && error instanceof Error && error.message === REVIEW_SAVED_FILES ? REVIEW_SAVED_FILES : CANNOT_WRITE;

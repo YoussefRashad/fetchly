@@ -130,20 +130,30 @@ const STOP_UNCONFIRMED = 'could not confirm that the download stopped';
 
 /** Any media file in the private folder, as yt-dlp names it: `media.f137+140.mp4`. */
 const FINISHED = /^media\.f.+\.(?:mp4|mkv|webm|m4a|mp3|opus|ogg|flac|wav|mov)$/iu;
-/** One half of a merge (`media.f137+140.f137.mp4`), or a file that a conversion works on. Never a finished file. */
-const PART = /^media\.f(?:[^+]*\+.*\.f.+|.+\.(?:temp|orig)(?:\.f.+)?)\.[^.]+$/iu;
+/** What a conversion works on. */
+const WORK = /^media\.f.+\.(?:temp|orig)(?:\.f.+)?\.[^.]+$/iu;
 // Additional original containers yt-dlp can keep without merging or remuxing.
 // Require an explicit after_move report for these, never guess them.
 const ORIGINAL = /^media\.f.+\.(?:3gp|3g2|aac|aiff|asf|avi|flv|m2ts|m4v|mka|mpeg|mpg|oga|ogv|ts|vob|weba|wma|wmv|unknown_video)$/iu;
 /** What follows the main file's stem in the name of one of its subtitles. */
 const SUBTITLE = /^\.[a-z0-9][a-z0-9._-]{0,63}\.(?:vtt|srt|ass|ssa|ttml|dfxp|lrc|sbv|srv[123]|json3)$/iu;
+/** One half of a merge: the name of the whole, then `.f` and one of its formats (`media.f137+140.f137.mp4`). */
+function mergeHalf(name: string): boolean {
+  const formats = win32.basename(name, win32.extname(name)).slice((MEDIA + '.f').length);
+  for (let at = formats.indexOf('.f'); at !== -1; at = formats.indexOf('.f', at + 1)) {
+    const whole = formats.slice(0, at);
+    if (whole.includes('+') && `+${whole}+`.includes(`+${formats.slice(at + 2)}+`)) return true;
+  }
+  return false;
+}
+
 /**
  * What an interrupted conversion leaves. ffmpeg writes mp3, m4a and mp4, the only formats Fetchly converts to, straight
  * to the name of the finished file, and yt-dlp takes such a file for a finished one. A complete source with one of
  * these names is downloaded again: that costs time, never a cut file. The halves of a merge are complete.
  */
 function unproven(name: string): boolean {
-  return PART.test(name) ? /\.(?:temp|orig)\./iu.test(name) : /^media\.f.+\.(?:mp3|m4a|mp4)$/iu.test(name);
+  return WORK.test(name) || (/^media\.f.+\.(?:mp3|m4a|mp4)$/iu.test(name) && !mergeHalf(name));
 }
 
 /** The finished file that yt-dlp reported in `folder`, or the only one when it reported none (already downloaded). */
@@ -151,9 +161,9 @@ function finishedName(folder: string, names: readonly string[], report: { path: 
   if (report) {
     const name = win32.basename(report.path);
     const inside = win32.dirname(win32.resolve(report.path.replace(/^\\\\\?\\(?!UNC\\)/iu, ''))).toLowerCase() === folder.toLowerCase();
-    return inside && (FINISHED.test(name) || ORIGINAL.test(name)) && !PART.test(name) && names.includes(name) ? name : null;
+    return inside && (FINISHED.test(name) || ORIGINAL.test(name)) && names.includes(name) ? name : null;
   }
-  const found = names.filter(name => FINISHED.test(name) && !PART.test(name));
+  const found = names.filter(name => FINISHED.test(name) && !WORK.test(name) && !mergeHalf(name));
   return found.length === 1 ? found[0]! : null;
 }
 

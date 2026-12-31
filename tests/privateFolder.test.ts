@@ -11,7 +11,7 @@ import { Store } from '../src/main/jobs/store';
 import { markFromInternet } from '../src/main/fileSafety';
 import { oldPartials } from '../src/main/oldPartials';
 import {
-  dropFinished, dropPrivate, insidePrivateFolder, isReady, markReady, openPrivate, privateFolder, publishReady, readReady, type ReadyFile,
+  dropFinished, dropPrivate, insidePrivateFolder, isReady, markReady, openPrivate, privateFolder, publishReady, readReady, startOver, type ReadyFile,
 } from '../src/main/privateFolder';
 import type { Job } from '../src/shared/types';
 import { active, complete, failed, FakeAria2 } from './fakes/fake-aria2';
@@ -206,6 +206,23 @@ describe('publishing', () => {
       expect(list()).toEqual(['x.zip']);
     });
 
+    it('does not take a published file that another program cut short', async () => {
+      const { folder } = prepared({ 'payload.part': 'ours' });
+      const ready = payload();
+      linkSync(join(folder, 'payload.part'), join(dir, 'x.zip'));
+      writeFileSync(join(dir, 'x.zip'), 'o');
+      expect(await publishReady(folder, ready, never)).toBeNull();
+      expect(read('x.zip')).toBe('o');
+    });
+
+    it('starts over again when a crash interrupts starting over', () => {
+      const { folder } = prepared({ 'payload.part': 'x', 'ready.json': JSON.stringify({ version: 1, files: payload() }) });
+      vi.mocked(rmSync).mockImplementationOnce(() => { throw fault('EBUSY'); });
+      expect(() => startOver(folder)).toThrow();
+      expect(readReady(folder)).toBeNull();
+      expect(openPrivate(folder)).toEqual([]);
+    });
+
     it('finds a file that was moved to its name', async () => {
       const { folder } = prepared({});
       writeFileSync(join(dir, 'x.zip'), 'ours');
@@ -289,7 +306,8 @@ describe('publishing', () => {
 /** The queue, the store and the engine under test, as the app wires them. A second call is a restart. */
 function run(engine: (reserved: (path: string, id: string) => boolean) => { file?: FileEngine; media?: MediaEngine }, jobs?: Job[],
   extrasFor: QueueDeps['extrasFor'] = job =>
-    job.oneShotLogin ? { referer: null, userAgent: null, cookies: { origin: 'oneShot', cookies: [cookie] } } : null) {
+    job.oneShotLogin ? { referer: null, userAgent: null, cookies: { origin: 'oneShot', cookies: [cookie] } } : null,
+  markDownloaded: QueueDeps['markDownloaded'] = () => undefined) {
   const store = new Store(dir, dir);
   const unused = { on: vi.fn(), start: vi.fn(), stop: vi.fn(), discard: vi.fn(), setRateLimit: vi.fn() };
   let queue: Queue | null = null;
@@ -297,7 +315,7 @@ function run(engine: (reserved: (path: string, id: string) => boolean) => { file
   queue = new Queue({
     store, media: unused as Engine, file: unused as unknown as FileEngine, ...engines, straysCleared: true,
     initial: jobs ? { jobs, groups: [] } : store.load().snapshot, settings: makeSettings({ autoResumeOnStart: false }),
-    extrasFor,
+    extrasFor, markDownloaded,
   });
   const job = () => queue.snapshot().jobs[0]!;
   return { queue, store, job };
@@ -525,6 +543,20 @@ describe('direct downloads', () => {
     expect(readdirSync(dir).filter(name => !name.endsWith('.json'))).toEqual(['x.zip']);
   });
 
+  it('a row takes the free name of its non-resumable download at once, so the next download gets another', async () => {
+    writeFileSync(join(dir, 'x.zip'), 'someone else');
+    const { queue, store, job } = build([fileJob({ resumable: false })]);
+    await queue.job(job().id, 'resume');
+    expect(job()).toMatchObject({ state: 'downloading', fileName: 'x (2).zip' });
+    expect(store.load().snapshot.jobs[0]).toMatchObject({ fileName: 'x (2).zip' });
+    queue.add({
+      url: job().url, dir, probe: { kind: 'file', fileName: 'x.zip', size: null, resumable: false },
+      quality: null, subtitleLangs: [], selectedIndexes: null, referer: null, userAgent: null,
+      oneShotLogin: false, listings: new Map([[dir, readdirSync(dir)]]),
+    });
+    expect(queue.snapshot().jobs.map(other => other.fileName)).toEqual(['x (2).zip', 'x (3).zip']);
+  });
+
   it('Remove keeps a complete file that only lacks its final name', async () => {
     const { job: stored, folder } = prepared({ 'payload.part': 'ours' }, { state: 'failed', reason: 'cannot write to folder' });
     await markReady(folder, 'x', [{ from: 'payload.part', rest: '.zip' }], never);
@@ -556,7 +588,8 @@ describe('media downloads', () => {
   afterEach(() => { engines.length = 0; });
   /** yt-dlp that first requires `before` in the private folder, then leaves `files`, prints `report` and exits. */
   function build(script: { before?: string[]; files?: Record<string, string>; report?: string | null; code?: number; hold?: boolean }, jobs?: Job[],
-    extrasFor?: QueueDeps['extrasFor'], kill: MediaEngineOptions['kill'] = child => void child.kill(), folderInUse = async () => true) {
+    extrasFor?: QueueDeps['extrasFor'], kill: MediaEngineOptions['kill'] = child => void child.kill(), folderInUse = async () => true,
+    markDownloaded?: QueueDeps['markDownloaded']) {
     const source = `
       const fs = require('fs'), path = require('path');
       const args = process.argv.slice(1), s = ${JSON.stringify(script)};
@@ -574,7 +607,7 @@ describe('media downloads', () => {
       });
       engines.push(media);
       return { media };
-    }, jobs, extrasFor);
+    }, jobs, extrasFor, markDownloaded);
   }
   const video = (over: Partial<Job> = {}) => makeJob({ dir, state: 'paused', baseName: 'Clip', sourceHeight: 720, ...over });
   const audio: Partial<Job> = { quality: { kind: 'audio', format: 'mp3' } };
@@ -610,6 +643,8 @@ describe('media downloads', () => {
     ['m4a', { quality: { kind: 'audio', format: 'm4a' } } as Partial<Job>, { 'media.f18.webm': 'source', 'media.f18.m4a': 'cut' }, ['media.f18.webm']],
     ['mp4 remux', {}, { 'media.f18.mkv': 'source', 'media.f18.mp4': 'cut' }, ['media.f18.mkv']],
     ['conversion of a format with a dotted ID', audio, { 'media.fa.f1.webm': 'source', 'media.fa.f1.mp3': 'cut' }, ['media.fa.f1.webm']],
+    ['remux after a merge, with a dotted ID', {}, { 'media.fvideo+audio.fr.webm': 'source', 'media.fvideo+audio.fr.mp4': 'cut' }, ['media.fvideo+audio.fr.webm']],
+    ['merge of three formats', {}, { 'media.f1+2+3.f1+2.mp4': 'v', 'media.f1+2+3.f3.m4a': 'a' }, ['media.f1+2+3.f1+2.mp4', 'media.f1+2+3.f3.m4a']],
     ['merge', {}, { 'media.f137+140.f137.mp4': 'v', 'media.f137+140.f140.m4a': 'a', 'media.f18.temp.mp4': 'cut' }, ['media.f137+140.f137.mp4', 'media.f137+140.f140.m4a']],
     ['replaced source', audio, { 'media.f18.orig.m4a': 'x', 'media.f18.temp.m4a': 'cut' }, []],
     ['conversion whose source is gone', audio, { 'media.f18.mp3': 'cut' }, []],
@@ -634,7 +669,7 @@ describe('media downloads', () => {
   it.each([
     ['nothing', {}, null],
     ['an empty file', { 'media.f18.mp4': '' }, 'media.f18.mp4'],
-    ['a part', { 'media.f137+140.f137.mp4': 'part' }, 'media.f137+140.f137.mp4'],
+    ['only a part', { 'media.f137+140.f137.mp4': 'part' }, null],
     ['a missing file', { 'media.f18.mkv': 'film' }, 'media.f18.mp4'],
     ['two files and no report', { 'media.f18.mkv': 'film', 'media.f18.webm': 'film' }, null],
     ['an unknown type', { 'media.f18.exe': 'film' }, 'media.f18.exe'],
@@ -652,6 +687,14 @@ describe('media downloads', () => {
     await waitFor(() => job().state === 'done');
     expect(job().fileName).toBe('فيديو 100%.' + ext);
   });
+
+  it.each(['media.fvideo+audio.fr.mp4', 'media.fhls.temp.mkv', 'media.fa+b+c.f1.webm', 'media.f43_x：y.f1.mp4'])(
+    'trusts the reported file whatever its format ID looks like: %s', async name => {
+      const { queue, job } = build({ files: { [name]: 'film' }, report: name }, [video()]);
+      await queue.job(job().id, 'resume');
+      await waitFor(() => job().state === 'done' || job().state === 'failed');
+      expect(job()).toMatchObject({ state: 'done', fileName: 'Clip' + name.slice(name.lastIndexOf('.')) });
+    });
 
   it('publishes a finished file after a crash without starting yt-dlp', async () => {
     const stored = left({ 'media.f18.mp4': 'film' });
@@ -700,6 +743,20 @@ describe('media downloads', () => {
     expect(job()).toMatchObject({ fileName: 'Clip.mp4', reason: 'subtitles could not be saved' });
     expect(store.load().snapshot.jobs[0]).toMatchObject({ state: 'done', reason: 'subtitles could not be saved' });
     expect(list().filter(name => name.startsWith('Clip'))).toEqual(['Clip.mp4']);
+  });
+
+  it('marks a video that is published before its subtitles, also when the download is then cancelled', async () => {
+    const mark = vi.fn();
+    const { queue, job } = build({ files: { 'media.f18.mp4': 'film', 'media.f18.en.vtt': 'text' }, report: 'media.f18.mp4' }, [video()],
+      undefined, undefined, undefined, mark);
+    const real = vi.mocked(linkSync).getMockImplementation()!;
+    vi.mocked(linkSync).mockImplementationOnce(real).mockImplementationOnce(() => { throw fault('EACCES'); });
+    await queue.job(job().id, 'resume');
+    await waitFor(() => job().attempts === 1);
+    const { url } = job();
+    expect((await queue.job(job().id, 'cancel')).ok).toBe(true);
+    expect(mark.mock.calls).toEqual([[join(dir, 'Clip.mp4'), url]]);
+    expect(read('Clip.mp4')).toBe('film');
   });
 
   it('keeps a list that loads when a long name gets a number', async () => {

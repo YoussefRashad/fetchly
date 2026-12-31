@@ -30,7 +30,8 @@ the record is valid. After a crash the next start publishes from it, without a d
 
 A linked file keeps its private name until the list that says "done" is saved, so "gone" happens after a move, not after a
 link. Times match within 2 seconds, and the internet mark restores the file's time. Publishing is a hard link, or a move that never
-replaces a file where the drive has no hard links. Starting from zero deletes the data first and `ready.json` last. When a delete
+replaces a file where the drive has no hard links. A linked file with another size than recorded starts from zero. Starting from
+zero makes `ready.json` invalid first, then deletes the data, then the record. When a delete
 fails, no tool starts and the attempt is retried.
 
 The folder is deleted on Cancel, on Remove of an unfinished row (unless `ready.json` is valid or cannot be read), and for finished jobs once the
@@ -39,7 +40,8 @@ an unknown file stays, and so does the folder. No download or export may be save
 
 Limits: two copies of one profile that share a destination share these folders. A power cut can lose bytes that aria2's
 control file already counts. On a drive without hard links, a crash right after the move together with a foreign file of the same
-name, size and time is taken for the finished file.
+name, size and time is taken for the finished file. A subtitle that could not be saved after the last retry is deleted with the
+folder; its row says so. A crash during the flush leaves a complete file without a record, so it is downloaded again.
 
 **From Beta 1.** It wrote unfinished data at the final name. Those downloads start from zero. Their old files are looked for once,
 to name them in a notice at start (`src/main/oldPartials.ts`), and are never read, moved or deleted.
