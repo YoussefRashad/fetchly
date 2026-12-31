@@ -90,7 +90,7 @@ export interface HandoffHttp {
    * errors. An answer that beats a late timer still counts: it can only turn that true into a refusal.
    */
   mayStart(url: string, signal: AbortSignal | undefined): Promise<boolean>;
-  /** One GET, no redirect followed. Rejects when refused, and when no answer comes. */
+  /** One GET, no redirect followed. Rejects when refused and when the connection ends unanswered; the caller's signal ends a silent one. */
   request(url: string, options: HopRequest): Promise<Hop>;
 }
 

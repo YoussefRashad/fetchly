@@ -1100,9 +1100,10 @@ it.each(['absent','stale file','mkdir failure','work folder launches'])('C29 sta
     expect(await ipc.probe('https://pasted.example/')).toStrictEqual({ ok: true, value: MEDIA });
     expect(direct).toHaveBeenCalledTimes(1);
     expect(direct.mock.calls[0]).toContain('https://pasted.example/');
+    expect(direct.mock.calls[0]?.[4]?.net).toBeUndefined();
     expect(resolveHandoff).not.toHaveBeenCalled();
 
-    // The same main composition forwards the resolver's candidate-only final URL policy to probeUrl.
+    // The same main composition gives probeUrl the resolver's final URL policy and the checked requests of a hand-off.
     if (!browserResolve) throw new Error('main did not wire the hand-off resolver');
     const browserSignal = new AbortController().signal;
     await browserResolve(STORED, browserSignal, () => null);
@@ -1117,6 +1118,7 @@ it.each(['absent','stale file','mkdir failure','work folder launches'])('C29 sta
     expect(call?.[0]).toBe('https://cdn.example/video');
     expect(call?.[4]?.headers).toStrictEqual(headers);
     expect(call?.[4]?.signal).toBe(signal);
+    expect(call?.[4]?.net).toStrictEqual({ mayStart: expect.any(Function), request: expect.any(Function) });
     const accept = call?.[4]?.acceptFinalUrl;
     expect(accept?.('https://cdn.example/video')).toBe(true);
     expect(accept?.('http://localhost/')).toBe(false);

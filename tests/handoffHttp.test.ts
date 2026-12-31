@@ -1,5 +1,6 @@
 import { createServer, request as plainRequest, type IncomingMessage, type RequestListener, type RequestOptions, type Server } from 'node:http';
-import { connect, type AddressInfo, type Socket } from 'node:net';
+import { once } from 'node:events';
+import { connect, type AddressInfo, Socket } from 'node:net';
 import type { networkInterfaces } from 'node:os';
 import { resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -13,11 +14,12 @@ const INTERNAL = '127.0.0.2';
 const answer = (...addresses: string[]) => addresses.map((address) => ({ address, family: address.includes(':') ? 6 : 4 }));
 
 /** Set to a socket to play the TLS one: https then speaks plain HTTP over it, and `secureConnect` is the spec's to emit. */
-const tls = vi.hoisted((): { socket: Socket | null } => ({ socket: null }));
+const tls = vi.hoisted((): { socket: Socket | null; options: RequestOptions | null } => ({ socket: null, options: null }));
 vi.mock('node:https', async (original) => {
   const real = await original<typeof import('node:https')>();
   const request = (url: URL, options: RequestOptions) => {
     const { socket } = tls;
+    tls.options = options;
     return socket === null ? real.request(url, options)
       : plainRequest(new URL(url.href.replace('https:', 'http:')), { ...options, agent: undefined, createConnection: () => socket });
   };
@@ -109,6 +111,25 @@ describe('one hop', () => {
     await expect(mixed.net.request(`http://site.example:${s.port}/`, ask())).rejects.toThrow();
     expect(s.connections).toHaveBeenCalledTimes(1);
   });
+  it.each([
+    [true, ['198.18.0.7', 'fdfe::7', PUBLIC]], [false, [PUBLIC, INTERNAL]], [false, [INTERNAL, PUBLIC]],
+  ])('gives the socket no private address, not even as a second choice (public only: %s, %j)', async (publicOnly, found) => {
+    const ctrl = new AbortController();
+    // Never connected: only the addresses offered to it matter.
+    tls.socket = new Socket();
+    tls.options = null;
+    try {
+      const hop = http({ lookup: async () => answer(...found) }).net.request('https://site.example/', { ...ask(publicOnly), signal: ctrl.signal });
+      const refused = expect(hop).rejects.toThrow();
+      await vi.waitFor(() => expect(tls.options).not.toBeNull());
+      const given = vi.fn();
+      tls.options!.lookup!('site.example', { all: true }, given);
+      tls.options!.lookup!('site.example', {}, given);
+      expect(given.mock.calls).toEqual([[null, answer(PUBLIC)], [null, PUBLIC, 4]]);
+      ctrl.abort();
+      await refused;
+    } finally { tls.socket = null; }
+  });
   it('a refused host that is not a local one gives no pass for the next hop', async () => {
     const s = await listen(PUBLIC, (_req, res) => { res.end(); });
     const { net } = http({ lookup: async () => answer(PUBLIC) });
@@ -165,14 +186,18 @@ describe('one hop', () => {
     expect(answered).toHaveBeenCalledOnce();
   });
   it('an early close rejects', async () => {
-    const s = await raw((socket) => { socket.destroy(); });
+    const met = vi.fn();
+    const s = await raw((socket) => { met(); socket.destroy(); });
     await expect(http().net.request(s.url, ask())).rejects.toThrow();
+    await s.gone;
+    expect(met).toHaveBeenCalledOnce();
   });
   it('an abort after the request was sent rejects and closes the socket', async () => {
     const ctrl = new AbortController();
     const s = await raw((socket) => { socket.once('data', () => ctrl.abort()); });
     await expect(http().net.request(s.url, { ...ask(), signal: ctrl.signal })).rejects.toThrow();
     await s.gone;
+    expect(ctrl.signal.aborted).toBe(true);
   });
   it('an abort during the TLS handshake rejects and closes the socket', async () => {
     const ctrl = new AbortController();
@@ -197,14 +222,15 @@ describe('one hop', () => {
   it.each([['in time', 20_000], ['late', 0]])('sends an https request only after the TLS handshake (%s)', async (_name, left) => {
     const s = await listen(PUBLIC, (_req, res) => { res.end(); });
     const socket = connect(s.port, PUBLIC);
+    const connected = once(socket, 'connect');
     tls.socket = socket;
     try {
       const options = ask();
       const hop = http().net.request(`https://site.example:${s.port}/`, options);
       const settled = hop.then(({ status }) => status, () => 'refused');
-      await vi.waitFor(() => expect(s.connections).toHaveBeenCalledOnce());
-      await new Promise((done) => { setTimeout(done, 50); });
-      expect(s.seen).toHaveLength(0);
+      await connected;
+      await new Promise((done) => { setImmediate(done); });
+      expect(socket.bytesWritten).toBe(0);
       const clock = vi.spyOn(performance, 'now').mockReturnValue(options.deadlineAt - left);
       try { socket.emit('secureConnect'); } finally { clock.mockRestore(); }
       expect(await settled).toBe(left > 0 ? 200 : 'refused');
@@ -393,6 +419,23 @@ describe('the plain-file probe over checked hops', () => {
         expect((await Promise.allSettled([probeFile('http://site.example/a.zip', net)]))[0].status).toBe(status);
       }
     } finally { clock.mockRestore(); }
+  });
+  it('gives up after 20 s on a server that takes the request and never answers', async () => {
+    let gone!: () => void;
+    const closed = new Promise<void>((done) => { gone = done; });
+    const s = await listen(PUBLIC, (req) => { req.socket.on('close', gone); });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const settled = vi.fn();
+      const run = expect(probeFile(`http://site.example:${s.port}/a.zip`, http().net).finally(settled)).rejects.toMatchObject(unreachable);
+      while (s.seen.length === 0) await new Promise((done) => { setImmediate(done); });
+      vi.advanceTimersByTime(19_999);
+      await new Promise((done) => { setImmediate(done); });
+      expect(settled).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(1);
+      await run;
+      await closed;
+    } finally { vi.useRealTimers(); }
   });
   it('leaves an address that is not UTF-8 as the server sent it', async () => {
     const s = await listen(PUBLIC, (req, res) => { if (req.url === '/a') redirect('/caf\xE9.zip')(req, res); else res.end(); });

@@ -595,11 +595,11 @@ from the implemented views. The proposed plan revisions alone do not close them.
   address, DNS rebinding included), or show only a generic `probe_failed` for them. A4's open A4-Q10 covers the same
   residual. Found by an automated security review on 2026-11-29.
   Status 2026-12-30: links from a public page to an internal address are refused, except on the page's own host and
-  port, and Fetchly's own request checks every redirect hop and DNS answer (`src/main/handoffHttp.ts`). The owner can
-  still reverse the direct-link part. Intranet sites with ordinary-looking names need the link pasted, without cookies.
+  port, and Fetchly's own request checks every redirect hop and DNS answer (`src/main/handoffHttp.ts`). The owner
+  approved the direct-link part on 2026-12-30. Intranet sites with ordinary-looking names need the link pasted, without cookies.
   The Store extension sends no Referer, so every local link from it is refused, on a local page too.
-  Behind a tunnel that answers from a private range other than `198.18.0.0/15`, and with NAT64 on `64:ff9b:1::/48`,
-  hand-offs are refused. The remaining follow-ups are in the owner's private notes.
+  A tunnel that answers from a private range other than `198.18.0.0/15`, and NAT64 on `64:ff9b:1::/48`, get those
+  hand-offs refused whose address must be public. The remaining follow-ups are in the owner's private notes.
 - **Resolved locally with `rendererSnapshot` and pull/push regression tests.** Original A3b NB2: `Queue.snapshot()` and the `fetchly:changed` push send whole jobs to the renderer, including the
   stored (query-free) Referer and the browser's User-Agent. The hand-off offer itself carries neither. Fix: project the
   renderer's job fields at both IPC boundaries, keeping the full snapshot for persistence.
