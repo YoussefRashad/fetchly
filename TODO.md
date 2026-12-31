@@ -14,6 +14,7 @@
 ## One Downloads view · approved 2026-12-30
 
 [Frozen plan](docs/plans/2026-12-30-one-downloads-view.md) · [Amendment 1](docs/plans/2026-12-30-one-downloads-view-amendment-1.md) · [Amendment 2](docs/plans/2026-12-30-one-downloads-view-amendment-2.md) ·
+[Amendment 3](docs/plans/2026-12-30-one-downloads-view-amendment-3.md) · [Amendment 4](docs/plans/2026-12-30-one-downloads-view-amendment-4.md) ·
 [Approved screens](docs/roadmap/prototypes/one-downloads-view/README.md).
 Four pull requests to `dev`. None merges before Beta 3 is tagged.
 
@@ -22,6 +23,17 @@ Four pull requests to `dev`. None merges before Beta 3 is tagged.
 - [ ] Phase 3 — One Downloads screen instead of Pulse, Atlas and Library. The owner tries a Windows build before it merges.
 - [ ] Phase 4 — Top bar, density and Grid. Then test a Windows build by hand with Narrator, high contrast, 125% and
   150% scaling, a real Arabic keyboard and 1,000 downloads.
+
+## Private download folders · review follow-ups (NON-BLOCKING)
+
+From the last external review of PR #31. No file is lost and nothing is shown as done by mistake.
+
+- [ ] A video publishes as `Clip (2).mp4` after a first try that failed, while a row for `Clip (2).zip` was added in between: Resume of that
+  row is refused until the finished row is removed. `freeStem` checks the stem only when it chooses a new name
+  (`src/main/privateFolder.ts`).
+- [ ] A finished file without an extension can take the name of a playlist folder that is still waiting to be created. The playlist items
+  fail until the file is moved or renamed (`Queue.reservesPath` checks names of files, not of folders).
+- [ ] The web mark can be missing on a video when Quit comes between the video and its failed subtitles.
 
 ## Pending owner review · 2026-12-21
 

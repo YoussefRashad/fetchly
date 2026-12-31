@@ -142,6 +142,7 @@ export const AR: Strings = {
     'network error': 'خطأ في الشبكة',
     'review saved files': 'راجع الملفات المحفوظة قبل إعادة المحاولة',
     'cannot write to folder': 'تعذّرت الكتابة في المجلد',
+    'subtitles could not be saved': 'تعذّر حفظ ملفات الترجمة',
     'unsupported site': 'موقع غير مدعوم',
     'download failed': 'فشل التنزيل',
     'finished without a file': 'انتهى دون ملف',

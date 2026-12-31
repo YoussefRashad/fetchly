@@ -59,24 +59,26 @@ describe('killTree', () => {
     expect(options?.['shell']).not.toBe(true);
   });
 
-  it('does not call child.kill() when taskkill worked', () => {
+  it('does not call child.kill() when taskkill worked', async () => {
     hooks.execFile = (_cmd, _args, _opts, cb) => (cb as Callback)(null);
     const { child, kill } = fakeChild(4242);
-    killTree(child);
+    expect(await killTree(child)).toBe(true);
     expect(kill).not.toHaveBeenCalled();
   });
 
-  it('falls back to child.kill() once, and only after taskkill failed', () => {
+  it('falls back to child.kill() once, and only after taskkill failed', async () => {
     let finish: Callback = () => undefined;
     hooks.execFile = (_cmd, _args, _opts, cb) => {
       finish = cb as Callback;
     };
     const { child, kill } = fakeChild(4242);
-    killTree(child);
+    const ended = killTree(child);
     expect(kill).not.toHaveBeenCalled(); // taskkill has not answered yet
     finish(new Error('taskkill failed'));
     expect(kill).toHaveBeenCalledTimes(1);
     expect(kill).toHaveBeenCalledWith();
+    // A converter that yt-dlp started may still run.
+    expect(await ended).toBe(false);
   });
 
   it('does nothing for a child that has no pid: no taskkill, no kill', () => {
@@ -84,11 +86,6 @@ describe('killTree', () => {
     killTree(child);
     expect(execFile).not.toHaveBeenCalled();
     expect(kill).not.toHaveBeenCalled();
-  });
-
-  it('returns at once and gives nothing back (it is a request to end the tree)', () => {
-    hooks.execFile = () => undefined;
-    expect(killTree(fakeChild(4242).child)).toBeUndefined();
   });
 
   describe('on a real process tree', () => {
