@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { queueCommands } from '../../src/renderer/src/components/queueCommands';
 import { readOmnibox } from '../../src/renderer/src/model/omnibox';
 import { fieldResults, type Choice } from '../../src/renderer/src/model/omniboxResults';
-import { checkDraft, typeDraft, editDraft, endSearch, replacesText, settleDraft, type UrlDraft } from '../../src/renderer/src/model/urlDraft';
+import { checkDraft, typeDraft, editDraft, editKind, endSearch, settleDraft, type UrlDraft } from '../../src/renderer/src/model/urlDraft';
 import type { ListItem } from '../../src/renderer/src/rows';
 import { setLanguage } from '../../src/renderer/src/strings';
 import type { Group, Job } from '../../src/shared/types';
@@ -100,7 +100,7 @@ describe('the results of the one field', () => {
 describe('a search typed over a link', () => {
   const isLink = (text: string) => readOmnibox(text, () => false).kind === 'link';
   const type = (draft: UrlDraft, text: string, edit: { inputType?: string; data?: string | null } = { data: text }) =>
-    typeDraft(draft, text, replacesText(draft.text, text, edit), isLink);
+    typeDraft(draft, text, editKind(draft.text, text, edit), isLink);
   const cut = { inputType: 'deleteContentBackward' };
   const keys = (draft: UrlDraft, text: string) => [...text].reduce((now, key, i) => type(now, text.slice(0, i + 1), { inputType: 'insertText', data: key }), draft);
   const url = 'https://example.org/a';
@@ -137,14 +137,28 @@ describe('a search typed over a link', () => {
     expect(type(type(start, 'lesson', paste), 'https://example.net/b', paste)).not.toHaveProperty('kept');
   });
 
-  it('does not keep a link that undo took back, and has nothing to go back to once undo brings the kept link', () => {
-    const paste = { inputType: 'insertFromPaste', data: null }, undo = { inputType: 'historyUndo', data: null };
+  const paste = { inputType: 'insertFromPaste', data: null }, undo = { inputType: 'historyUndo', data: null };
+  const redo = { inputType: 'historyRedo', data: null };
+
+  it('does not keep a link that undo took back', () => {
     const pasted = type(editDraft(start, 'example'), 'example.org', paste);
     expect(isLink(pasted.text)).toBe(true);
     expect(type(pasted, 'example', undo)).not.toHaveProperty('kept');
-    const search = type(start, 'lesson', paste);
-    expect(type(search, url, undo)).not.toHaveProperty('kept');
-    expect(type(type(search, url, undo), 'lesson', { ...undo, inputType: 'historyRedo' })).not.toHaveProperty('kept');
+    // The same when a search was typed over it in between.
+    const back = type(type(pasted, 'lesson', paste), 'example.org', undo);
+    expect(type(back, 'example', undo)).not.toHaveProperty('kept');
+  });
+
+  // "example" is also a part of the link, so the letters do not tell that it replaced the link.
+  it.each(['lesson', 'example'])('keeps the link and its error through undo and redo of the search %s', text => {
+    const failed = settleDraft(start, start.revision, 'rejected');
+    const undone = type(type(failed, text, paste), url, undo);
+    expect(undone.text).toBe(url);
+    expect(endSearch(type(undone, text, redo))).toMatchObject({ text: url, failure: 'rejected' });
+    expect(type(undone, 'https', cut)).not.toHaveProperty('kept');
+    // Undo further than the link, then redo all of it.
+    const again = type(type(undone, 'lesson', undo), url, redo);
+    expect(type(again, 'keynote', redo)).toMatchObject({ kept: { text: url } });
   });
 
   it('forgets the old link once a new one is checked, also when that check is cancelled', () => {
