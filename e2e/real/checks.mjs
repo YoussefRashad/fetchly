@@ -1,6 +1,7 @@
 // The checks of docs/manual-checklist-phase1.md that can be driven against the real app.
 // Each run() returns { status: 'pass' | 'fail', evidence } or throws (counted as fail).
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { closeSync, existsSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
@@ -65,9 +66,9 @@ export const URLS = {
   quotedTitle: 'https://www.youtube.com/watch?v=Z4C82eyhwgU', // "Caminandes 2: Gran Dillama" - ... (has : and ")
   blenderPlaylist: 'https://www.youtube.com/playlist?list=PLav47HAVZMjnTFVZL-aImCQIC0uLZtNCz',
   smallFile: 'https://download.blender.org/peach/bigbuckbunny_movies/BigBuckBunny_320x180.mp4',
-  largeFile: 'https://download.blender.org/durian/movies/Sintel.2010.1080p.mkv',
-  // download.blender.org now serves the Big Buck Bunny files zipped only (checked 2026-11-23).
-  largeFile2: 'https://download.blender.org/peach/bigbuckbunny_movies/big_buck_bunny_720p_h264.mov.zip', // 416 MB
+  // download.blender.org now serves the Big Buck Bunny files zipped only (checked 2026-11-23), and the large Sintel
+  // file is gone (404, checked 2026-12-31).
+  largeFile: 'https://download.blender.org/peach/bigbuckbunny_movies/big_buck_bunny_720p_h264.mov.zip', // 416 MB
   zip100: 'https://download.blender.org/peach/bigbuckbunny_movies/BigBuckBunny_640x360.m4v.zip', // 121 MB
   trailerFile: 'https://download.blender.org/durian/trailer/sintel_trailer-480p.mp4',
   // blender.org answers yt-dlp with a Cloudflare challenge (403), so ordinary pages without one are used.
@@ -261,13 +262,13 @@ const base = {
         return l.length === 2 && l.every((j) => j.fileName) ? l : null;
       }, { timeout: 30000, what: 'two jobs with names' });
       const names = list.map((j) => j.fileName);
-      // Stop both: the check is about the name; no need to pull 2 x 1.2 GB.
+      // Stop both: the check is about the name; no need to pull 2 x 416 MB.
       for (const j of list) {
         if (j.state !== 'done') await jobButton(page, j, 'Cancel');
       }
       const gone = await waitFor(async () => (await jobs(page)).length === 0, { timeout: 30000, what: 'both cancelled' }).catch(() => false);
       const ev = `job names: ${names.map((n) => `"${n}"`).join(', ')} (then Cancel on both: ${gone ? 'both rows gone' : 'rows still listed'})`;
-      return names[0] === 'Sintel.2010.1080p.mkv' && names[1] === 'Sintel.2010.1080p (2).mkv' ? pass(ev) : fail(ev);
+      return names[0] === 'big_buck_bunny_720p_h264.mov.zip' && names[1] === 'big_buck_bunny_720p_h264.mov (2).zip' ? pass(ev) : fail(ev);
     },
   },
 
@@ -661,6 +662,11 @@ async function rate(page, ids, ms) {
   const total = Object.values(per).reduce((s, v) => s + (v ?? 0), 0);
   return { per, total };
 }
+/** Where aria2 writes a running download: the private folder of that job (src/main/privateFolder.ts), not its final name. */
+function privatePayload({ id, dir }) {
+  const key = createHash('sha256').update(id).digest().subarray(0, 12).toString('base64url');
+  return join(dir, '.fetchly-' + key, 'p');
+}
 const kbs = (n) => (n === null ? 'n/a' : `${Math.round(n / 1024)} KB/s`);
 
 Object.assign(base, {
@@ -670,7 +676,7 @@ Object.assign(base, {
       const ctx = await open('c33', { speedLimitKbps: 1000 });
       const { page } = ctx;
       const a = await addOne(page, URLS.largeFile);
-      const b = await addOne(page, URLS.largeFile2);
+      const b = await addOne(page, URLS.zip100);
       await waitFor(async () => (await jobs(page)).filter((j) => j.state === 'downloading' && j.bytesDone > 0).length === 2, { timeout: 60000, what: 'both downloading' });
       await trayClick(ctx.app, 'Pause all');
       await trayClick(ctx.app, 'Pause all');
@@ -684,7 +690,7 @@ Object.assign(base, {
       const list = await jobs(page);
       const counts = [a, b].map((j) => {
         const job = list.find((x) => x.id === j.id);
-        const target = join(job.dir, job.fileName).toLowerCase();
+        const target = privatePayload(job).toLowerCase();
         return { name: job.fileName, state: job.state, inAria2: paths.filter((p) => p === target).length };
       });
       const r = await rate(page, [a.id, b.id], 5000);
@@ -1188,7 +1194,9 @@ Object.assign(base, {
       const r1 = await rate(page, [video.id, file.id], 20000);
       const vBefore = (await jobs(page)).find((j) => j.id === video.id);
       await openSettings(page);
-      await page.locator('.dialog label', { hasText: 'Speed limit' }).locator('input').fill('300');
+      const custom = page.locator('.dialog [data-speed=custom]');
+      if (await custom.getAttribute('aria-pressed') !== 'true') await custom.click();
+      await page.locator('.dialog .limit-custom input').fill('300');
       await clickButton(page.locator('.dialog'), 'Save');
       await page.waitForSelector('.dialog', { state: 'detached' });
       const states = new Set();
