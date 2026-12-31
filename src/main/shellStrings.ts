@@ -38,7 +38,7 @@ const EN = {
   startupFailed: 'Fetchly could not open its window or system tray icon. The app will close. Try opening it again.',
   corruptNotice: (path: string) => `The saved download list could not be read and was set aside as ${path}. The list starts empty.`,
   /** Unfinished downloads of version 0.1.0-beta.1: where the old partial files are. */
-  startOverNotice: (paths: readonly string[], more: number) =>
+  startOverNotice: (more: number, ...paths: readonly string[]) =>
     `Downloads that an earlier version left unfinished start again from the beginning. Nothing was deleted, so older partial files may still be there: ${paths.join(', ')}${more > 0 ? ` (+${more})` : ''}. You can delete them.`,
   /** The pairing file could not be read: `aside` is where it went, null when it could not be moved. */
   pairingNotice: (aside: string | null) =>
@@ -87,7 +87,7 @@ const AR: ShellStrings = {
   settingsUnavailable: 'تعذّرت قراءة الإعدادات. لم تبدأ أي تنزيلات. تحقّق من صلاحيات المجلد ثم أعد فتح Fetchly.',
   startupFailed: 'تعذّر فتح نافذة Fetchly أو إظهار أيقونته في شريط المهام. سيُغلق التطبيق. حاول فتحه من جديد.',
   corruptNotice: (path) => `تعذّرت قراءة قائمة التنزيلات المحفوظة، فنُقلت جانبًا باسم ${fsi(path)}. تبدأ القائمة فارغة.`,
-  startOverNotice: (paths, more) =>
+  startOverNotice: (more, ...paths) =>
     `التنزيلات التي لم تكتمل في إصدار سابق تبدأ من البداية. لم يُحذف شيء، فقد تجد ملفات جزئية قديمة هنا: ${paths.map(fsi).join('، ')}${more > 0 ? ` (${fsi(`+${more}`)})` : ''}. يمكنك حذفها.`,
   pairingNotice: (aside) =>
     aside === null

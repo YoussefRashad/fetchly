@@ -515,7 +515,7 @@ describe('media downloads', () => {
   afterEach(() => { engines.length = 0; });
   /** yt-dlp that first requires `before` in the private folder, then leaves `files`, prints `report` and exits. */
   function build(script: { before?: string[]; files?: Record<string, string>; report?: string | null; code?: number; hold?: boolean }, jobs?: Job[],
-    extrasFor?: QueueDeps['extrasFor'], kill: MediaEngineOptions['kill'] = child => void child.kill()) {
+    extrasFor?: QueueDeps['extrasFor'], kill: MediaEngineOptions['kill'] = child => void child.kill(), folderInUse = async () => true) {
     const source = `
       const fs = require('fs'), path = require('path');
       const args = process.argv.slice(1), s = ${JSON.stringify(script)};
@@ -529,7 +529,7 @@ describe('media downloads', () => {
       if (s.hold) setInterval(() => {}, 1000); else process.exitCode = s.code ?? 0;`;
     return run(reserved => {
       const media = new MediaEngine({ command: process.execPath, prefixArgs: ['-e', source, '--'] }, 'ffmpeg', {
-        reserved, cookieFiles: testCookieFiles(dir), kill,
+        reserved, cookieFiles: testCookieFiles(dir), kill, folderInUse,
       });
       engines.push(media);
       return { media };
@@ -680,6 +680,17 @@ describe('media downloads', () => {
     queue.confirmStraysGone();
     expect((await queue.job(job().id, 'cancel')).ok).toBe(true);
     expect(list().filter(name => name.startsWith('Clip'))).toEqual([]);
+  });
+
+  it('pauses as usual when taskkill failed but no process is left', async () => {
+    const asked: string[] = [];
+    const { queue, job } = build({ files: { 'media.mp4.part': 'part' }, hold: true }, [video()], undefined,
+      child => { child.kill(); return Promise.resolve(false); }, async (folder?: string) => { asked.push(folder!); return false; });
+    await queue.job(job().id, 'resume');
+    await waitFor(() => job().state === 'downloading');
+    expect((await queue.job(job().id, 'pause')).ok).toBe(true);
+    expect(job()).toMatchObject({ state: 'paused', interrupted: false });
+    expect(asked).toEqual([privateFolder(job())]);
   });
 
   it('tells a stop that left a process apart from one that failed', async () => {

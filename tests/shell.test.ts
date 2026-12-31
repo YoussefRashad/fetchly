@@ -84,7 +84,7 @@ describe('startupNotice', () => {
   it.each(['en', 'ar'] as const)('names the old partial files of downloads that start over (%s)', async language => {
     const paths = ['D:\\a.zip', 'D:\\b.zip', 'D:\\c.zip', 'D:\\d.zip', 'D:\\e.zip'];
     const message = await startupNotice(() => language, null, undefined, 'E:\\Media', Promise.resolve(paths))();
-    expect(message).toBe(shellStrings(language).startOverNotice(paths.slice(0, 3), 2));
+    expect(message).toBe(shellStrings(language).startOverNotice(2, ...paths.slice(0, 3)));
     for (const path of paths.slice(0, 3)) expect(message).toContain(path);
     expect(message).not.toContain('d.zip');
     expect(message).toContain('+2');

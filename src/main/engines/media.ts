@@ -16,6 +16,7 @@ import {
   removePrivate, startOver, SubtitlesLeft, type ReadyFile,
 } from '../privateFolder';
 import { isFixedDir } from '../reservedDir';
+import { folderInUse } from '../strays';
 import { downloadArgs, heightProbeArgs, plainFileArgs } from '../ytdlp/args';
 import { classifyError, parseLine, parseProbe, type Classified } from '../ytdlp/parse';
 import { WriterMayRemain, type Engine, type EngineEvent, type EngineListener, type StartContext } from './engine';
@@ -47,6 +48,8 @@ export interface MediaEngineOptions {
    * rejection: a process that the child started may still run.
    */
   kill?: (child: ChildProcess) => void | Promise<boolean>;
+  /** Asked only after a kill that was not confirmed: whether a process still works in this private folder. */
+  folderInUse?: (folder: string) => Promise<boolean>;
   /**
    * Bytes of height-check output that are read (default 64 MiB); output beyond it is discarded and the job
    * downloads with no known height. A finite number of 0 or more; not validated (only specs set it).
@@ -60,6 +63,7 @@ export interface MediaEngineOptions {
 }
 
 interface Running {
+  folder: string;
   /** The process that runs now: the height check first, then the download. */
   child: ChildProcess | null;
   releaseWithoutChild(): void;
@@ -261,6 +265,7 @@ export class MediaEngine implements Engine {
     let resolveReleased!: () => void;
     let released = false;
     const entry: Running = {
+      folder,
       child: null,
       releaseWithoutChild: () => release(null),
       stopping: null,
@@ -350,7 +355,9 @@ export class MediaEngine implements Engine {
       }, this.stopTimeoutMs);
       void entry.released.then(async () => {
         // The download had already ended, and its result was reported.
-        const ended = entry.publishing || await entry.treeEnded;
+        // taskkill also fails when a process of the tree ends by itself meanwhile, so its answer alone is no proof.
+        const ended = entry.publishing || await entry.treeEnded ||
+          !await (this.opts.folderInUse ?? folderInUse)(entry.folder).catch(() => true);
         clearTimeout(timer);
         if (entry.publishing) reject(new Error(STOP_UNCONFIRMED));
         else if (ended) resolve();

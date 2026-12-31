@@ -24,7 +24,7 @@ export function startupNotice(
     const parts = [];
     if (jobsAside !== null) parts.push(t.corruptNotice(jobsAside));
     if (pairingAside !== undefined) parts.push(t.pairingNotice(pairingAside));
-    if (left.length > 0) parts.push(t.startOverNotice(left.slice(0, SHOWN_PARTIALS), Math.max(0, left.length - SHOWN_PARTIALS)));
+    if (left.length > 0) parts.push(t.startOverNotice(Math.max(0, left.length - SHOWN_PARTIALS), ...left.slice(0, SHOWN_PARTIALS)));
     if (!downloadDir) parts.push(t.downloadsNotice);
     return parts.length === 0 ? null : parts.join(' ');
   };
