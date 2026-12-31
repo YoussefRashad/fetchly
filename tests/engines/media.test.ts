@@ -277,7 +277,7 @@ describe('MediaEngine', () => {
     const job = start('ok');
     await waitFor(ended);
     expect(eventTypes()).toEqual(['progress', 'progress', 'progress', 'done', 'merging']);
-    expect(events[1]).toEqual({ jobId: job.id, type: 'progress', bytesDone: 500, bytesTotal: 1000, speed: 1000, eta: 5 });
+    expect(events.filter(e => e.type === 'progress')[1]).toEqual({ jobId: job.id, type: 'progress', bytesDone: 500, bytesTotal: 1000, speed: 1000, eta: 5 });
     expect(events[4]).toEqual({ jobId: job.id, type: 'done', fileName: 'Clip.mp4', actualHeight: 1080,
       finalBytes: readFileSync(join(job.dir, 'Clip.mp4')).length });
   });
