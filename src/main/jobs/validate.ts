@@ -81,7 +81,7 @@ function isHttpUrl(v: string): boolean {
 }
 
 /** A media job's name without extension, as the app gives it: one Windows name segment. */
-function isBaseName(v: unknown): v is string {
+export function isBaseName(v: unknown): v is string {
   return isString(v) && v !== '' && v.length <= 200 && !BASE_NAME_FORBIDDEN.test(v) && !CONTROL.test(v) && !/[. ]$/u.test(v);
 }
 

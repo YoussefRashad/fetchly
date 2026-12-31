@@ -122,6 +122,12 @@ export function folderIdentity(dir: string, fs: DirFs = nodeDirFs): string | nul
   return appFolderIdentity(dir, fs);
 }
 
+/** The path behind links and short names, with its missing folders. Null when the folder cannot be identified. */
+export function resolvedDir(dir: string, fs: DirFs = nodeDirFs): string | null {
+  const found = locate(dir, fs);
+  return found.kind === 'unknown' ? null : win32.join(found.real, ...found.names);
+}
+
 /** App-owned paths are looked up literally, even if they contain an aria2 substitution marker. */
 export function appFolderIdentity(dir: string, fs: DirFs = nodeDirFs): string | null {
   if (!dir.isWellFormed() || !isFullyQualified(dir) || dir.includes('\0')) return null;

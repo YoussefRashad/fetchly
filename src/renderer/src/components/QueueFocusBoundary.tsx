@@ -68,7 +68,9 @@ export class QueueFocusBoundary extends Component<Props, unknown, FocusIntent | 
     }
     const fallback = document.querySelector<HTMLElement>('main .empty-filter button')
       ?? document.querySelector<HTMLElement>('.urlbar input');
-    fallback?.focus();
+    // Enter in a field with a text would act on that text.
+    const typed = fallback instanceof HTMLInputElement && fallback.value !== '';
+    (typed ? document.querySelector<HTMLElement>('.rail-filters [aria-pressed=true]') : fallback)?.focus();
   }
 
   render() {

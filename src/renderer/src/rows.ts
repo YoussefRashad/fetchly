@@ -133,8 +133,8 @@ export interface GroupProps {
   members: Job[];
   /** The members that pass the filter and the search. */
   visible: Job[];
-  /** A filter or a search picked the members, so they show at once. */
-  matching: boolean;
+  /** The filter and the search that picked the members, so they show at once. Empty for the whole list. */
+  scope: string;
   /** Playlist members use only local type tiles. */
   gallery: boolean;
   /** The snapshot's live map, passed on unchanged; a member's entry is live?.[job.id]. */
@@ -145,7 +145,7 @@ export interface GroupProps {
 
 /** Whether a playlist would look the same. Every snapshot brings new objects, so members compare by value, as rows do. */
 export function sameGroupProps(a: GroupProps, b: GroupProps): boolean {
-  return a.matching === b.matching && a.gallery === b.gallery && a.today === b.today && a.onError === b.onError
+  return a.scope === b.scope && a.gallery === b.gallery && a.today === b.today && a.onError === b.onError
     && a.group.id === b.group.id && a.group.title === b.group.title && a.group.createdAt === b.group.createdAt
     && a.members.length === b.members.length && a.visible.length === b.visible.length
     && a.visible.every((job, i) => job.id === b.visible[i]?.id)

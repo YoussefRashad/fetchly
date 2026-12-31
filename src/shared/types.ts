@@ -35,8 +35,8 @@ export interface Job {
   subtitleLangs: string[];
   dir: string;
   /**
-   * File name without extension, fixed when the job is added so that pause and
-   * resume always address the same partial file. null for file jobs.
+   * File name without extension. Unfinished data has a private name, so this can change when the file is published: a
+   * name taken meanwhile becomes the next free one. null for file jobs.
    */
   baseName: string | null;
   fileName: string | null;
@@ -69,7 +69,8 @@ export interface Job {
   userAgent: string | null;
   /**
    * true = the job was added with a sign-in that is held for one run only (A5). Never set to true before A5; a job
-   * stored with true does not start until A5 supplies that sign-in. A stored value that is not a boolean makes
+   * stored with true does not start until A5 supplies that sign-in, unless its file is complete and only needs its
+   * name. A stored value that is not a boolean makes
    * jobs.json invalid, as a bad `interrupted` does.
    */
   oneShotLogin: boolean;

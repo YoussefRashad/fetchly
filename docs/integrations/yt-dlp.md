@@ -24,7 +24,7 @@ a stream, cookies may appear on ffmpeg's command line. File lifetime and cleanup
 |---|---|---|
 | Link probe (`probeArgs`) | `-J --flat-playlist --no-warnings [--cookies <path>] --ignore-config [--no-cache-dir] [--add-headers Referer:<r>] [--add-headers User-Agent:<ua>] -- <url>`, run with `spawn`, 64 MiB stdout cap | 30 s; on "unsupported site" or a generic direct link, falls back to an HTTP Range probe (20 s) |
 | Height probe (`heightProbeArgs`) | `-J --no-playlist --no-warnings [--cookies <path>] --ignore-config [--no-cache-dir] [--add-headers Referer:<r>] [--add-headers User-Agent:<ua>] -- <url>`, before a Best download with no known height. Both probes pass `--ignore-config` exactly once, with or without a cookie file. | 30 s |
-| Download (`downloadArgs`) | `--no-playlist --newline --progress --no-warnings --continue --no-overwrites --encoding utf-8 --retries 3`, `--ffmpeg-location`, `-o <literal dir\base>.%(ext)s`, with `inFolder` concatenating the folder and base name and `literalTemplate` escaping the result, a `FETCHLY_PROGRESS` progress template, `--print after_move:FETCHLY_FILE ...`, format and merge flags, optional subtitles and `--limit-rate`, `--ignore-config` on every download, then the optional `--add-headers Referer:<r>` and `--add-headers User-Agent:<ua>` elements, then `-- <url>` | none (stopped by the user or the queue) |
+| Download (`downloadArgs`) | `--no-playlist --newline --progress --no-warnings --continue --no-overwrites --encoding utf-8 --retries 3`, `--ffmpeg-location`, `-o <literal private folder>\media.f%(format_id).100B.%(ext)s`, with `inFolder` concatenating the folder and `media` and `literalTemplate` escaping the result, a `FETCHLY_PROGRESS` progress template, a `FETCHLY_POST` postprocess template, `--print after_move:FETCHLY_FILE ...`, format and merge flags, optional subtitles and `--limit-rate`, `--ignore-config` on every download, then the optional `--add-headers Referer:<r>` and `--add-headers User-Agent:<ua>` elements, then `-- <url>` | none (stopped by the user or the queue) |
 
 **Desktop link checks.** For a single public YouTube URL accepted by
 `src/shared/youtube.ts`, the desktop metadata probe adds
@@ -41,10 +41,9 @@ file error without an automatic retry.
 
 **Plain-file mode.** For a file job that used cookies, `plainFileArgs` runs yt-dlp on one
 connection with `--use-extractors generic`, `--fixup never`, `--continue` and `--ignore-config`. It never passes
-`--no-part`. For `-o`, `inFolder` concatenates the folder and full file name, and `literalTemplate` escapes the result
+`--no-part`. For `-o`, `inFolder` concatenates the private folder and `payload.bin`, and `literalTemplate` escapes the result
 so yt-dlp treats `$`, `%` and a leading `~` literally. This mode skips the height check, format selection, merge,
-subtitles and downloader override. A zero exit succeeds only if that destination is a regular file. A stop keeps partial
-data. In a fixed folder, discard removes only the job's `.part` and `.ytdl` files after stopping it.
+subtitles and downloader override. A zero exit succeeds only if that file is a regular file. A stop keeps partial data.
 
 Each header is checked again by `sendableHeaders` (`src/main/ytdlp/args.ts`) and is the second half of one argv element,
 so it can never start an option; a refused value adds nothing.
@@ -68,7 +67,8 @@ The [installer directory](tool-downloads.md#verification-and-install) and its de
 at Add and at each engine start. This includes existing aliases and missing folders under the tools directory.
 Open Folder checks that its fallback path still names a directory before opening it.
 
-Before building `-o` for media or plain files, the main process resolves the fixed folder with `win32.resolve(job.dir)`.
+Media and plain files are written to the job's [private folder](../persistence.md#private-download-folders) and get their final
+name only when complete. No destination may lie inside such a folder, also not through a junction or a short name.
 The media engine spawns yt-dlp with `windowsHide`, no shell, stdin ignored, `PYTHONIOENCODING=utf-8` and `PYTHONUTF8=1`.
 It keeps up to 64 KB of stderr. Fetchly sets `YTDLP_NO_PLUGINS=1` for every yt-dlp child, including
 pasted-link and browser probes and the version check. The ffmpeg and aria2 version checks inherit the parent environment.
@@ -129,30 +129,24 @@ last. Ties keep the extension's order.
 
 ## Output parsing
 
-`parseLine` reads the progress lines, the final file line and `[Merger]` / `[ExtractAudio]` lines (shown as
-merging). Fetchly requests UTF-8 so Windows preserves Arabic names in the output pipe. On exit 0, `reportedName` checks the media `after_move` path. It must be fully qualified, name
-a file below the root and have no trailing separator. Its resolved parent must exactly equal the resolved job folder.
-The leaf must start with the job’s exact base name, followed by a supported media extension
-or the exact fallback `unknown_video`. For `Clip`, a report of `Clip.MP4`, `Clip.avi` or `Clip.unknown_video`
-passes the spelling check. A legacy Windows report that dropped Arabic letters from a bare or numbered title
-can identify only the reserved Arabic name. The stripped path must be missing or an empty regular file.
-Fetchly never adopts or marks that stripped path. A parsed path that fails the check ends the job with `finished without a file`, without a retry, scan
-or Mark-of-the-Web. If `parseLine` supplied no file path, `findFinished` scans for a regular file with a known media extension.
+`parseLine` reads the progress lines, the final file line and the `FETCHLY_POST started` lines of `Merger`,
+`ExtractAudio` and `VideoRemuxer` (shown as merging). yt-dlp's own `[Merger]` lines never appear: `--print` turns on
+its quiet mode, which also moves the `FETCHLY_POST` lines to stderr. Fetchly requests UTF-8 so Windows preserves Arabic names in the output pipe. 
 
-Media output must also have a supported extension and be nonempty. Before applying the Windows internet mark,
-Fetchly checks the file again to avoid creating an empty file if the original has disappeared.
-After a valid report, Fetchly lists the job folder once and checks the leaf with `lstat`. Signed-in plain files
-use the same check on the requested name. An exact regular file wins. A case-only rename requires matching
-nonzero volume and file IDs for both regular files. Fetchly records the listed spelling. A short alias alone,
-a link, a directory, an unreadable listing or a missing leaf cannot finish the job. A failed proof never falls
-back to another file. With no report, the scan checks exact candidates with `lstat` too.
+ffmpeg writes MP3, M4A and MP4 straight to the name of the finished file, and yt-dlp takes such a file for a finished one. An
+interrupted conversion would so end as a cut file reported done (measured: 287 of 900 seconds for an MP3). Before each launch
+Fetchly therefore deletes every `media.f<ID>.mp3`, `.m4a` and `.mp4` and every `.temp.` and `.orig.` file. The halves of a merge are complete and
+stay: the name of the whole, then `.f` and one of its formats (`media.f137+140.f137.mp4`). If a deleted file was in fact a complete source, it is downloaded again. When a delete fails, for example because a converter still runs, no yt-dlp
+starts and the attempt is retried.
 
-The scan and media Cancel use the job’s exact base, a lowercase extension and yt-dlp’s marker spelling, including
-`f` in `.f137.mp4`, `.part`, `.ytdl`, `.part.ytdl`, `.part-Frag1` and `.part-Frag1.part`. A case variant qualifies
-only if `lstat` on both spellings identifies regular files with equal, nonzero volume and file IDs. Fetchly uses the
-expected spelling once. If listed names differ only in extension case and cannot all be proven to name one file,
-Fetchly skips the whole group. For example, in a case-sensitive folder, a lone `Clip.MP4.part` from an uppercase
-source extension survives Cancel. A lone `Clip.MP4` with no printed path yields `finished without a file`.
+The format ID is part of every private name. Without it yt-dlp continued a partial file of one format with the data of another
+after a changed quality: exit 0, the right size and a video that does not play (reproduced with yt-dlp 2026.12.12).
+
+On exit 0 the `after_move` path counts only if its folder is the private folder and it names a listed media file, a known original
+type or `unknown_video`. Without a report, the only finished media file counts; none or two, also of two formats, end the job with `finished without a
+file`, without a retry. A media file must not be empty. The files are recorded in `ready.json` and published: the video first, then
+its subtitles with the same stem. A subtitle that cannot be saved is retried with the job. After the last retry the job is done
+and its row says that subtitles could not be saved.
 
 ## Errors and retries
 
@@ -163,20 +157,19 @@ source extension survives Cancel. A lone `Clip.MP4` with no printed path yields 
   20 s and 60 s (`RETRY_DELAYS_MS`, `src/main/jobs/queue.ts`). When yt-dlp switches streams, the displayed byte
   count can fall. Replaying bytes up to the previous peak does not replenish the
   [automatic retries](../business-rules/job-lifecycle.md).
-- Retry and resume reuse the partial data: `--continue`, a fixed `baseName`, and the height probe is skipped once
+- Retry and resume reuse the partial data: `--continue`, the same private folder, and the height probe is skipped once
   bytes have arrived. A stop keeps the partial files. This is resume from the same output name, not a proven
   idempotent operation against the site; a site change between attempts can still fail the job.
-  A download started under an expanded name before this change starts over under the literal name when resumed.
 
 ## Stop and cancel
 
 Fetchly resolves `taskkill.exe` and `WindowsPowerShell\v1.0\powershell.exe` under `%SystemRoot%\System32`.
 Without a drive-rooted system directory, startup skips stray cleanup and the subsequent cookie sweep. Stop falls back to
 `child.kill()`. Stop normally runs `taskkill /T /F` on the process tree (yt-dlp and its ffmpeg), falling back to `child.kill()`, and waits
-up to 10 s for the exit. After a confirmed stop, cancel deletes only the job's own partial files in a fixed folder.
-Media cleanup and signed-in plain-file cleanup each use one listing. Only regular files qualify. The two
-plain-file sidecars (`.part` and `.ytdl`) are checked separately. A cleanup error after stop leaves affected
-entries behind and still completes Cancel.
+up to 10 s for both the exit and taskkill's answer. taskkill also fails when a process of the tree ends by itself meanwhile. After
+a failure Fetchly asks Windows, read-only, whether any process still names the private folder on its command line
+(`folderInUse`, `src/main/strays.ts`). If none does, the stop is confirmed. Otherwise the job becomes paused and cut off, as after a
+crash, and Cancel deletes nothing. After a confirmed stop, Cancel deletes the private folder.
 For an unfixed folder, discard skips all folder reads and deletions. If the stop fails, the queue keeps the job.
 
 ## Logging and redaction

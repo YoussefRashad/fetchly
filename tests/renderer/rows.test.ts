@@ -1134,7 +1134,7 @@ describe('sameGroupProps (plan 2026-12-30, phase 3)', () => {
   const props = (more: Partial<GroupProps> = {}, state: JobState = 'queued'): GroupProps => {
     const members = [makeJob({ id: 'a', groupId: 'g', createdAt: 1, state: 'done' }), makeJob({ id: 'b', groupId: 'g', createdAt: 2, state })];
     return { group: { id: 'g', title: 'List', dir: 'D:\\Dl', createdAt: 1, url: 'https://example.org/g' }, members, visible: members,
-      matching: false, gallery: false, live: undefined, today: 1, onError, ...more };
+      scope: '', gallery: false, live: undefined, today: 1, onError, ...more };
   };
 
   it('is equal for a new snapshot that says the same, so an unchanged playlist does not render again', () => {
@@ -1149,7 +1149,7 @@ describe('sameGroupProps (plan 2026-12-30, phase 3)', () => {
     expect(sameGroupProps(base, props({ members: base.members.slice(1) }))).toBe(false);
     expect(sameGroupProps(base, props({ group: { ...base.group, title: 'New' } }))).toBe(false);
     expect(sameGroupProps(base, props({ live: { b: makeLive() } }))).toBe(false);
-    for (const change of [{ matching: true }, { gallery: true }, { today: 2 }, { onError: () => undefined }]) {
+    for (const change of [{ scope: 'failed\n' }, { gallery: true }, { today: 2 }, { onError: () => undefined }]) {
       expect(sameGroupProps(base, props(change)), Object.keys(change)[0]).toBe(false);
     }
   });

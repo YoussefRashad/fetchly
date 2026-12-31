@@ -156,6 +156,7 @@ export const EN = {
     'network error': 'network error',
     'review saved files': 'review kept files before retrying',
     'cannot write to folder': 'cannot write to folder',
+    'subtitles could not be saved': 'subtitles could not be saved',
     'unsupported site': 'unsupported site',
     'download failed': 'download failed',
     'finished without a file': 'finished without a file',
