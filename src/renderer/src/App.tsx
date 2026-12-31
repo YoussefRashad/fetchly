@@ -79,7 +79,6 @@ import { queueCommands } from './components/queueCommands';
 import { isCommandKey } from './model/commandPalette';
 import { canEdit } from './model/mediaTools';
 import { Icon } from './components/Icon';
-import { readOmnibox } from './model/omnibox';
 import { searchItems } from './model/queueSearch';
 import { addedDownloads, type Added } from './model/addedDownload';
 import { listItems } from './rows';
@@ -363,10 +362,13 @@ export function App() {
     onProbeEnd(latestPaste(pasteTrack.current));
   }, [onProbeEnd]);
   // What was just added, until the queue shows it.
-  const [added, setAdded] = useState<(Added & { at: number }) | null>(null);
+  const [added, setAdded] = useState<(Added & { at: number; revision: number }) | null>(null);
+  const typed = useRef(draft.revision);
+  typed.current = draft.revision;
   const showAdded = useCallback((urls: string[], known: ReadonlySet<string>) => {
     clearList();
-    setAdded(old => ({ urls: [...old?.urls ?? [], ...urls], known: old?.known ?? known, at: performance.now() }));
+    setAdded(old => ({ urls: [...old?.urls ?? [], ...urls], known: old?.known ?? known,
+      at: performance.now(), revision: typed.current }));
   }, [clearList]);
   const inspectQueue = useCallback(async () => {
     clearList();
@@ -512,10 +514,10 @@ export function App() {
     if (targets === null && performance.now() - added.at < ADDED_WAIT_MS) return;
     setAdded(null);
     const [first, ...others] = targets ?? [];
-    if (!first || draft.text !== '') return;
+    if (!first || (draft.text !== '' && draft.revision !== added.revision)) return;
     const also = others.map(target => target.id);
     reveal(first.kind === 'group' ? { kind: 'group', id: first.id, closed: true, also } : { kind: 'job', id: first.id, groupId: null, also });
-  }, [added, dialogOpen, docked, snapshot, draft.text, reveal]);
+  }, [added, dialogOpen, docked, snapshot, draft.text, draft.revision, reveal]);
   const dockDisabled = takingOffers > 0 || dialogOpen || pastedProbe || dock.moving || saveLocked || !!drop || docked;
   // A running link check does not close the field: its results then keep to this screen.
   const canSearch = loaded && status?.engine.state !== 'notInstalled' && !dialogOpen && !docked && !dock.moving
@@ -557,6 +559,13 @@ export function App() {
     setSearch('');
     document.querySelector<HTMLElement>('.rail-filters .rail-item')?.focus();
   }, []);
+
+  /** Its button goes with the limit, so the focus moves to the filter that it opened. */
+  function showFailed() {
+    setSearch('');
+    setFilter('failed');
+    document.querySelector<HTMLElement>('.rail-filters [data-filter=failed]')?.focus();
+  }
 
   async function runBannerAction(action: BannerAction) {
     if (action === 'confirmStraysGone' && !window.confirm(S.confirmStraysGone)) return;
@@ -602,19 +611,14 @@ export function App() {
     batch.interruptInspection();
     void dock.move('compact');
   };
-  // A tool starts with the typed text only when that is one link the field would accept.
-  const typedLink = (text: string) => {
-    const typed = readOmnibox(text, () => false);
-    return typed.kind === 'link' ? typed.url : '';
-  };
-  const commands = (text: string) => queueCommands({
+  const commands = (link: string) => queueCommands({
     settings: requestSettings, view: switchView, dock: openDock,
     filter: next => { setSearch(''); setFilter(next); },
     insights: () => setPanel('insights'),
     saved: hasSavedPlaylists() ? () => setFieldRequest('saved') : undefined,
     review: batch.canStart ? batch.openLinks : batch.urlProps.resumeReview,
     tool: mode => {
-      setEditor(mode === 'convert' ? { mode, jobId: snapshot.jobs.find(canEdit)?.id ?? '' } : { mode, url: typedLink(text) });
+      setEditor(mode === 'convert' ? { mode, jobId: snapshot.jobs.find(canEdit)?.id ?? '' } : { mode, url: link });
     },
     motion: osReduced ? undefined : toggleMotion,
     sound: toggle,
@@ -659,7 +663,7 @@ export function App() {
         />
         </PlaylistGroups>
         <QueueFilters filter={filter} counts={counts} onFilter={setFilter}>
-          {filter === 'all' && !search && <ChangeAll jobs={snapshot.jobs} onError={setMessage} />}
+          <ChangeAll visible={filter === 'all' && !search} jobs={snapshot.jobs} onError={setMessage} />
           {filter === 'failed' && !search && <RetryFailed jobs={snapshot.jobs} onError={setMessage} />}
         </QueueFilters>
         {search && <div className="list-search">
@@ -704,7 +708,7 @@ export function App() {
                       <FollowContext value={dockDisabled ? null : follow}>
                       <MediaContext value={setEditor}>
                         <JobList search={search} snapshot={snapshot} filter={filter} shown={shown} failed={counts.failed}
-                          onShowFailed={() => { setSearch(''); setFilter('failed'); }}
+                          onShowFailed={showFailed}
                           onConnect={() => requestSettings('browser')} onError={setMessage} />
                       </MediaContext>
                       </FollowContext>

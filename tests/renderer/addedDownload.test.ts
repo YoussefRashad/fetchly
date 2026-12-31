@@ -21,6 +21,14 @@ describe('addedDownloads', () => {
     expect(addedDownloads({ urls: [url], known }, { jobs, groups: [list] })).toEqual([{ kind: 'group', id: 'list' }]);
   });
 
+  it('puts a file before a playlist that was added after it, and a failed one first', () => {
+    const jobs = [job('file', other), job('one', url, 'list')];
+    const added = { urls: [url, other], known };
+    expect(addedDownloads(added, { jobs, groups: [list] })?.map(target => target.id)).toEqual(['file', 'list']);
+    const failed = [jobs[0]!, { ...jobs[1]!, state: 'failed' as const }];
+    expect(addedDownloads(added, { jobs: failed, groups: [list] })?.map(target => target.id)).toEqual(['list', 'file']);
+  });
+
   it('gives up when two new downloads have the link', () => {
     expect(addedDownloads({ urls: [url], known }, { jobs: [job('x'), job('y')], groups: [] })).toEqual([]);
     expect(addedDownloads({ urls: [url], known }, { jobs: [job('x')], groups: [list] })).toEqual([]);

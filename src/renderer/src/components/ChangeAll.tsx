@@ -8,22 +8,25 @@ import { Icon } from './Icon';
 
 interface Props {
   jobs: Job[];
+  /** It stays mounted while hidden, so work that is still being sent is never started twice. */
+  visible: boolean;
   onError(info: QueueError): void;
 }
 
 /** Pause all while anything can pause, else Resume all. It acts on the whole queue, so only the unfiltered list has it. */
-export function ChangeAll({ jobs, onError }: Props) {
+export function ChangeAll({ jobs, visible, onError }: Props) {
   // Not `disabled`: a disabled button drops the keyboard focus, and the next action is this same button.
-  const [sending, setSending] = useState(false);
+  // The button keeps the action that it is sending.
+  const [sending, setSending] = useState<'pause' | 'resume' | null>(null);
   const pending = useRef(false);
-  const verb = jobs.some(job => allowedVerbs(job).includes('pause')) ? 'pause' : 'resume';
+  const verb = sending ?? (jobs.some(job => allowedVerbs(job).includes('pause')) ? 'pause' : 'resume');
   const targets = jobs.filter(job => allowedVerbs(job).includes(verb));
-  if (targets.length === 0) return null;
+  if (!visible || (targets.length === 0 && sending === null)) return null;
 
   async function run() {
     if (pending.current) return;
     pending.current = true;
-    setSending(true);
+    setSending(verb);
     try {
       // Pausing an active download can start the next waiting one, so the waiting ones pause first. Resume keeps the order.
       if (verb === 'pause') targets.sort((a, b) => Number(b.state === 'queued') - Number(a.state === 'queued'));
@@ -32,12 +35,14 @@ export function ChangeAll({ jobs, onError }: Props) {
       }
     } finally {
       pending.current = false;
-      setSending(false);
+      setSending(null);
     }
   }
 
   return (
-    <button type="button" className="change-all" data-action="changeAll" data-verb={verb} aria-disabled={sending || undefined} onClick={() => void run()}>
+    <button type="button" className="change-all" data-action="changeAll" data-verb={verb} aria-disabled={sending !== null || undefined}
+      // The action changes once it is done, so a held key or a double click must not start the opposite one.
+      onKeyDown={event => { if (event.repeat) event.preventDefault(); }} onClick={event => { if (event.detail < 2) void run(); }}>
       <Icon name={verb === 'pause' ? 'pause' : 'play'} size={15} />
       {S.groupVerbs[verb]}
     </button>

@@ -33,8 +33,9 @@ export async function oneList(check) {
       const shown = await page.locator('.rail-filters button').last().locator('.rail-count').innerText();
       assert.equal(shown, '6', 'A failed playlist item counts too');
       assert.ok((await more.innerText()).includes(shown), 'The button and the filter show the same number');
-      await more.click();
+      await more.press('Enter');
       await page.locator('.app[data-filter=failed]').waitFor();
+      assert.ok(await page.locator('.rail-filters [data-filter=failed]').evaluate(el => el === document.activeElement), 'The focus stays on the page');
       assert.equal(await page.locator('.job').count(), 6);
       assert.deepEqual(await commands(page), []);
     });
@@ -66,6 +67,38 @@ export async function oneList(check) {
       assert.deepEqual((await commands(page)).slice(2), [['job', 'run', 'resume'], ['job', 'wait', 'resume']]);
       await page.locator('.rail-filters button').nth(2).click();
       assert.equal(await button.count(), 0, 'Never beside a filter that hides part of what it changes');
+    });
+
+    await run('Pause all never turns into Resume all under a held key, a double click or another filter', [job('run', 'downloading'), job('wait', 'queued')], async page => {
+      const button = page.locator('[data-action=changeAll]');
+      await page.evaluate(() => {
+        const send = window.fetchly.job;
+        window.fetchly.job = async (...args) => { await new Promise(done => { window.fixture.next = done; }); return send(...args); };
+      });
+      await button.press('Enter');
+      await publish(page, [job('run', 'paused'), job('wait', 'paused')]);
+      assert.equal(await button.getAttribute('data-verb'), 'pause', 'The button keeps what it is sending');
+      await page.locator('.rail-filters [data-filter=paused]').click();
+      await page.locator('.rail-filters [data-filter=all]').click();
+      await button.press('Enter');
+      for (let i = 0; i < 2; i++) { await page.evaluate(() => window.fixture.next()); await settle(page); }
+      assert.deepEqual(await commands(page), [['job', 'wait', 'pause'], ['job', 'run', 'pause']]);
+      assert.equal(await button.getAttribute('data-verb'), 'resume');
+      await button.evaluate(el => el.dispatchEvent(new window.MouseEvent('click', { bubbles: true, detail: 2 })));
+      await button.focus();
+      assert.ok(await button.evaluate(el => !el.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', repeat: true, bubbles: true, cancelable: true }))));
+      await settle(page);
+      assert.equal((await commands(page)).length, 2);
+    });
+
+    await run('a playlist closed under one filter still shows what another filter finds', [member('m1', 'paused', 1), member('m2', 'failed', 2)], async page => {
+      await page.locator('.rail-filters [data-filter=paused]').click();
+      await page.locator('.group [data-action=show]').click();
+      assert.equal(await page.locator('.group .job').count(), 0);
+      await page.locator('.rail-filters [data-filter=failed]').click();
+      assert.deepEqual(await page.locator('.group .job').evaluateAll(items => items.map(el => el.dataset.queueId)), ['m2']);
+      await page.locator('.rail-filters [data-filter=paused]').click();
+      assert.equal(await page.locator('.group .job').count(), 0, 'The choice holds for its own filter');
     });
 
     await run('a playlist opens among matches and keeps its own choice in the whole list', [member('m1', 'done', 1), member('m2', 'queued', 2), job('x', 'done')], async page => {
@@ -111,6 +144,26 @@ export async function oneList(check) {
       await page.locator('.urlbar input').focus();
       await publish(page, [...queue, job('new', 'downloading', { url: link })]);
       assert.equal(await focusedRow(page), null, 'Later progress must not take the focus back');
+    });
+
+    await run('a new download is shown while an older text stays in the field', queue, async page => {
+      await page.locator('.urlbar input').fill('report');
+      await page.keyboard.press('Escape');
+      await page.evaluate(([url, probe]) => window.fixture.offer({ handoffId: 'offer', url, probe }), [link, media]);
+      await page.locator('.dialog.sheet .dialog-actions .primary').click();
+      await page.locator('.dialog.sheet').waitFor({ state: 'detached' });
+      await publish(page, [...queue, job('new', 'queued', { url: link })]);
+      await page.locator('[data-queue-id=new][data-toast-target]').waitFor();
+      assert.equal(await focusedRow(page), 'new');
+      assert.equal(await page.locator('.urlbar input').inputValue(), 'report');
+    });
+
+    await run('the focus never lands on a link that Enter would check', [job('only', 'done')], async page => {
+      await page.locator('.urlbar input').fill(link);
+      await page.keyboard.press('Escape');
+      await row(page, 'only').locator('[data-action=more]').focus();
+      await publish(page, []);
+      assert.ok(await page.evaluate(() => document.activeElement.matches('.rail-filters [aria-pressed=true]')));
     });
 
     await run('a text typed after Add keeps the focus', queue, async page => {

@@ -66,7 +66,7 @@ export function usePasteBatch({ snapshot, toolsStarting, onProbeStart, onProbeEn
     if (!state || state.phase === 'adding' || state.phase === 'pending') return;
     if (state.phase === 'probing' || state.files?.phase === 'checking') invalidateProbe();
     setEditing(false);
-    setReplacement(undefined);
+    // The field already gave these links away, so the question waits with the review.
     setDiscard(false);
     setIssue(undefined);
     save(park(state));
@@ -110,7 +110,9 @@ export function usePasteBatch({ snapshot, toolsStarting, onProbeStart, onProbeEn
   function acceptDrop(text: string, uriList = false) {
     const state = current.current;
     if (state && (state.phase !== 'parked' || state.files?.phase === 'adding')) return false;
-    const parsed = parsePaste(text, snapshot.current, [], uriList);
+    let parsed = parsePaste(text, snapshot.current, [], uriList);
+    // Links that still wait for an answer stay with the new ones.
+    if (parsed.ok && replacement) parsed = parsePaste(replacement.text + '\n' + parsed.text, snapshot.current);
     if (!parsed.ok) {
       setIssue(parsed.reason);
       return false;

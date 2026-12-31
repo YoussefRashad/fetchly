@@ -11,12 +11,14 @@ import { FileMenu } from './FileMenu';
 import { JobRow } from './JobRow';
 import { LanguageContext } from './languageContext';
 
-function GroupRowView({ group, members, visible, matching, gallery, live, today, onError }: GroupProps) {
-  // Closed in the whole list and open among matches. Each one remembers its own last choice.
+function GroupRowView({ group, members, visible, scope, gallery, live, today, onError }: GroupProps) {
+  const matching = scope !== '';
+  // Closed in the whole list and open among matches. Closing it holds for that filter and search only, so that it never
+  // hides what another one finds.
   const [openInList, setOpenInList] = useState(false);
-  const [openInMatches, setOpenInMatches] = useState(true);
-  const open = matching ? openInMatches : openInList;
-  const toggle = () => (matching ? setOpenInMatches : setOpenInList)(!open);
+  const [closedIn, setClosedIn] = useState('');
+  const open = matching ? closedIn !== scope : openInList;
+  const toggle = () => matching ? setClosedIn(open ? scope : '') : setOpenInList(!open);
   const [menu, setMenu] = useState<HTMLButtonElement | null>(null);
   useContext(LanguageContext);
   const id = useId();

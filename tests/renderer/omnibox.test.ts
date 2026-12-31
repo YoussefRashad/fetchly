@@ -73,6 +73,15 @@ describe('readOmnibox', () => {
     ['<img src=https://example.org/a alt=b.jpg>', 'https://example.org/a'],
     ['See "https://example.org" or email team@example.net', 'https://example.org'],
     ['See <https://example.org> or email team@example.net', 'https://example.org'],
+    ['شاهد ‘https://example.org/file?value=ok!’ الآن', 'https://example.org/file?value=ok!'],
+    ['‘https://example.org/it’s’', 'https://example.org/it’s'],
+    ['<a href= https://example.org/a download=b.zip>Download</a>', 'https://example.org/a'],
+    ['<a href = "https://example.org/a">Download</a>', 'https://example.org/a'],
+    ["<a href='https://example.org/a!' download='b.zip'>Download</a>", 'https://example.org/a!'],
+    ['<a href="https://example.org/a?id=42&amp;sig=abc">Download</a>', 'https://example.org/a?id=42&sig=abc'],
+    ['<a href=https://example.org/a?id=42&amp;sig=abc>https://example.org/a?id=42&amp;sig=abc</a>', 'https://example.org/a?id=42&sig=abc'],
+    ['<a href="https://example.org/a.', 'https://example.org/a'],
+    ['see https://example.org/a?id=42&amp;sig=abc', 'https://example.org/a?id=42&amp;sig=abc'],
     ['See (https://example.org), or email team@example.net', 'https://example.org'],
   ])('finds the link inside %j', (text, url) => {
     expect(read(text)).toEqual(link(url, 'example.org'));
@@ -98,6 +107,10 @@ describe('readOmnibox', () => {
     ['https://example.org/Movie [1080p](1).mp4', 'https://example.org/Movie [1080p](1).mp4', null],
     ['https://example.org/get?file=My File.zip', 'https://example.org/get?file=My', 'example.org'],
     ['شاهد (https://example.org/My File.zip)', 'https://example.org/My File.zip', null],
+    ['(https://example.org/My File.zip?sig=abc!)', 'https://example.org/My File.zip?sig=abc!', null],
+    ['[Download](https://example.org/My File.zip?sig=abc! "title")', 'https://example.org/My File.zip?sig=abc!', null],
+    ['<a href="https://example.org/My File.zip?a=1&amp;b=2!">Download</a>', 'https://example.org/My File.zip?a=1&b=2!', null],
+    ['(https://example.org/My File.zip and more)', 'https://example.org/My File.zip', null],
   ])('keeps a file name with spaces and drops the words after a link: %j', (text, url, host) => {
     expect(read(text)).toEqual(link(url, host));
   });
@@ -127,7 +140,8 @@ describe('readOmnibox', () => {
       if (!join && !(close && open2)) continue;
       for (const text of [open + a + close + join + open2 + b + close2, open2 + b + close2 + join + open + a + close]) {
         const intent = read(text);
-        if (intent.kind === 'badLink') continue;
+        // Two whole links with a space between them are never a reason to refuse.
+        if (intent.kind === 'badLink' && !(b.startsWith('https:') && /\s/u.test(join))) continue;
         expect(intent.kind, text).toBe('links');
         const urls = intent.kind === 'links' ? intent.text.split('\n') : [];
         expect(urls.map(url => url.replace(/ .*/u, '')).sort(), text).toEqual([a, b].sort());
@@ -197,6 +211,8 @@ describe('readOmnibox', () => {
     // A second address that has no web scheme.
     'https://example.org/a.zip example.net/b.zip', 'example.net/b.zip https://example.org/a.zip', 'https://example.org/a or www.example.net',
     'https://example.org/a Mirror:example.net/b', 'https://example.org/a (example.net/b)', 'https://example.org/a ftp://example.net/b',
+    'https://example.org/a.zip بديل:\u200fexample.net/b.zip', 'https://example.org/a.zip بديل\u200f:example.net/b.zip',
+    'https://example.org/a.zip exam\u200eple.net/b.zip', '‘https://example.org/a’example.net/b',
     'https://example.org/a.zip \u200fexample.net/b.zip', '\u2067example.net/b.zip\u2069 https://example.org/a.zip',
     'see href=https://example.org/a)', '[example.net/F_(x)](https://example.org/F_(x))', '<a href=https://example.org/a>example.net/b</a>',
     'https://example.org/a magnet:?xt=urn:btih:1', '[example.net/b](https://example.org/a)',
@@ -259,6 +275,9 @@ describe('readOmnibox', () => {
     ['_'.repeat(100000) + 'https://a.b/' + '_'.repeat(100000)],
     ['https://a' + '. '.repeat(100000)],
     ['(https://a.b/ '.repeat(15000)],
+    ['‘https://a.b/ '.repeat(15000)],
+    ['‘https://a.b/’'.repeat(15000)],
+    ['<a href="https://a.b/'.repeat(15000)],
     ['(https://a.b/)'.repeat(15000)],
     ['a(https://a.b/'.repeat(15000)],
     ['https://a.b ' + 'c '.repeat(100000)],

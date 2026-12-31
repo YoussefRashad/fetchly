@@ -1,5 +1,5 @@
 // Local previews only. The signing and release workflow must keep its unpacked tree.
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { constants, copyFileSync, createReadStream, existsSync, lstatSync, mkdirSync, readFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
@@ -89,6 +89,10 @@ if (process.argv[1] && resolve(process.argv[1]) === import.meta.filename) {
     readFileSync(join(electron, 'version'), 'utf8').trim() === pinned;
   const seven = join(process.env.ProgramFiles || 'C:\\Program Files', '7-Zip', '7z.exe');
   if (!lstatSync(seven).isFile()) throw new Error('7-Zip is required for portable verification');
+  // Checked before the slow packaging step, which this verifier follows.
+  if (spawnSync('pwsh.exe', ['-NoProfile', '-NonInteractive', '-Command', 'exit 0'], { windowsHide: true }).status !== 0) {
+    throw new Error('PowerShell 7 is required for portable verification');
+  }
   const verifyOnly = process.argv.includes('--verify-only');
   const output = await packagePreview(resolve('dist'), 'Fetchly-' + version + '-portable-x64.exe',
     dir => command(process.execPath, [resolve('node_modules/electron-builder/cli.js'),

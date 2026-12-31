@@ -187,7 +187,7 @@ function deps(): HandlerDeps {
     openPath: async () => undefined,
     confirmOpenRunnable: async () => false,
     showItem: () => undefined,
-    startupNotice: () => null,
+    startupNotice: async () => null,
     oneShot: { hold: () => undefined },
     handoff: slot,
   };

@@ -12,7 +12,7 @@ import {
   UNSUPPORTED_SITE,
   type AppReason,
 } from '../appReason';
-import { FILE_PREFIX, PROGRESS_PREFIX } from './args';
+import { FILE_PREFIX, POST_PREFIX, PROGRESS_PREFIX } from './args';
 
 export type MediaProbe = Extract<ProbeResult, { kind: 'media' | 'playlist' }>;
 
@@ -71,6 +71,10 @@ export type Line =
   | { type: 'merging' }
   | { type: 'other' };
 
+/** The steps that write the final file. Others, such as MoveFiles, run for every download. */
+const FINISHING: ReadonlySet<string> = new Set(
+  ['Merger', 'ExtractAudio', 'VideoRemuxer'].map(step => `${POST_PREFIX} started ${step}`));
+
 function num(field: string | undefined): number | null {
   if (field === undefined || field === 'NA') return null;
   const n = Number(field);
@@ -102,7 +106,7 @@ export function parseLine(rawLine: string): Line {
     return { type: 'file', height: num(rest.slice(0, space)), path };
   }
 
-  if (line.startsWith('[Merger]') || line.startsWith('[ExtractAudio]')) return { type: 'merging' };
+  if (FINISHING.has(line)) return { type: 'merging' };
   return { type: 'other' };
 }
 

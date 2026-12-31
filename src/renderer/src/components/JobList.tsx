@@ -84,7 +84,7 @@ function QueueContent({ snapshot, filter, search, shown, failed, onShowFailed, o
       group={item.group}
       members={item.members}
       visible={item.visible}
-      matching={matching}
+      scope={matching ? filter + '\n' + search : ''}
       gallery={thumbs !== null}
       live={snapshot.live}
       today={today}

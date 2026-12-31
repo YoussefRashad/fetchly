@@ -57,12 +57,18 @@ function withoutClosing(link: string, marks = ''): string {
 const breaks = /[\s<>"“”„«»‹›`]/u;
 const carriesAddress = /[.:][^.:/?#]+[/?#]|[/=&]$/u;
 
-/** The position of the closing bracket for each opening bracket that has one. */
+/** The position of the closing mark for each opening bracket and each ‘ that has one. The ’ of "it’s" closes nothing. */
 function bracketPairs(text: string): Map<number, number> {
   const open = new Map<string, number[]>([['(', []], ['[', []], ['{', []]]);
   const pairs = new Map<number, number>();
+  let quote = -1;
   for (let i = 0; i < text.length; i++) {
     const char = text.charAt(i);
+    if (char === '‘') quote = i;
+    else if (char === '’' && quote >= 0 && !/[\p{L}\p{N}]/u.test(text.charAt(i + 1))) {
+      pairs.set(quote, i);
+      quote = -1;
+    }
     open.get(char)?.push(i);
     const start = open.get(openers.get(char) ?? '')?.pop();
     if (start !== undefined) pairs.set(start, i);
@@ -100,22 +106,28 @@ function fenceLinks(text: string): string {
 // of the first one, as in an archive address.
 const linkStart = /(?:^|[\s<>"“”„«»‹›`])[^\s<>"“”„«»‹›`]*?(https?:\/\/)/giu;
 
-/** Whether the text before `at` is an HTML attribute with no quotes, inside its tag. */
-function inAttribute(text: string, at: number): boolean {
-  if (!/\s(?:href|src)=$/iu.test(text.slice(Math.max(0, at - 6), at))) return false;
+/** Where the value of an HTML attribute with no quotes ends. */
+const bare = /[\s>]/u;
+
+/** Where the value of an HTML attribute ends, when the link at `at` is that value inside its tag. */
+function attributeEnd(text: string, at: number): RegExp | null {
+  const quote = /\s(?:href|src)\s*=\s*(["']?)$/iu.exec(text.slice(Math.max(0, at - 20), at))?.[1];
+  if (quote === undefined) return null;
   const before = text.slice(Math.max(0, at - 1000), at);
   const tag = before.lastIndexOf('<');
-  return tag > before.lastIndexOf('>') && /^<[a-z]/iu.test(before.slice(tag));
+  if (tag <= before.lastIndexOf('>') || !/^<[a-z]/iu.test(before.slice(tag))) return null;
+  return quote === '"' ? /"/u : quote ? /'/u : bare;
 }
 
 // Each mark that can open right before a link, with the marks that close it.
 const closing = new Map([['<', '>'], ['"', '"'], ['“', '”"'], ['„', '“”"'], ['«', '»'], ['‹', '›'], ['`', '`']]);
 
 /** What stands right before a link and so tells where it ends. */
-type Fence = 'none' | 'closed' | 'markdown' | 'attribute';
+type Fence = 'none' | 'closed' | 'markdown' | RegExp;
 
 function fenceBefore(text: string, fenced: string, at: number): Fence {
-  if (inAttribute(text, at)) return 'attribute';
+  const attribute = attributeEnd(text, at);
+  if (attribute) return attribute;
   const close = closing.get(fenced.charAt(at - 1));
   const end = close && /[<>"“”„«»‹›`]/u.exec(fenced.slice(at))?.[0];
   // A Markdown title can stand in double quotes.
@@ -128,9 +140,10 @@ function fenceBefore(text: string, fenced: string, at: number): Fence {
  * with a file ending. Any other link ends at the first space.
  */
 function firstLink(text: string, marks: string, fence: Fence): string | null {
-  // An HTML attribute with no quotes ends at a space or at the end of its tag.
-  if (fence === 'attribute') {
-    const [value = ''] = text.split(/[\s>]/u, 1);
+  // The value of an HTML attribute ends at its quote. With no quotes it ends at a space or at the end of its tag.
+  if (fence instanceof RegExp) {
+    if (fence.source !== bare.source && !fence.test(text)) return firstLink(text, marks, 'none');
+    const value = (text.split(fence, 1)[0] ?? '').trimEnd();
     return URL.canParse(value) ? value : null;
   }
 
@@ -148,7 +161,7 @@ function firstLink(text: string, marks: string, fence: Fence): string | null {
   // Part of a host cut off by a space can be another site: "https://www.youtube .com", "https://example.co m/video".
   // A "#" after a space is a tag and not the rest of a host.
   if (/^https?:\/\/[^\s/?#]*(?:\s[\s\p{Cf}]*\.[a-z\d]|\s+[^\s/?#]*(?:[/?]\S|:\d)|\s+[^\s/?#]+(?:\/|#\S)|\s[^/?#]*\s[/?]\S)/iu.test(body)) return null;
-  const words = body.split(/(\s+)/u);
+  const words = (fence === 'none' ? body : whole).split(/(\s+)/u);
   const plain = withoutClosing(words[0] ?? '', marks);
   if (words.length > 1) {
     // "https://www. example.org" is a broken link, not a site named www.
@@ -158,7 +171,8 @@ function firstLink(text: string, marks: string, fence: Fence): string | null {
     for (let i = 0; namesFile && i < words.length; i += 2) {
       const word = withoutClosing(words[i] ?? '', marks);
       if (isFileName(word.split(/[?#]/u, 1)[0] ?? '')) {
-        const named = words.slice(0, i).join('') + word;
+        const certain = fence !== 'none' && i === words.length - 1;
+        const named = certain ? whole : words.slice(0, i).join('') + word;
         // "https://example.org/a example.net/b.zip" is two addresses and not one file name.
         if (holdsAddress(words.slice(1, i + 1).join(''))) return null;
         // Only the host can make it invalid, so a longer cut would fail too.
@@ -191,15 +205,16 @@ function closesMore(word: string, depth: Map<string, number>): boolean {
 
 /** Whether the words around the links hold another address, which must not be dropped in silence. */
 function holdsAddress(rest: string, links: ReadonlySet<string> = new Set()): boolean {
-  return rest.split(/[\s<>"“”„«»‹›`()[\]{}]+/u).some(part => {
-    const word = withoutClosing(part.replace(/^[*_~|'‘,;\p{Cf}]+/u, ''), '_~|').replace(/^\p{L}+:(?!\d|\/\/|\?)/u, '');
+  // A direction mark can stand between two words or inside an address.
+  return [rest, rest.replace(/\p{Cf}+/gu, ' '), rest.replace(/\p{Cf}+/gu, '')].some(text => text.split(/[\s<>"“”„«»‹›`()[\]{}]+/u).some(part => {
+    const word = withoutClosing(part.replace(/^[*_~|'‘’,;]+/u, ''), '_~|').replace(/^\p{L}+:(?!\d|\/\/|\?)/u, '');
     if (/^(?:[a-z][a-z\d+.-]*:\/\/|magnet:\?)\S/iu.test(word)) return true;
     const site = siteAddress.exec(word);
     const [path = ''] = word.split(/[?#]/u, 1);
     if (isFileName(path) && !path.includes('/')) return false;
     // The same address again, without its scheme, is no second one.
     return !!site && (!!site[1] || /^www\./iu.test(word)) && !links.has('https://' + word) && !links.has('http://' + word);
-  });
+  }));
 }
 
 const link = (url: string): Intent => ({ kind: 'link', url, host: safeHost(url) });
@@ -233,9 +248,11 @@ export function readOmnibox(raw: string, isDownload: (text: string) => boolean):
   for (const match of fenced.matchAll(linkStart)) {
     const front = match[0].slice(0, -(match[1] ?? '').length);
     // An address that carries a link, such as an archive page, is not the link it carries.
-    if (carriesAddress.test(front) && !inAttribute(text, match.index + front.length)) return { kind: 'badLink' };
+    if (carriesAddress.test(front) && !attributeEnd(text, match.index + front.length)) return { kind: 'badLink' };
     starts.push({ at: match.index + front.length, marks: /[([{*'‘_~|]*$/u.exec(front.slice(-8))?.[0].replace(/[([{]/gu, '').replace(/‘/gu, '’') ?? '' });
   }
+  // In HTML an "&" is written as "&amp;".
+  const html = starts.some(({ at }) => attributeEnd(text, at));
   const links = new Set<string>();
   const rest: string[] = [];
   let end = 0;
@@ -243,7 +260,7 @@ export function readOmnibox(raw: string, isDownload: (text: string) => boolean):
     const found = firstLink(fenced.slice(at, starts[i + 1]?.at), marks, fenceBefore(text, fenced, at));
     // With words around it, a link that holds another link could be two links.
     if (!found || /https?:/iu.test(found.slice(1))) return { kind: 'badLink' };
-    links.add(found);
+    links.add(html ? found.replace(/&(?:amp|#38|#x26);/giu, '&') : found);
     // The label of a Markdown link often repeats its address without the scheme.
     const before = fenced.slice(end, at);
     const label = `[${found.replace(/^https?:\/\//iu, '')}]<`;

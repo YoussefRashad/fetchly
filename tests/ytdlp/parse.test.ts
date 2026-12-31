@@ -264,8 +264,12 @@ describe('parseLine', () => {
     expect(parseLine('FETCHLY_FILE 720 D:\\Dl\\a.mp4\r')).toMatchObject({ path: 'D:\\Dl\\a.mp4' });
   });
 
-  it.each(['[Merger] Merging formats into "x.mp4"', '[ExtractAudio] Destination: x.mp3'])('sees %s as merging', (line) => {
-    expect(parseLine(line)).toEqual({ type: 'merging' });
+  it.each(['Merger', 'ExtractAudio', 'VideoRemuxer', 'Merger\r'])('sees the start of %j as merging', (step) => {
+    expect(parseLine(`FETCHLY_POST started ${step}`)).toEqual({ type: 'merging' });
+  });
+
+  it.each(['started MoveFiles', 'finished Merger', 'started', 'started Merger x'])('does not see %j as merging', (step) => {
+    expect(parseLine(`FETCHLY_POST ${step}`)).toEqual({ type: 'other' });
   });
 
   it('treats anything else as other', () => {

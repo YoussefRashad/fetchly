@@ -79,16 +79,20 @@ apply. `probing`, `downloading` and `merging` are active: they hold a queue slot
 - On start, resume, retry and auto-resume, `composeExtras` checks the [download folder](../integrations/yt-dlp.md#download-folders)
   before sign-in. It throws `ExtrasError(FOLDER_NOT_FIXED)` for an unfixed folder or a destination that cannot be
   distinguished from a work folder. If the folder passes, a missing one-shot sign-in after restart still fails the
-  job and keeps its partial data. The user can resend the link.
+  job and keeps its partial data. The user can resend the link. A job whose
+  [private folder](../persistence.md#private-download-folders) holds a complete file is published without this check.
 - If `extrasFor` throws, the queue moves the job `queued → probing → failed` and records the `ExtrasError` reason
   (or `could not start the download` for another exception). The queue skips the engine and automatic retries,
   frees the slot and preserves `attempts`. Manual Retry resets it to zero before this check. The
   [folder reason](../../.ai/context/error-contract.md#3-in-the-window) tells the user to add the link again and choose a folder.
 - Pause frees the slot only after the engine confirms the stop; otherwise the user is told the pause was not
-  confirmed and the job keeps its slot.
-- A finished file gets Mark-of-the-Web before the job shows as `done`. Media completion first checks the reported
-  folder, base name and extension. A mismatched parsed path fails with `finished without a file` before marking.
-  If the parser supplied no path, the engine tries the [folder scan](../integrations/yt-dlp.md#output-parsing).
+  confirmed and the job keeps its slot. If the tool ended but one of its processes may not have, the job becomes paused
+  and cut off, and Pause and Cancel answer with the cut-off message.
+- A finished file gets Mark-of-the-Web before the job shows as `done`. The engine may
+  finish under another name than the job had, because a name taken meanwhile becomes the next free one. The row then takes
+  that name, and a media row its base name when it is at most 200 characters.
+- A done row can carry a reason: the file is there, and the reason says what could not be saved with it (subtitles).
+- Remove of a failed row deletes its private folder, unless that holds a complete file that only lacks its final name.
 - Before completion or Remove with File, a reported or stored name must identify a listed regular file.
   Exact entries take priority. A case variant needs the same nonzero volume and file IDs on both spellings.
   Remove with File clears only the row for a missing name or unlisted alias. A link or directory in place of
@@ -110,7 +114,7 @@ confirms the processes are gone (`confirmStraysGone`, offered by the `cutOff` ba
 
 A queued download reserves its name even before the first byte exists. The queue compares folder spellings, resolved paths and filesystem identities, including a missing suffix below the nearest existing parent. This keeps a Windows junction from bypassing an existing file or playlist reservation.
 
-Older snapshots can already contain two jobs with overlapping destinations. Conflicting queued jobs stay paused. Resume, retry and disk deletion are refused while another job owns the same name. Cancelling a conflicting job stops its writer and removes its row without discarding the shared partial files. Remove the redundant row before resuming the remaining job.
+Older snapshots can already contain two jobs with overlapping destinations. Conflicting queued jobs stay paused. Resume, retry and disk deletion are refused while another job owns the same name. Cancelling a conflicting job stops its writer and removes its row. Its private folder is its own and is deleted. For a download without resume support the partial files stay. Remove the redundant row before resuming the remaining job.
 
 ## Every failure says why
 

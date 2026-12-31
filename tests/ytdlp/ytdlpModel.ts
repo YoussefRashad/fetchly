@@ -62,9 +62,10 @@ export function outputName(o: string, ext: string, env: Env): string {
   const protectedPairs = o.replaceAll('%%', '%' + sentinel + '%').replaceAll('$$', () => '$' + sentinel + '$');
   const template = expandPath(protectedPairs, env).replaceAll(sentinel, '');
   // A single scan keeps escaped percent signs and substituted defaults from becoming fields.
-  return template.replace(/%%|%\(ext\)s|%\(\w+\|([^)]*)\)s/gu, (field, fallback: string | undefined) => {
+  return template.replace(/%%|%\(ext\)s|%\(format_id\)\.100B|%\(\w+\|([^)]*)\)s/gu, (field, fallback: string | undefined) => {
     if (field === '%%') return '%';
     if (field === '%(ext)s') return ext;
+    if (field === '%(format_id).100B') return '22';
     return fallback ?? '';
   });
 }

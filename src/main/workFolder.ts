@@ -1,5 +1,6 @@
 import { lstatSync, mkdtempSync, readdirSync } from 'node:fs';
 import { join, win32 } from 'node:path';
+import { insidePrivateFolder } from './privateFolder';
 import { appFolderIdentity, folderIdentity, isFixedDir } from './reservedDir';
 
 const WORK_NAME = /^ytdlp-work-[A-Za-z0-9]{6}$/u;
@@ -50,7 +51,8 @@ export function isWorkFolder(
   fs: WorkFolderFs = { readdirSync, lstatSync, folderIdentity: appFolderIdentity },
   getWorkFolder?: () => string,
 ): boolean {
-  if (!isFixedDir(dir)) return true;
+  // A private folder of a download is deleted with it, so nothing else may be saved there.
+  if (!isFixedDir(dir) || insidePrivateFolder(dir)) return true;
   let names: string[];
   try {
     names = fs.readdirSync(dataDir);

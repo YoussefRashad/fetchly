@@ -53,6 +53,8 @@
 .omnibox-results [aria-selected='true'] .icon { color: var(--accent); }
 .omnibox-results [aria-disabled='true'] { cursor: default; }
 .omnibox-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* A long name loses its middle, so its ending stays in view. */
+.omnibox-name { display: flex; width: fit-content; max-width: 100%; }
 .omnibox-results small, .omnibox-results kbd { flex: none; max-width: 45%; font: inherit; font-size: .88rem; font-weight: 400; color: var(--muted); }
 .omnibox-results [aria-selected='true'] small, .omnibox-results [aria-selected='true'] kbd { color: var(--ink); }
 .omnibox-results kbd { padding: 0; border: 0; }

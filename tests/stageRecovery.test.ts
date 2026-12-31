@@ -196,6 +196,82 @@ describe('staged transfer recovery', () => {
     expect(readFileSync(target, 'utf8')).toBe('first');
   });
 
+  it('reviews a kept file whose last record could not be written, without a restart', async () => {
+    const { book, stage, file, data } = setup();
+    const locked = vi.spyOn(fs, 'renameSync').mockImplementationOnce(() => { throw Error('busy'); });
+    try {
+      expect(() => book.change('id', stage, 'complete')).toThrow();
+    } finally { locked.mockRestore(); }
+    expect(book.status()).toBe('available');
+    const prompt = vi.fn(async () => 'discard' as const);
+    await book.review(prompt);
+    expect(prompt).toHaveBeenCalledWith(expect.objectContaining({ complete: true, file }));
+    expect(existsSync(file)).toBe(false);
+    expect(book.status()).toBeUndefined();
+    expect(JSON.parse(readFileSync(join(data, 'stages.json'), 'utf8'))).toEqual({ version: 1, items: [] });
+  });
+
+  it('refuses a new stage while the journal cannot be written, then recovers without a restart', () => {
+    const { base, book, stage, open } = setup();
+    const dir = join(base, '.fetchly-abcdefghijklmnop');
+    mkdirSync(dir);
+    writeFileSync(join(dir, 'payload.part'), 'next');
+    const next = { dir, directory: lstatSync(dir, { bigint: true }), payload: lstatSync(join(dir, 'payload.part'), { bigint: true }) };
+    const locked = vi.spyOn(fs, 'renameSync').mockImplementation(() => { throw Error('busy'); });
+    try {
+      expect(() => book.change('next', next, 'started', 'other.mp4')).toThrow();
+      expect(book.status()).toBeUndefined();
+      expect(() => book.change('id', stage, 'complete')).toThrow();
+    } finally { locked.mockRestore(); }
+    book.change('next', next, 'started', 'other.mp4');
+    expect(book.status()).toBe('available');
+    const items = (JSON.parse(readFileSync(join(base, 'data', 'stages.json'), 'utf8')) as { items: { id: string; bytes: string | null }[] }).items;
+    // The completion recorded during the failure is written with the next change.
+    expect(items.map(({ id, bytes }) => [id, bytes])).toEqual([['id', '5'], ['next', null]]);
+    const after = open();
+    after.ready(true);
+    expect(after.status()).toBe('available');
+  });
+
+  it('offers a kept file as a partial when the app restarts before its completion is saved', async () => {
+    const { book, stage, open } = setup();
+    const locked = vi.spyOn(fs, 'renameSync').mockImplementationOnce(() => { throw Error('busy'); });
+    try {
+      expect(() => book.change('id', stage, 'complete')).toThrow();
+    } finally { locked.mockRestore(); }
+    const next = open();
+    next.ready(true);
+    const prompt = vi.fn(async () => 'later' as const);
+    await next.review(prompt);
+    expect(prompt).toHaveBeenCalledWith(expect.objectContaining({ complete: false }));
+  });
+
+  it('tells the window when the first attempt makes recovery unavailable', () => {
+    const { data, stage } = setup();
+    writeFileSync(join(data, 'stages.json'), JSON.stringify({ version: 1, items: [] }));
+    const seen: unknown[] = [];
+    const book = stageRecovery(data, () => seen.push(book.status()));
+    book.ready(false);
+    expect(book.status()).toBeUndefined();
+    book.change('id', stage, 'started', 'movie.mp4');
+    expect(seen).toEqual(['unavailable']);
+  });
+
+  it('keeps a saved attempt when the window cannot be told', async () => {
+    const { data, file, stage } = setup();
+    writeFileSync(join(data, 'stages.json'), JSON.stringify({ version: 1, items: [] }));
+    const book = stageRecovery(data, () => { throw new Error('window gone'); });
+    book.ready(false);
+    book.change('id', stage, 'started', 'movie.mp4');
+    book.change('id', stage, 'recover');
+    book.ready(true);
+    expect(book.status()).toBe('available');
+    await book.review(async () => 'discard');
+    expect(existsSync(file)).toBe(false);
+    book.ready(true);
+    expect(book.status()).toBeUndefined();
+  });
+
   it('leaves malformed journals and payloads untouched', async () => {
     const { data, file, open, stage } = setup();
     const path = join(data, 'stages.json');
