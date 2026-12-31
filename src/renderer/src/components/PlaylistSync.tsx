@@ -1,4 +1,4 @@
-import { createContext, useContext, useRef, useState, useSyncExternalStore } from 'react';
+import { createContext, useContext, useLayoutEffect, useRef, useState, useSyncExternalStore, type RefObject } from 'react';
 import type { Group, PlaylistEntry } from '../../../shared/types';
 import { playlistId, playlistLink, playlistStore } from '../model/playlistSync';
 import { S } from '../strings';
@@ -23,44 +23,44 @@ export function SavePlaylist({ id, entries }: { id: string; entries: PlaylistEnt
   </div>;
 }
 
-interface Props {
-  disabled: boolean;
-  blocked(value: string): boolean;
-  check(value: string): void;
+/** Whether Saved playlists has something to show: a list, or saved data that cannot be read. */
+export function hasSavedPlaylists(): boolean {
+  const { lists, issue } = savedPlaylists.read();
+  return lists.length > 0 || issue === 'corrupt';
 }
 
-export function SavedPlaylists({ disabled, blocked, check }: Props) {
+interface Props {
+  /** The Tools button, which gets the focus back. */
+  opener: RefObject<HTMLButtonElement | null>;
+  blocked(value: string): boolean;
+  check(value: string): void;
+  onClose(): void;
+}
+
+export function SavedPlaylists({ opener, blocked, check, onClose }: Props) {
   const t = S.playlistSync;
   const { lists, issue } = useSyncExternalStore(savedPlaylists.subscribe, savedPlaylists.read);
   const groups = useContext(PlaylistGroups);
-  const [open, setOpen] = useState(false);
   const [chosen, choose] = useState('');
   const [confirm, setConfirm] = useState(false);
-  const trigger = useRef<HTMLButtonElement>(null);
+  const panel = useRef<HTMLElement>(null);
   const selected = lists.find(list => list.id === chosen) ?? lists[0];
   const corrupt = issue === 'corrupt';
-  if (!selected && !corrupt) return null;
+  useLayoutEffect(() => { panel.current?.querySelector<HTMLElement>('select, button')?.focus(); }, []);
 
   function close() {
-    setOpen(false);
-    setConfirm(false);
+    opener.current?.focus();
+    onClose();
   }
 
-  return <div className="sync-picker" onBlur={event => {
-    if (!event.currentTarget.contains(event.relatedTarget)) close();
+  return <section className="sync-panel" ref={panel} aria-label={t.saved} onBlur={event => {
+    if (!event.currentTarget.contains(event.relatedTarget)) onClose();
   }} onKeyDown={event => {
-    if (!open || event.key !== 'Escape') return;
+    if (event.key !== 'Escape') return;
     event.preventDefault();
     event.stopPropagation();
     close();
-    trigger.current?.focus();
   }}>
-    <button type="button" data-sync="saved" ref={trigger} aria-expanded={open} title={t.saved}
-      disabled={disabled} aria-label={t.saved} onClick={() => open ? close() : setOpen(true)}>
-      <Icon name="stack" />
-      <span>{t.saved}</span>
-    </button>
-    {open && !disabled && <section className="sync-panel" aria-label={t.saved}>
       {selected && <>
         <select aria-label={t.saved} value={selected.id}
           onChange={event => { choose(event.target.value); setConfirm(false); }}>
@@ -82,13 +82,9 @@ export function SavedPlaylists({ disabled, blocked, check }: Props) {
         if (selected) savedPlaylists.forget(selected.id);
         else savedPlaylists.reset();
         setConfirm(false);
-        if (!savedPlaylists.read().lists.length && !savedPlaylists.read().issue) {
-          close();
-          trigger.current?.closest('form')?.querySelector('input')?.focus();
-        } else trigger.current?.focus();
+        if (!savedPlaylists.read().lists.length && !savedPlaylists.read().issue) close();
       }}>{confirm ? t.confirm : corrupt ? t.reset : t.forget}</button>
-    </section>}
-  </div>;
+  </section>;
 }
 
 export function SyncNotice() {

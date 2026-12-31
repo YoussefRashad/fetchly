@@ -37,6 +37,10 @@ async function switchLanguage(page, language) {
 
 async function probeRace(page, language, outcome) {
   const input = link(page);
+  await page.evaluate(() => {
+    window.fixture.stopped = [];
+    window.fetchly.cancelProbe = async id => { window.fixture.stopped.push(id); return { ok: true, value: null }; };
+  });
   await input.fill(A);
   await input.press('Enter');
   assert.ok(await submit(page).isDisabled());
@@ -56,7 +60,10 @@ async function probeRace(page, language, outcome) {
   });
   await render(page);
   assert.deepEqual(await page.evaluate(() => window.fixture.probes), [A]);
-  if (['success', 'language', 'unchanged', 'edited back'].includes(outcome)) {
+  // Typing ends the check of the old link. It used to go on and open its window over the new text.
+  const typed = outcome !== 'unchanged' && outcome !== 'current rejection';
+  assert.equal(await page.evaluate(() => window.fixture.stopped.length), typed ? 1 : 0);
+  if (outcome === 'unchanged') {
     const dialog = page.getByRole('dialog');
     await dialog.getByText(media.title).waitFor();
     assert.deepEqual(await page.evaluate(() => window.fixture.adds), []);

@@ -10,6 +10,7 @@ import type { Filter } from './format';
 import { playerEN } from './miniPlayerStrings';
 import { dockEN } from './dockStrings';
 import { pasteEN } from './pasteStrings';
+import { omniboxEN } from './omniboxStrings';
 import { AR } from './strings.ar';
 
 /** One line of the install screen: a tool and what it does. */
@@ -24,7 +25,7 @@ export const EN = {
   ...playlistSyncEn,
   studio: studioEn,
   insights: insightsEN,
-  commands: { title: 'Commands', search: 'Search for an action', empty: 'No actions found', move: 'Navigate', link: 'Enter a link' },
+  omnibox: omniboxEN,
   mediaTools: mediaEN,
   player: playerEN, dock: dockEN, paste: pasteEN,
   dockSaveBusy: 'Settings are being saved. Try again shortly.',
@@ -37,7 +38,7 @@ export const EN = {
   motion: 'Motion effects', osMotion: 'Motion disabled by your system',
   sound: 'Sound effects', retrySound: 'Sound unavailable. Try again.',
   globalSpeed: 'Total speed',
-  urlPlaceholder: 'Paste a video, playlist or file link',
+  urlPlaceholder: 'Paste a link, or search downloads and tools',
   add: 'Add',
   preferredQuality: 'Preferred quality',
   checkingFormats: 'Looking for video formats…',

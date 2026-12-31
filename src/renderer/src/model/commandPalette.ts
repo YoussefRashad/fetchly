@@ -3,11 +3,11 @@ type Shortcut = {
   metaKey: boolean; defaultPrevented: boolean; repeat: boolean; isComposing: boolean;
 };
 
-export function isCommandKey(e: Shortcut, library: boolean): boolean {
+export function isCommandKey(e: Shortcut): boolean {
   const key = e.key.toLowerCase();
   const isK = key === 'k' || (!/^[a-z]$/.test(key) && e.code === 'KeyK');
   return e.ctrlKey && !e.metaKey && !e.altKey && !e.repeat && !e.defaultPrevented && !e.isComposing
-    && (!library || e.shiftKey) && isK;
+    && isK;
 }
 
 const sameLetter: Record<string, string> = { 'ى': 'ي', 'ی': 'ي', 'ة': 'ه', 'ٱ': 'ا' };

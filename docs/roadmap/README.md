@@ -25,7 +25,7 @@ Living feature index · Local preview status · No release commitment
 | Download Scheduler | Schedule transfer windows and speed limits by local time. | Handle sleep, clock changes and manual pauses without unexpected resumes. |
 | Floating Mini Player | Keep one transfer's progress, speed and controls visible while working. | [Follow in Dock](../manual-checklist-smart-paste-dock.md#follow-in-dock-local-preview) is available in the local preview. The [local player](../releases/mini-player.md) now plays completed videos in the expanded window. |
 | Video Clipping | Select a time range on a timeline and preview the output duration. | Test precision and temporary disk usage on supported unprotected media. |
-| [Command Palette](../manual-checklist-command-palette.md) | Use Ctrl+Shift+K in all main views or Ctrl+K outside Library to find actions in English or Arabic. | Match visible control availability and preserve confirmations for destructive actions. |
+| [One field](../manual-checklist-command-palette.md) | Use Ctrl+K in any main view to paste a link or find a download, tool or setting in English or Arabic. | Match visible control availability and preserve confirmations for destructive actions. |
 | [Download Insights](../manual-checklist-insights.md) | Inspect the last minute of speed, queue progress and estimated space. | Explain estimates, bound local retention and avoid recording URLs. |
 | [Sound Packs](../manual-checklist-studio.md) | Preview and choose a set of short transfer cues. | Keep sound opt-in, respect mute and avoid overlapping cues. |
 | [Themes Studio](../manual-checklist-studio.md) | Customize colors, background and the transfer visualizer. | Preserve contrast, readable RTL layouts and reduced motion with a reset action. |

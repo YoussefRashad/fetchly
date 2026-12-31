@@ -14,6 +14,8 @@ interface Props {
   invalidateProbe(): void;
   openAdding(next: { url: string; probe: ProbeResult; handoffId: null; batchId?: string; retry?: AddRequest }): void;
   onInspect(): Promise<boolean>;
+  /** At least one file was added, so the list must show it. */
+  onAdded(): void;
 }
 
 type Parsed = Extract<ParsedPaste, { ok: true }>;
@@ -35,7 +37,7 @@ function useInspection(read: Props['onInspect']) {
   return { state, inspect, reset };
 }
 
-export function usePasteBatch({ snapshot, toolsStarting, onProbeStart, onProbeEnd, invalidateProbe, openAdding, onInspect }: Props) {
+export function usePasteBatch({ snapshot, toolsStarting, onProbeStart, onProbeEnd, invalidateProbe, openAdding, onInspect, onAdded }: Props) {
   const generation = useRef(0);
   const current = useRef<Batch | null>(null);
   const [batch, setBatch] = useState<Batch | null>(null);
@@ -165,6 +167,7 @@ export function usePasteBatch({ snapshot, toolsStarting, onProbeStart, onProbeEn
     });
     const live = current.current;
     if (live?.files?.phase !== 'adding') return;
+    if (result.rows.some((row, i) => row.status === 'added' && state.rows[i]?.status !== 'added')) onAdded();
     if (result.rows.every(row => ['added', 'repeat', 'invalid'].includes(row.status))) {
       setEdit(undefined);
       inspection.reset();

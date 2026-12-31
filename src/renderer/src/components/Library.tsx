@@ -1,6 +1,5 @@
-import { useContext, useEffect, useRef, useState } from 'react';
+import { useContext, useState } from 'react';
 import type { Snapshot } from '../../../shared/types';
-import { isCommandKey } from '../model/commandPalette';
 import { RAIL_ENTRIES } from '../frame';
 import { allowedVerbs, filterCounts, formatSpeed, matchesFilter, type Filter } from '../format';
 import { canEdit, libraryJobs } from '../model/mediaTools';
@@ -32,7 +31,6 @@ export function Library({ snapshot, filter, onFilter, onError, add, resume, draf
   const open = useContext(MediaContext);
   const t = S.mediaTools;
   const [search, setSearch] = useState('');
-  const input = useRef<HTMLInputElement>(null);
   const [sending, setSending] = useState(false);
   const jobs = libraryJobs(snapshot.jobs, search);
   const counts = filterCounts(jobs);
@@ -53,18 +51,6 @@ export function Library({ snapshot, filter, onFilter, onError, add, resume, draf
       }
     } finally { setSending(false); }
   }
-  useEffect(() => {
-    if (modal) return;
-    function key(e: KeyboardEvent) {
-      if (!e.shiftKey && isCommandKey(e, false)) {
-        e.preventDefault();
-        input.current?.focus();
-        input.current?.select();
-      }
-    }
-    document.addEventListener('keydown', key);
-    return () => document.removeEventListener('keydown', key);
-  }, [modal]);
 
   return <div className="library">
     <aside aria-label={t.library}>
@@ -87,8 +73,8 @@ export function Library({ snapshot, filter, onFilter, onError, add, resume, draf
     </aside>
     <section className="library-main">
       <header>
-        <label><input ref={input} dir={search ? 'auto' : undefined} type="search" aria-label={t.search} placeholder={t.search} value={search}
-          aria-keyshortcuts="Control+k" onChange={e => setSearch(e.target.value)} /><kbd>Ctrl K</kbd></label>
+        <label><input dir={search ? 'auto' : undefined} type="search" aria-label={t.search} placeholder={t.search} value={search}
+          onChange={e => setSearch(e.target.value)} /></label>
         <button type="button" className="primary" data-tool="batch" onClick={add}>
           <Icon name="plus" size={16} />{resume ? t.resume : t.add}</button>
       </header>

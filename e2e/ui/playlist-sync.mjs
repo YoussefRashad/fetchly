@@ -16,6 +16,19 @@ const next = { ...first, title: 'Updated playlist', entries: [
 const sheet = page => page.locator('.dialog.sheet');
 const input = page => page.locator('.urlbar input');
 const control = (page, name) => page.locator('[data-sync="' + name + '"]');
+// Saved playlists live in the Tools menu, and the item is there only while something is saved.
+const openSaved = async page => {
+  await page.locator('[data-control=tools]').click();
+  await page.locator('[data-menu-action=saved]').click();
+  await page.locator('.sync-panel').waitFor();
+};
+const savedItem = async (page, count) => {
+  await page.locator('[data-control=tools]').click();
+  await page.locator('.file-menu').waitFor();
+  assert.equal(await page.locator('[data-menu-action=saved]').count(), count);
+  await page.keyboard.press('Escape');
+  await page.locator('.file-menu').waitFor({ state: 'detached' });
+};
 const adds = page => page.evaluate(() => window.fixture.adds);
 
 async function ready(page, probe) {
@@ -31,11 +44,11 @@ async function save(page) {
   await control(page, 'save').click();
   await page.keyboard.press('Escape');
   await sheet(page).waitFor({ state: 'detached' });
-  await control(page, 'saved').waitFor();
+  await savedItem(page, 1);
 }
 
 async function start(page) {
-  await control(page, 'saved').click();
+  await openSaved(page);
   await control(page, 'check').click();
   await page.locator('.probe-preview').waitFor();
 }
@@ -81,10 +94,10 @@ export async function playlistSync(check) {
       await ready(page, next);
       assert.deepEqual(await rows.locator('.num').allTextContents(), ['6']);
       await page.keyboard.press('Escape');
-      await control(page, 'saved').click();
+      await openSaved(page);
       await control(page, 'forget').click();
       await control(page, 'confirm').click();
-      await control(page, 'saved').waitFor({ state: 'detached' });
+      await savedItem(page, 0);
       assert.equal((await adds(page)).length, 1);
     });
     await run('Saved playlist · cancel, bad result, queue update and no new items', async page => {
@@ -112,7 +125,7 @@ export async function playlistSync(check) {
       await page.evaluate(() => { window.fixture.addFailure = 'reject'; });
       await sheet(page).locator('.primary').click();
       await page.locator('[data-paste="inspect"]').waitFor();
-      await control(page, 'saved').click();
+      await openSaved(page);
       assert.equal(await control(page, 'check').isDisabled(), true);
       await page.keyboard.press('Escape');
       const variant = list + '&si=shared';
@@ -120,7 +133,10 @@ export async function playlistSync(check) {
       await input(page).fill(variant);
       assert.equal(await page.locator('.urlbar button[type=submit]').isDisabled(), true);
       await page.keyboard.press('Control+k');
+      await page.keyboard.type('smart paste');
       await page.locator('[data-command=review]').click();
+      // The link comes back once the search that was typed over it is done.
+      assert.equal(await input(page).inputValue(), variant);
       await page.locator('.paste-review textarea').fill([variant, other].join('\n'));
       await page.locator('[data-paste=apply]').click();
       const held = page.locator('.paste-row[data-line="1"] input');

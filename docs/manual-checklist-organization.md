@@ -12,7 +12,7 @@ Local working-tree preview. Test with generated data and a disposable profile. T
 6. In a disposable directory, use a new folder named `100% $HOME %TEMP%` in the default, Smart Folder and Add fields. Save, restart and verify the literal spelling. Check names and file hashes for direct, media and playlist jobs. No variable expansion is expected. The sequence `${` must still block confirmation with an accessible explanation. Verify recovery after correction.
 7. Create a playlist with a dollar sign and percent sign in its title. Verify the literal child directory, existing group paths and the displayed destination. For a title containing `${`, verify `_{` in the suggested child. Never rename existing groups.
 
-Check the sidebar separately. Open Smart folders directly from the command palette.
+Check the sidebar separately. Open Smart folders directly from the field at the top (Ctrl+K).
 Keyboard focus and the current item must both indicate Smart folders. Scroll to the top and then to
 the end of the Settings body. Appearance and Browser should become current in that order.
 

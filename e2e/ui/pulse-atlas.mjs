@@ -35,11 +35,11 @@ import { actionHints } from './action-hints.mjs';
 import { insights } from './insights.mjs';
 import { registerStudio } from './studio.mjs';
 import { playlistSync } from './playlist-sync.mjs';
-import { commandPalette } from './command-palette.mjs';
+import { omnibox } from './omnibox.mjs';
 import { density } from './density.mjs';
 
 const cases = new Map([
-  ['studio', registerStudio], ['playlist-sync', playlistSync], ['commands', commandPalette], ['insights', insights],
+  ['studio', registerStudio], ['playlist-sync', playlistSync], ['omnibox', omnibox], ['insights', insights],
   ['mini-player', miniPlayer],
   ['dashboard', dashboard], ['file-menu', fileMenu], ['action-hints', actionHints],
   ['organize', organize], ['qa-add', qaAdd], ['qa-queue', qaQueue], ['qa-settings', qaSettings],

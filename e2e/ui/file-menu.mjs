@@ -81,7 +81,9 @@ export async function fileMenu(check) {
         await fits(page);
         await page.setViewportSize({ width: 680, height: 420 });
         await fits(page);
-        await page.locator('.urlbar input').click();
+        // The menu may cover the middle of the field at this size, so click its first letters.
+        const field = await page.locator('.urlbar input').boundingBox();
+        await page.locator('.urlbar input').click({ position: { x: language === 'ar' ? field.width - 6 : 6, y: field.height / 2 } });
         await menu(page).waitFor({ state: 'detached' });
         assert.ok(await focused(page.locator('.urlbar input')));
         assert.deepEqual(await commands(page), []);

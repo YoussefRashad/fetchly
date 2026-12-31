@@ -1,18 +1,22 @@
 import type { ListItem } from '../rows';
 import { fold } from './commandPalette';
 
+/** Whether some names hold every word of a query between them. A blank query matches everything. */
+export function nameMatcher(query: string): (...names: (string | null)[]) => boolean {
+  const words = fold(query).split(/\s+/u);
+  return (...names) => {
+    const text = fold(names.join('\n'));
+    return words.every(word => text.includes(word));
+  };
+}
+
 /**
  * The items whose title, file name or playlist title holds every word of the query, in the order they came in.
  * A playlist keeps its place and shows only the items that match. Links, folders and login data are never searched.
  */
 export function searchItems(items: ListItem[], query: string): ListItem[] {
-  const phrase = fold(query);
-  if (!phrase) return items;
-  const words = phrase.split(/\s+/u);
-  const matches = (...names: (string | null)[]) => {
-    const text = fold(names.join('\n'));
-    return words.every(word => text.includes(word));
-  };
+  if (!fold(query)) return items;
+  const matches = nameMatcher(query);
   const found: ListItem[] = [];
   for (const item of items) {
     if (item.kind === 'job') {

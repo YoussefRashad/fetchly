@@ -250,7 +250,7 @@ describe('no glyph is used as an icon any more', () => {
         'components/JobList.tsx',
         'components/JobRow.tsx',
         'components/SettingsDialog.tsx',
-        'components/UrlBar.tsx',
+        'components/Omnibox.tsx',
       ]),
     );
   });

@@ -81,7 +81,7 @@ describe('the files that show an error', () => {
   it('the scan finds the components and banners.ts (it cannot pass by scanning nothing)', () => {
     expect(files).toContain('banners.ts');
     expect(files).toContain('App.tsx');
-    for (const name of ['UrlBar', 'AddDialog', 'JobRow', 'GroupRow', 'JobList', 'InstallScreen', 'SettingsDialog']) {
+    for (const name of ['Omnibox', 'AddDialog', 'JobRow', 'GroupRow', 'JobList', 'InstallScreen', 'SettingsDialog']) {
       expect(files, name).toContain(`components/${name}.tsx`);
     }
     expect(files.length).toBeGreaterThanOrEqual(9);
