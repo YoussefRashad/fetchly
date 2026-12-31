@@ -24,7 +24,7 @@ a stream, cookies may appear on ffmpeg's command line. File lifetime and cleanup
 |---|---|---|
 | Link probe (`probeArgs`) | `-J --flat-playlist --no-warnings [--cookies <path>] --ignore-config [--no-cache-dir] [--add-headers Referer:<r>] [--add-headers User-Agent:<ua>] -- <url>`, run with `spawn`, 64 MiB stdout cap | 30 s; on "unsupported site" or a generic direct link, falls back to an HTTP Range probe (20 s) |
 | Height probe (`heightProbeArgs`) | `-J --no-playlist --no-warnings [--cookies <path>] --ignore-config [--no-cache-dir] [--add-headers Referer:<r>] [--add-headers User-Agent:<ua>] -- <url>`, before a Best download with no known height. Both probes pass `--ignore-config` exactly once, with or without a cookie file. | 30 s |
-| Download (`downloadArgs`) | `--no-playlist --newline --progress --no-warnings --continue --no-overwrites --encoding utf-8 --retries 3`, `--ffmpeg-location`, `-o <literal private folder>\media.%(ext)s`, with `inFolder` concatenating the folder and `media` and `literalTemplate` escaping the result, a `FETCHLY_PROGRESS` progress template, a `FETCHLY_POST` postprocess template, `--print after_move:FETCHLY_FILE ...`, format and merge flags, optional subtitles and `--limit-rate`, `--ignore-config` on every download, then the optional `--add-headers Referer:<r>` and `--add-headers User-Agent:<ua>` elements, then `-- <url>` | none (stopped by the user or the queue) |
+| Download (`downloadArgs`) | `--no-playlist --newline --progress --no-warnings --continue --no-overwrites --encoding utf-8 --retries 3`, `--ffmpeg-location`, `-o <literal private folder>\media.f%(format_id).100B.%(ext)s`, with `inFolder` concatenating the folder and `media` and `literalTemplate` escaping the result, a `FETCHLY_PROGRESS` progress template, a `FETCHLY_POST` postprocess template, `--print after_move:FETCHLY_FILE ...`, format and merge flags, optional subtitles and `--limit-rate`, `--ignore-config` on every download, then the optional `--add-headers Referer:<r>` and `--add-headers User-Agent:<ua>` elements, then `-- <url>` | none (stopped by the user or the queue) |
 
 **Desktop link checks.** For a single public YouTube URL accepted by
 `src/shared/youtube.ts`, the desktop metadata probe adds
@@ -135,12 +135,15 @@ its quiet mode. Fetchly requests UTF-8 so Windows preserves Arabic names in the 
 
 ffmpeg writes MP3, M4A and MP4 straight to the name of the finished file, and yt-dlp takes such a file for a finished one. An
 interrupted conversion would so end as a cut file reported done (measured: 287 of 900 seconds for an MP3). Before each launch
-Fetchly therefore deletes every plain `media.mp3`, `media.m4a` and `media.mp4` and every `media.temp.*` and `media.orig.*`. If one was
-in fact a complete source, it is downloaded again. When a delete fails, for example because a converter still runs, no yt-dlp
+Fetchly therefore deletes every `media.f<ID>.mp3`, `.m4a` and `.mp4` and every `.temp.` and `.orig.` file. The halves of a merge
+(`media.f137+140.f137.mp4`) are complete and stay. If a deleted file was in fact a complete source, it is downloaded again. When a delete fails, for example because a converter still runs, no yt-dlp
 starts and the attempt is retried.
 
+The format ID is part of every private name. Without it yt-dlp continued a partial file of one format with the data of another
+after a changed quality: exit 0, the right size and a video that does not play (reproduced with yt-dlp 2026.12.12).
+
 On exit 0 the `after_move` path counts only if its folder is the private folder and it names a listed media file, a known original
-type or `unknown_video`. Without a report, the only finished media file counts; none or two end the job with `finished without a
+type or `unknown_video`. Without a report, the only finished media file counts; none or two, also of two formats, end the job with `finished without a
 file`, without a retry. A media file must not be empty. The files are recorded in `ready.json` and published: the video first, then
 its subtitles with the same stem. A subtitle that cannot be saved is retried with the job. After the last retry the job is done
 and its row says that subtitles could not be saved.

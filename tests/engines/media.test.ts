@@ -300,7 +300,7 @@ describe('MediaEngine', () => {
       retryable: true,
       reason: 'unable to download video data: HTTP Error 503',
     });
-    expect(readdirSync(privateFolder(job))).toEqual(['media.mp4.part']);
+    expect(readdirSync(privateFolder(job))).toEqual(['media.f22.mp4.part']);
     expect(existsSync(join(dir, 'Clip.mp4.part'))).toBe(false);
   });
 
@@ -324,7 +324,7 @@ describe('MediaEngine', () => {
     await sleep(200);
     expect(events.length).toBe(seen); // the process is gone: no more progress
     expect(ended()).toBeUndefined();
-    expect(readdirSync(privateFolder(job))).toEqual(['media.mp4.part']);
+    expect(readdirSync(privateFolder(job))).toEqual(['media.f22.mp4.part']);
   });
 
   it('can start the same job again after a stop', async () => {
@@ -345,7 +345,7 @@ describe('MediaEngine', () => {
     for (const name of others) writeFileSync(join(dir, name), 'not ours');
     const job = start('hang');
     await waitFor(() => events.some((e) => e.type === 'progress'));
-    writeFileSync(join(privateFolder(job), 'media.f137.mp4'), 'stream');
+    writeFileSync(join(privateFolder(job), 'media.f137+140.f137.mp4'), 'stream');
     await engine.discard(job);
     expect(readdirSync(dir).sort()).toEqual([...others].sort());
     expect(ended()).toBeUndefined();
@@ -368,8 +368,8 @@ describe('MediaEngine', () => {
   it('treats a clean exit as done when the private folder already holds the finished file', async () => {
     const job = makeJob({ dir, baseName: 'Clip' });
     mkdirSync(privateFolder(job));
-    writeFileSync(join(privateFolder(job), 'media.mkv'), 'already downloaded');
-    writeFileSync(join(privateFolder(job), 'media.en.vtt'), 'subtitles');
+    writeFileSync(join(privateFolder(job), 'media.f22.mkv'), 'already downloaded');
+    writeFileSync(join(privateFolder(job), 'media.f22.en.vtt'), 'subtitles');
     start('nofile', job);
     expect(await waitFor(ended)).toMatchObject({ type: 'done', fileName: 'Clip.mkv', actualHeight: null });
     expect(readFileSync(join(dir, 'Clip.en.vtt'), 'utf8')).toBe('subtitles');
@@ -996,7 +996,7 @@ describe('MediaEngine stop and discard', () => {
     const job = start('hang');
     await waitFor(() => events.some((e) => e.type === 'progress'));
     await expect(engine.discard(job)).rejects.toThrow(UNCONFIRMED);
-    expect(readdirSync(privateFolder(job))).toEqual(['media.mp4.part']);
+    expect(readdirSync(privateFolder(job))).toEqual(['media.f22.mp4.part']);
     killWorks = true;
     await expect(engine.discard(job)).resolves.toBeUndefined();
     expect(existsSync(privateFolder(job))).toBe(false);
@@ -1172,7 +1172,7 @@ describe('MediaEngine headers (A3)', () => {
     engine.start(job, withExtras(extrasOf(REFERER, null)));
     await waitFor(() => lines().length >= seen + 1);
     await engine.stop(job.id);
-    process.env['FAKE_YTDLP'] = 'ok';
+    // It hangs too: a run that ends by itself while the spec stops it reports its own result, and the stop fails.
     engine.start(job, withExtras(extrasOf(null, UA)));
     await waitFor(() => lines().length >= seen + 2);
     expect(headerValues(lines()[seen] ?? [])).toEqual([`Referer:${REFERER}`]);
@@ -1386,7 +1386,7 @@ describe('C24-C28 one-shot media and plain-file runs', () => {
       const runs = lines();
       expect(runs).toHaveLength(1);
       const template = valueOf(lastLine(runs), '-o');
-      const name = kind === 'media' ? 'media.%(ext)s' : 'payload.bin';
+      const name = kind === 'media' ? 'media.f%(format_id).100B.%(ext)s' : 'payload.bin';
       const folder = privateFolder(job);
       expect(win32.dirname(folder)).toBe(expectedDir);
       expect(template?.startsWith('%(fetchly_nothing|)s%(fetchly_nothing|)s')).toBe(true);

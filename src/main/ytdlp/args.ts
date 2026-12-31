@@ -141,7 +141,10 @@ export function inFolder(dir: string, name: string): string {
   return dir.endsWith('\\') || dir.endsWith('/') ? dir + name : dir + '\\' + name;
 }
 
-/** Downloads under the literal folder and base name, with the extension selected by yt-dlp. */
+/**
+ * Downloads under the literal folder and base name, with the format and the extension selected by yt-dlp. The format
+ * is part of the name because yt-dlp continues any partial file of the same name, also one of another format.
+ */
 export function downloadArgs(o: DownloadOptions): string[] {
   const args = [
     '--no-playlist',
@@ -158,7 +161,7 @@ export function downloadArgs(o: DownloadOptions): string[] {
     '--ffmpeg-location',
     o.ffmpegPath,
     '-o',
-    `${literalTemplate(inFolder(o.dir, o.baseName))}.%(ext)s`,
+    `${literalTemplate(inFolder(o.dir, o.baseName))}.f%(format_id).100B.%(ext)s`,
     '--progress-template',
     PROGRESS_TEMPLATE,
     '--progress-template',

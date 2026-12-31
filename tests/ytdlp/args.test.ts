@@ -158,7 +158,7 @@ describe('builder output templates', () => {
     const expected = '%(fetchly_nothing|)s%(fetchly_nothing|)s' + expectedPath;
     const media = build({ kind: 'best' }, { dir, baseName: 'Clip' });
     const plain = plainFileArgs({ url: URL, dir, fileName: 'Clip', cookieFile: 'temporary path', headers: null, rateLimitBytes: null });
-    expect(valueOf(media, '-o')).toBe(expected + '.%(ext)s');
+    expect(valueOf(media, '-o')).toBe(expected + '.f%(format_id).100B.%(ext)s');
     expect(valueOf(plain, '-o')).toBe(expected);
   });
 
@@ -171,7 +171,7 @@ describe('builder output templates', () => {
         const template = valueOf(args, '-o');
         if (template === undefined) throw new Error(builder + ' omitted -o for ' + name);
         const path = inFolder(dir, name);
-        expect(outputName(template, media ? 'mp4' : 'zip', roundTripEnv), path).toBe(media ? path + '.mp4' : path);
+        expect(outputName(template, media ? 'mp4' : 'zip', roundTripEnv), path).toBe(media ? path + '.f22.mp4' : path);
       }
     }
   });
@@ -281,7 +281,7 @@ describe('downloadArgs options', () => {
   it('FR17.3 requests UTF-8 for after_move paths on Windows even on a legacy output code page', () => {
     const args = build({ kind: 'best' }, { baseName: 'اختبار اسم الملف' });
     expect(valueOf(args, '--encoding')).toBe('utf-8');
-    expect(valueOf(args, '-o')).toBe(literalTemplate('D:\\Dl\\اختبار اسم الملف') + '.%(ext)s');
+    expect(valueOf(args, '-o')).toBe(literalTemplate('D:\\Dl\\اختبار اسم الملف') + '.f%(format_id).100B.%(ext)s');
   });
 
   const args = build({ kind: 'best' });
@@ -295,12 +295,12 @@ describe('downloadArgs options', () => {
 
   it('writes into the folder under the given base name', () => {
     expect(args).not.toContain('-P');
-    expect(valueOf(args, '-o')).toBe("%(fetchly_nothing|)s%(fetchly_nothing|)sD:\\Dl\\03 - Intro.%(ext)s");
+    expect(valueOf(args, '-o')).toBe("%(fetchly_nothing|)s%(fetchly_nothing|)sD:\\Dl\\03 - Intro.f%(format_id).100B.%(ext)s");
     expect(valueOf(args, '--ffmpeg-location')).toBe('C:\\bin\\ffmpeg.exe');
   });
 
   it('escapes percent signs of the title in the output template', () => {
-    expect(valueOf(build({ kind: 'best' }, { baseName: "100% real" }), '-o')).toBe("%(fetchly_nothing|)s%(fetchly_nothing|)sD:\\Dl\\100%% real.%(ext)s");
+    expect(valueOf(build({ kind: 'best' }, { baseName: "100% real" }), '-o')).toBe("%(fetchly_nothing|)s%(fetchly_nothing|)sD:\\Dl\\100%% real.f%(format_id).100B.%(ext)s");
   });
 
   it('asks for machine-readable progress and the final path', () => {

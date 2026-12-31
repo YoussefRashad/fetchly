@@ -8,7 +8,7 @@ import type { AddRequest, Group, GroupVerb, Job, JobVerb, Result, Settings, Snap
 import { ExtrasError, WriterMayRemain, type Engine, type EngineEvent, type RunExtras, type SavedFile } from '../engines/engine';
 import { AddRefused, dirKey, folderName, freeName, itemBaseName, nameConflicts, nameKey } from '../naming';
 import { FOLDER_NOT_FIXED } from '../extras';
-import { isReady } from '../privateFolder';
+import { isReady, mayBeReady } from '../privateFolder';
 import { directoryKeys, folderIdentity, isFixedDir, touchesToolDir } from '../reservedDir';
 import { localMinute } from '../schedule';
 import { ACTIVE, canApply, transition, type JobEvent } from './state';
@@ -758,7 +758,7 @@ export class Queue {
     }
     // The unfinished data of a failed job is in a private folder that nothing can use once its row is gone.
     // A complete file that only lacks its final name stays. Non-resumable files keep their own review.
-    if (job.state !== 'done' && hasPrivateFolder(job) && !isReady(job) && !this.inToolDir?.(job.dir)) {
+    if (job.state !== 'done' && hasPrivateFolder(job) && !mayBeReady(job) && !this.inToolDir?.(job.dir)) {
       try {
         await this.engineOf(job).discard(job);
       } catch { /* The row goes; the folder stays. */ }

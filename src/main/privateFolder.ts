@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmdirSync, rmSync, type BigIntStats } from 'node:fs';
-import { lstat } from 'node:fs/promises';
+import { lstat, open } from 'node:fs/promises';
 import { win32 as path } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { writeAtomic } from './atomicFile';
@@ -30,13 +30,12 @@ const DROP_RETRY_MS = 100;
 /** What yt-dlp adds to a name while it writes. */
 const WRITING = String.raw`(?:\.part(?:-Frag\d+(?:\.part)?)?)?(?:\.ytdl)?`;
 /**
- * Every name that Fetchly, aria2, yt-dlp or its ffmpeg creates in a private folder: media data (whole, one format
- * `f…`, or a conversion's `temp` / `orig`) and subtitles. Anything else is never deleted, and keeps the folder.
+ * Every name that Fetchly, aria2, yt-dlp or its ffmpeg creates in a private folder. Media data and subtitles all start
+ * with `media.f` and the ID of the chosen format. Anything else is never deleted, and keeps the folder.
  */
 const OWN = new RegExp(
   String.raw`^(?:payload\.part(?:\.aria2)?|payload\.bin${WRITING}|ready\.json(?:\.tmp)?|` +
-  String.raw`media\.(?:(?:temp|orig)\.)?(?:f[^\\/:]{1,100}\.)?(?:unknown_video|[a-z0-9]{1,8})${WRITING}|` +
-  String.raw`media\.[a-z0-9][a-z0-9._-]{0,63}\.(?:vtt|srt|ass|ssa|ttml|dfxp|lrc|sbv|srv[123]|json3)${WRITING})$`, 'iu');
+  String.raw`media\.f[^\\/:]{1,200}\.(?:unknown_video|[a-z0-9]{1,8})${WRITING})$`, 'iu');
 const FOLDER = /^\.fetchly-[a-z0-9_-]{16}$/iu;
 
 /** One finished file: its private name, the final name chosen for it, its size and its modified time (ns). */
@@ -118,6 +117,15 @@ export function isReady(job: { id: string; dir: string }): boolean {
   }
 }
 
+/** Before a folder is deleted for a row that goes: a record that cannot be read now may still prove a complete file. */
+export function mayBeReady(job: { id: string; dir: string }): boolean {
+  try {
+    return readReady(privateFolder(job)) !== null;
+  } catch {
+    return true;
+  }
+}
+
 /** The size of a private regular file, or null. */
 export function privateSize(dir: string, name: string): number | null {
   try {
@@ -193,17 +201,38 @@ export function freeLeaf(parent: string, name: string, reserved: Reserved): stri
   return freeStem(parent, path.basename(name, ext), [ext], reserved) + ext;
 }
 
+/** Whether the data of every file reached the disk: the record must never outlive, in a power cut, what it proves. */
+async function flushed(dir: string, files: readonly { from: string }[]): Promise<boolean> {
+  try {
+    for (const { from } of files) {
+      const handle = await open(path.join(dir, from), 'r+');
+      try {
+        await handle.sync();
+      } finally {
+        await handle.close();
+      }
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** Records complete private files under `base` plus each rest. The main file comes first. */
-export function markReady(
+export async function markReady(
   dir: string, base: string, files: readonly { from: string; rest: string }[], reserved: Reserved,
-): ReadyFile[] {
-  const stem = freeStem(path.dirname(dir), base, files.map(file => file.rest), reserved);
+): Promise<ReadyFile[]> {
+  const durable = await flushed(dir, files);
+  let stem = base;
+  try {
+    stem = freeStem(path.dirname(dir), base, files.map(file => file.rest), reserved);
+  } catch { /* The record matters more than the name: publishing looks for a free one again. */ }
   const ready = files.map(({ from, rest }) => {
     const info = stat(path.join(dir, from));
     if (!info?.isFile()) throw new Error('Finished file is missing');
     return { from, name: stem + rest, bytes: Number(info.size), modified: String(info.mtimeNs) };
   });
-  writeReady(dir, ready);
+  if (durable) writeReady(dir, ready);
   return ready;
 }
 
@@ -218,6 +247,7 @@ export class SubtitlesLeft extends Error {
  * Gives every ready file its final name, or finds that an earlier run did. Never replaces a file: a name taken
  * meanwhile becomes the next free one, for the main file with its subtitles. Returns the main file, or null when its
  * data is gone or changed: then nothing here is known to be complete. Throws SubtitlesLeft after trying every subtitle.
+ * A linked file keeps its private name until the queue saved the result: until then it proves which file is ours.
  */
 export async function publishReady(dir: string, ready: readonly ReadyFile[], reserved: Reserved): Promise<ReadyFile | null> {
   const parent = path.dirname(dir);
@@ -229,7 +259,7 @@ export async function publishReady(dir: string, ready: readonly ReadyFile[], res
     const kept = stat(source);
     const published = stat(path.join(parent, file.name));
     if (kept && published && sameFile(kept, published)) {
-      // An earlier run linked it and stopped before it removed the private name.
+      // An earlier run linked it, and its result was not saved.
     } else if (kept?.nlink === 1n && unchanged(kept, file)) {
       try {
         await place(dir, file, files, reserved);
@@ -242,12 +272,10 @@ export async function publishReady(dir: string, ready: readonly ReadyFile[], res
       // A subtitle published earlier, or one that is no longer what was recorded.
       continue;
     } else if (!kept && published && unchanged(published, file)) {
-      continue; // Moved before a crash, or its private name was already removed.
+      // Moved, on a drive without hard links, before a crash.
     } else {
       return null;
     }
-    // After a hard link both names are one file. A locked name is left for the folder's deletion.
-    try { rmSync(source, { force: true }); } catch { /* openPrivate removes it before any tool starts. */ }
   }
   if (left) throw new SubtitlesLeft(files[0]!);
   return files[0] ?? null;

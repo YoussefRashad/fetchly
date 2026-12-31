@@ -14,11 +14,12 @@ The name is the ownership record, so `jobs.json` did not change. A missing folde
 |---|---|
 | `payload.part`, `payload.part.aria2` | aria2's file and its control file |
 | `payload.bin*` | a signed-in file from yt-dlp |
-| `media.*` | what yt-dlp and ffmpeg write for a media job |
+| `media.f<format ID>.*` | what yt-dlp and ffmpeg write for a media job, subtitles included. yt-dlp continues any partial file of the same name, so the format is part of the name |
 | `ready.json` | `{ version: 1, files: [{ from, name, bytes, modified }] }`: the tool proved these files complete. The video comes first |
 
-Only a valid `ready.json` means "complete". It is written after the tool's success and before a final name is used, and no tool
-starts while it is valid. After a crash the next start publishes from it, without a download or a sign-in:
+Only a valid `ready.json` means "complete". It is written after the tool's success, once the data is flushed to the disk, and
+before a final name is used. If the flush fails there is no record: a crash then costs a second download. No tool starts while
+the record is valid. After a crash the next start publishes from it, without a download or a sign-in:
 
 | Private file | Final name | Result |
 |---|---|---|
@@ -27,11 +28,12 @@ starts while it is valid. After a crash the next start publishes from it, withou
 | gone | recorded size and time | done |
 | anything else | any | starts from zero |
 
-Times match within 2 seconds, and the internet mark restores the file's time. Publishing is a hard link, or a move that never
+A linked file keeps its private name until the list that says "done" is saved, so "gone" happens after a move, not after a
+link. Times match within 2 seconds, and the internet mark restores the file's time. Publishing is a hard link, or a move that never
 replaces a file where the drive has no hard links. Starting from zero deletes the data first and `ready.json` last. When a delete
 fails, no tool starts and the attempt is retried.
 
-The folder is deleted on Cancel, on Remove of an unfinished row (unless `ready.json` is valid), and for finished jobs once the
+The folder is deleted on Cancel, on Remove of an unfinished row (unless `ready.json` is valid or cannot be read), and for finished jobs once the
 list that says "done" is saved. The next start repeats that for finished rows. Only the names above are deleted, one by one:
 an unknown file stays, and so does the folder. No download or export may be saved inside such a folder.
 

@@ -1351,8 +1351,7 @@ describe('FileEngine on a controlled clock', () => {
       rpc.script(complete(8));
       const job = fileJob();
       engine.start(job, ctx);
-      await flush();
-      expect(ended()).toMatchObject({ type: 'done' });
+      await vi.waitFor(() => expect(ended()).toMatchObject({ type: 'done' }));
       const calls = rpc.calls.length;
       await engine.stop(job.id);
       expect(rpc.calls.length).toBe(calls);

@@ -59,9 +59,10 @@ if (process.env.FAKE_YTDLP_CWD) appendFileSync(process.env.FAKE_YTDLP_CWD, proce
 
 const template = valueOf('-o') ?? 'out.%(ext)s';
 // Consume each escape or default field once so its literal result is never read as another field.
-const name = template.replace(/%%|%\(ext\)s|%\(\w+\|([^)]*)\)s/gu, (match, fallback) => {
+const name = template.replace(/%%|%\(ext\)s|%\(format_id\)\.100B|%\(\w+\|([^)]*)\)s/gu, (match, fallback) => {
   if (match === '%%') return '%';
   if (match === '%(ext)s') return 'mp4';
+  if (match === '%(format_id).100B') return '22';
   return fallback;
 });
 const outputPath = win32.isAbsolute(name) ? name : join(valueOf('-P') ?? '.', name);

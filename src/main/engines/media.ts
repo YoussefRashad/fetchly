@@ -128,27 +128,32 @@ function captureStderr(child: ChildProcess): () => string {
 const PROBE_OUTPUT_CAP = 64 * 1024 * 1024;
 const STOP_UNCONFIRMED = 'could not confirm that the download stopped';
 
-/** A finished file in the private folder, as yt-dlp names it. `media.f137.mp4` is a part and never matches. */
-const FINISHED = /^media\.(?:mp4|mkv|webm|m4a|mp3|opus|ogg|flac|wav|mov)$/iu;
+/** Any media file in the private folder, as yt-dlp names it: `media.f137+140.mp4`. */
+const FINISHED = /^media\.f.+\.(?:mp4|mkv|webm|m4a|mp3|opus|ogg|flac|wav|mov)$/iu;
+/** One half of a merge (`media.f137+140.f137.mp4`), or a file that a conversion works on. Never a finished file. */
+const PART = /^media\.f(?:[^+]*\+.*\.f.+|.+\.(?:temp|orig)(?:\.f.+)?)\.[^.]+$/iu;
 // Additional original containers yt-dlp can keep without merging or remuxing.
 // Require an explicit after_move report for these, never guess them.
-const ORIGINAL = /^media\.(?:3gp|3g2|aac|aiff|asf|avi|flv|m2ts|m4v|mka|mpeg|mpg|oga|ogv|ts|vob|weba|wma|wmv|unknown_video)$/iu;
-const SUBTITLE = /^media\.[a-z0-9][a-z0-9._-]{0,63}\.(?:vtt|srt|ass|ssa|ttml|dfxp|lrc|sbv|srv[123]|json3)$/iu;
+const ORIGINAL = /^media\.f.+\.(?:3gp|3g2|aac|aiff|asf|avi|flv|m2ts|m4v|mka|mpeg|mpg|oga|ogv|ts|vob|weba|wma|wmv|unknown_video)$/iu;
+/** What follows the main file's stem in the name of one of its subtitles. */
+const SUBTITLE = /^\.[a-z0-9][a-z0-9._-]{0,63}\.(?:vtt|srt|ass|ssa|ttml|dfxp|lrc|sbv|srv[123]|json3)$/iu;
 /**
  * What an interrupted conversion leaves. ffmpeg writes mp3, m4a and mp4, the only formats Fetchly converts to, straight
  * to the name of the finished file, and yt-dlp takes such a file for a finished one. A complete source with one of
- * these names is downloaded again: that costs time, never a cut file.
+ * these names is downloaded again: that costs time, never a cut file. The halves of a merge are complete.
  */
-const UNPROVEN = /^media\.(?:mp3|m4a|mp4|(?:temp|orig)\..+)$/iu;
+function unproven(name: string): boolean {
+  return PART.test(name) ? /\.(?:temp|orig)\./iu.test(name) : /^media\.f.+\.(?:mp3|m4a|mp4)$/iu.test(name);
+}
 
 /** The finished file that yt-dlp reported in `folder`, or the only one when it reported none (already downloaded). */
 function finishedName(folder: string, names: readonly string[], report: { path: string } | null): string | null {
   if (report) {
     const name = win32.basename(report.path);
     const inside = win32.dirname(win32.resolve(report.path.replace(/^\\\\\?\\(?!UNC\\)/iu, ''))).toLowerCase() === folder.toLowerCase();
-    return inside && (FINISHED.test(name) || ORIGINAL.test(name)) && names.includes(name) ? name : null;
+    return inside && (FINISHED.test(name) || ORIGINAL.test(name)) && !PART.test(name) && names.includes(name) ? name : null;
   }
-  const found = names.filter(name => FINISHED.test(name));
+  const found = names.filter(name => FINISHED.test(name) && !PART.test(name));
   return found.length === 1 ? found[0]! : null;
 }
 
@@ -255,7 +260,7 @@ export class MediaEngine implements Engine {
     try {
       const files = openPrivate(folder);
       ready = readReady(folder);
-      if (!ready) for (const name of files) if (UNPROVEN.test(name)) removePrivate(folder, name);
+      if (!ready) for (const name of files) if (unproven(name)) removePrivate(folder, name);
     } catch (error) {
       // A held file can be free again later, for example when a converter that outlived its yt-dlp ends.
       return cannotWrite(error instanceof PrivateFileHeld);
@@ -323,13 +328,10 @@ export class MediaEngine implements Engine {
     if (!main || bytes === null || (job.kind === 'media' && bytes === 0)) {
       return release({ jobId: job.id, type: 'error', outcome: 'failed', reason: 'finished without a file', retryable: false });
     }
-    let ready: ReadyFile[];
-    try {
-      ready = markReady(folder, base, [main, ...others], path => this.opts.reserved?.(path, job.id) ?? false);
-    } catch {
-      return release({ jobId: job.id, type: 'error', outcome: 'failed', reason: CANNOT_WRITE, retryable: false });
-    }
-    this.publish(job, folder, ready, actualHeight, entry, release);
+    void markReady(folder, base, [main, ...others], path => this.opts.reserved?.(path, job.id) ?? false).then(
+      ready => this.publish(job, folder, ready, actualHeight, entry, release),
+      () => release({ jobId: job.id, type: 'error', outcome: 'failed', reason: CANNOT_WRITE, retryable: false }),
+    );
   }
 
   /**
@@ -624,10 +626,11 @@ export class MediaEngine implements Engine {
       try {
         names = readdirSync(privateFolder(job));
       } catch { /* No finished file can be found. */ }
-      const output = (from: string) => ({ from, rest: from.slice(MEDIA.length) });
       const main = finishedName(privateFolder(job), names, file);
-      this.finish(job, job.baseName, main === null ? null : output(main), names.filter(name => SUBTITLE.test(name)).map(output),
-        file?.height ?? null, entry, release);
+      const stem = main === null ? '' : win32.basename(main, win32.extname(main));
+      const output = (from: string) => ({ from, rest: from.slice(stem.length) });
+      const subtitles = names.filter(name => name.startsWith(stem) && SUBTITLE.test(name.slice(stem.length)));
+      this.finish(job, job.baseName, main === null ? null : output(main), subtitles.map(output), file?.height ?? null, entry, release);
     });
   }
 

@@ -665,7 +665,7 @@ export class FileEngine implements Engine {
     const rest = win32.extname(entry.fileName);
     let ready: ReadyFile[];
     try {
-      ready = markReady(folder, win32.basename(entry.fileName, rest), [{ from: PAYLOAD, rest }], this.reservedFor(jobId));
+      ready = await markReady(folder, win32.basename(entry.fileName, rest), [{ from: PAYLOAD, rest }], this.reservedFor(jobId));
     } catch {
       return this.settleCompleted(jobId, entry, { jobId, type: 'error', outcome: 'failed', reason: CANNOT_WRITE, retryable: false });
     }
