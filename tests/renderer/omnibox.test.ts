@@ -60,6 +60,20 @@ describe('readOmnibox', () => {
     ['See (https://example.org/a) and notes.pdf', 'https://example.org/a'],
     ['(see https://example.org/a) and notes.pdf', 'https://example.org/a'],
     ['[example.org/a](https://example.org/a)', 'https://example.org/a'],
+    ['[example.org/F_(x)](https://example.org/F_(x))', 'https://example.org/F_(x)'],
+    ["[Download](https://example.org/file?value=ok! 'title')", 'https://example.org/file?value=ok!'],
+    ['[Download](https://example.org/file?value=ok! (title))', 'https://example.org/file?value=ok!'],
+    ['شاهد ‘https://example.org/a’ ثم notes.pdf', 'https://example.org/a'],
+    ['شاهد ‘https://example.org/a’، ثم notes.pdf', 'https://example.org/a'],
+    ['see ‹https://example.org/a› and notes.pdf', 'https://example.org/a'],
+    ['see „https://example.org/a“ and notes.pdf', 'https://example.org/a'],
+    ['<a href=https://example.org/a.zip>Download</a>', 'https://example.org/a.zip'],
+    ['<a href=https://example.org/a download=b.zip>Download</a>', 'https://example.org/a'],
+    ['<img src=https://example.org/a.jpg>', 'https://example.org/a.jpg'],
+    ['<img src=https://example.org/a alt=b.jpg>', 'https://example.org/a'],
+    ['See "https://example.org" or email team@example.net', 'https://example.org'],
+    ['See <https://example.org> or email team@example.net', 'https://example.org'],
+    ['See (https://example.org), or email team@example.net', 'https://example.org'],
   ])('finds the link inside %j', (text, url) => {
     expect(read(text)).toEqual(link(url, 'example.org'));
   });
@@ -72,6 +86,11 @@ describe('readOmnibox', () => {
     ['https://example.org/a شوف ده', 'https://example.org/a', 'example.org'],
     ['https://example.org/a, watch this', 'https://example.org/a', 'example.org'],
     ['https://example.org great video', 'https://example.org', 'example.org'],
+    ['https://example.org great video #music', 'https://example.org', 'example.org'],
+    ['https://example.org #music', 'https://example.org', 'example.org'],
+    ['https://example.org/My File.zip?sig=ab/cd+ef', 'https://example.org/My File.zip?sig=ab/cd+ef', null],
+    // Known limit: a file name after a link reads as the rest of it. The label then shows no host.
+    ['https://example.org/a notes.pdf', 'https://example.org/a notes.pdf', null],
     ['https://example.org/a b.zip and c d.pdf', 'https://example.org/a b.zip', null],
     ['https://example.org/a.zip then b.zip', 'https://example.org/a.zip', 'example.org'],
     ['https://example.org/watch?v=1 and read notes.pdf', 'https://example.org/watch?v=1', 'example.org'],
@@ -86,7 +105,7 @@ describe('readOmnibox', () => {
   it('never returns another address, whatever stands around the link', () => {
     const urls = ['https://example.org/a', 'https://example.org/a_b-c~', 'https://example.org/w?v=A1_&l=2#t', 'https://example.org/F_(x)',
       'https://example.org/My File.zip', 'https://example.org/ملف الدرس.mp4', 'http://example.org:8080/a/'];
-    const wraps = [['', ''], ['(', ')'], ['[', ']'], ['"', '"'], ['«', '»'], ['<', '>'], ['`', '`'], ['*', '*'], ['**', '**'], ['_', '_'],
+    const wraps = [['', ''], ['(', ')'], ['[', ']'], ['"', '"'], ['«', '»'], ['‘', '’'], ['‹', '›'], ['<', '>'], ['`', '`'], ['*', '*'], ['**', '**'], ['_', '_'],
       ['||', '||'], ['_(', ')_'], ['_*', '*_'], ['[text](', ')'], ['_[text](', ')_'], ['~~[a [b]](', ')~~'], ['[text](', ')more'], ['[text](', ' "title")'], ['Link:', '']] as const;
     const before = ['', 'see ', 'شاهد ', 'note: ', 'a/b '];
     const after = ['', '.', ', ok', '؟ شكرا', ' now', '!'];
@@ -167,7 +186,10 @@ describe('readOmnibox', () => {
     '192.168.1.1:8080/p/https://example.net/a', 'https://example.org/a or https://alice:1 2@example.net/b',
     // A space cut the host, so the rest of it is another site.
     'https://files.example.co m/video', 'https://files.example.co m/video.zip', 'https://files.example.co m:80 x', 'https://files.example.co m?v=1',
-    'https://files.example.co m /video', 'https://example.org. 5/10',
+    'https://files.example.co m /video', 'https://example.org. 5/10', 'https://files.example.co m/', 'https://files.example.co m/ ok',
+    'https://files.example.co m#top', 'https://www.example \u200f.org/a',
+    // Brackets that belong to a login do not end the link.
+    '(https://alice:1) 2@example.org/a)', '<https://alice> 2@example.org', '(https://alice.b:1)2@example.org/a)',
     // An address that carries another link, with words around it.
     'see example.org/open?url[]=https://example.net/a', 'see example.org/open?u(x)=https://example.net/a', 'see server/save/https://example.net/a',
     'see https://example.org/open?u=https://example.net/a', 'see example.org/save/(https://example.net/a)',
@@ -175,6 +197,8 @@ describe('readOmnibox', () => {
     // A second address that has no web scheme.
     'https://example.org/a.zip example.net/b.zip', 'example.net/b.zip https://example.org/a.zip', 'https://example.org/a or www.example.net',
     'https://example.org/a Mirror:example.net/b', 'https://example.org/a (example.net/b)', 'https://example.org/a ftp://example.net/b',
+    'https://example.org/a.zip \u200fexample.net/b.zip', '\u2067example.net/b.zip\u2069 https://example.org/a.zip',
+    'see href=https://example.org/a)', '[example.net/F_(x)](https://example.org/F_(x))', '<a href=https://example.org/a>example.net/b</a>',
     'https://example.org/a magnet:?xt=urn:btih:1', '[example.net/b](https://example.org/a)',
   ])('refuses %j, which it cannot cut safely', text => {
     expect(read(text)).toEqual({ kind: 'badLink' });
@@ -239,6 +263,13 @@ describe('readOmnibox', () => {
     read('a(https://a.b/'.repeat(15000));
     read('https://a.b ' + 'c '.repeat(100000));
     read('https://a.b/ ' + 'c.'.repeat(100000));
+    read('https://a.b/' + 'c'.repeat(100000) + ' d'.repeat(50000));
+    read('[a](https://a.b/ ' + "'".repeat(100000) + ')');
+    read('[a](https://a.b/' + ' ('.repeat(50000) + ')'.repeat(50000) + ')');
+    read(' href=https://a.b/'.repeat(15000));
+    read('<a' + ' href=https://a.b/'.repeat(15000));
+    read('(https://' + 'a.'.repeat(100000) + ' @ )');
+    read('https://a.b' + '\ufeff'.repeat(100000) + 'x y');
     read('https://a.b/ ' + '('.repeat(100000) + ')'.repeat(100000));
     expect(performance.now() - start).toBeLessThan(2000);
   });
