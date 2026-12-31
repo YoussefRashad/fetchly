@@ -82,7 +82,8 @@ test('Windows inventory projection keeps inaccessible candidates and excludes un
   const query = processQuery.replace('Get-CimInstance Win32_Process -ErrorAction Stop', '($env:MOCK_ROWS | ConvertFrom-Json)');
   assert.doesNotMatch(query, /Get-CimInstance/i);
   const out = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', query], {
-    timeout: 10000, windowsHide: true, encoding: 'utf8', env: {
+    // Starting PowerShell takes 3 to 5 s on a CI machine, and once took over 10.
+    timeout: 30000, windowsHide: true, encoding: 'utf8', env: {
       ...process.env, MOCK_ROWS: JSON.stringify(mock), FETCHLY_CHECK_PROFILE: profile,
       FETCHLY_CHECK_BIN: profile + '\\bin\\', FETCHLY_CHECK_EXE: win32.basename(electron),
     },
