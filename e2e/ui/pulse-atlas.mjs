@@ -35,10 +35,13 @@ import { actionHints } from './action-hints.mjs';
 import { insights } from './insights.mjs';
 import { registerStudio } from './studio.mjs';
 import { playlistSync } from './playlist-sync.mjs';
-import { commandPalette } from './command-palette.mjs';
+import { omnibox } from './omnibox.mjs';
+import { mediaTools } from './media-tools.mjs';
+import { oneList } from './one-list.mjs';
+import { density } from './density.mjs';
 
 const cases = new Map([
-  ['studio', registerStudio], ['playlist-sync', playlistSync], ['commands', commandPalette], ['insights', insights],
+  ['studio', registerStudio], ['playlist-sync', playlistSync], ['omnibox', omnibox], ['one-list', oneList], ['media-tools', mediaTools], ['insights', insights],
   ['mini-player', miniPlayer],
   ['dashboard', dashboard], ['file-menu', fileMenu], ['action-hints', actionHints],
   ['organize', organize], ['qa-add', qaAdd], ['qa-queue', qaQueue], ['qa-settings', qaSettings],
@@ -46,6 +49,7 @@ const cases = new Map([
   ['motion', motion], ['startup', startup], ['smart-paste', smartPaste], ['dock', dock], ['layout', layout], ['workflows', workflows],
   ['settings-recovery', settingsRecovery], ['link-checks', linkChecks],
   ['toast-actions', toastActions], ['appearance-preview', appearancePreview], ['delete-confirm', deleteConfirm],
+  ['density', density],
 ]);
 const required = [...cases.keys()];
 const [option, selected, ...extra] = process.argv.slice(2);

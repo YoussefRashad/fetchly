@@ -1,6 +1,6 @@
 /* global window, getComputedStyle, document, Storage */
 import assert from 'node:assert/strict';
-import { job, snapshot } from './synthetic.mjs';
+import { command, job, snapshot } from './synthetic.mjs';
 
 const drawer = page => page.locator('.dialog.drawer');
 const open = async page => {
@@ -146,7 +146,7 @@ export async function registerStudio(check) {
       assert.equal(pitches.length, 4);
       assert.equal(new Set(pitches.slice(0, 3)).size, 3);
       assert.equal(pitches[3], pitches[2]);
-      await page.locator('[data-control=sound]').click();
+      await command(page, 'sound');
       assert.deepEqual(await page.evaluate(() => [window.testAudio.live, window.testAudio.peak]), [0, 1]);
     });
     await run('A rejected settings save never persists the Studio draft', async page => {

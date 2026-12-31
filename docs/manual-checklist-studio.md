@@ -11,7 +11,7 @@ Keep the system volume at a comfortable level. Audio checks use short generated 
   rings, errors, file names and speed values stay legible. The status colors and audio/video lane colors
   stay independent of the chosen accent.
 - Choose Dots or Grid. The preview and queue background should change together. Try Ember and Mono.
-  The preview uses a still Pulse waveform. Check Pulse, Atlas and Dock after saving. Each should keep
+  The preview uses a still waveform. Check List, Grid and Dock after saving. Each should keep
   the chosen visualizer treatment without changing transfer data or motion settings.
 - Change language while editing. Check direction, focus, Western digits and the draft. Use Tab and
   Shift+Tab to reach each group, then Space or Enter to choose an option. Enable Windows contrast
@@ -25,7 +25,7 @@ Keep the system volume at a comfortable level. Audio checks use short generated 
 
 - Start with sound muted. Changing packs or saving should make no sound and previews should be disabled.
 - Turn on **Sound for this session**. This takes effect immediately, including if you later cancel
-  appearance edits. Verify that it matches the sound button on the main window.
+  appearance edits. Verify that the Sound effects entry in the link field shows the same state.
 - Try Paused, Resumed and Finished in each pack. Expect short descending and ascending tones.
   Glass uses a higher register, Wood uses shorter, lower tones and Classic keeps the original cues.
   Repeated clicks should replace the previous tone. Mute, close the drawer or switch to another window

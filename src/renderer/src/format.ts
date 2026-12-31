@@ -273,6 +273,7 @@ export interface GroupView {
   done: number;
   total: number;
   skipped: number;
+  failed: number;
   percent: number;
   /** Sum over downloading members of a speed that is finite and in 0..Number.MAX_SAFE_INTEGER. */
   speed: number;
@@ -290,10 +291,10 @@ export interface GroupView {
 export function groupView(members: Job[]): GroupView {
   const { done, total, percent } = groupSummary(members);
   let skipped = 0;
+  let failed = 0;
   let speed = 0;
   let canPause = false;
   let canResume = false;
-  let canRetry = false;
   let unfinished = false;
   for (const job of members) {
     const state = job.state;
@@ -302,10 +303,10 @@ export function groupView(members: Job[]): GroupView {
     if (state === 'downloading' && Number.isFinite(jobSpeed) && jobSpeed >= 0 && jobSpeed <= Number.MAX_SAFE_INTEGER) speed += jobSpeed;
     if (state === 'queued' || state === 'probing' || state === 'downloading') canPause = true;
     if (state === 'paused') canResume = true;
-    if (state === 'failed') canRetry = true;
+    if (state === 'failed') failed += 1;
     if (state !== 'done' && state !== 'skipped' && state !== 'failed') unfinished = true;
   }
-  return { done, total, skipped, percent, speed, canPause, canResume, canRetry, unfinished };
+  return { done, total, skipped, failed, percent, speed, canPause, canResume, canRetry: failed > 0, unfinished };
 }
 
 export interface StripFigure {

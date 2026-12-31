@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { job, snapshot } from './synthetic.mjs';
 
 const MB = 1024 ** 2;
-const launcher = '.rail [data-control=insights]';
+const launcher = '.strip [data-control=insights]';
 const dialog = '.insights-backdrop[role=dialog]';
 const running = job('private-name', 'downloading', { speed: 2 * MB, bytesDone: MB });
 const completed = job('movie', 'done', { finalBytes: 15 * MB, bytesDone: 3 * MB });

@@ -1,4 +1,5 @@
 import { useCallback, useRef, useState } from 'react';
+import { knownIds } from './model/addedDownload';
 import type { AddRequest, ProbeResult, Snapshot } from '../../shared/types';
 import type { BatchDialog } from './components/AddDialog';
 import { PasteReview } from './components/PasteReview';
@@ -14,6 +15,8 @@ interface Props {
   invalidateProbe(): void;
   openAdding(next: { url: string; probe: ProbeResult; handoffId: null; batchId?: string; retry?: AddRequest }): void;
   onInspect(): Promise<boolean>;
+  /** At least one file was added, so the list must show it. */
+  onAdded(urls: string[], known: ReadonlySet<string>): void;
 }
 
 type Parsed = Extract<ParsedPaste, { ok: true }>;
@@ -35,7 +38,7 @@ function useInspection(read: Props['onInspect']) {
   return { state, inspect, reset };
 }
 
-export function usePasteBatch({ snapshot, toolsStarting, onProbeStart, onProbeEnd, invalidateProbe, openAdding, onInspect }: Props) {
+export function usePasteBatch({ snapshot, toolsStarting, onProbeStart, onProbeEnd, invalidateProbe, openAdding, onInspect, onAdded }: Props) {
   const generation = useRef(0);
   const current = useRef<Batch | null>(null);
   const [batch, setBatch] = useState<Batch | null>(null);
@@ -63,7 +66,7 @@ export function usePasteBatch({ snapshot, toolsStarting, onProbeStart, onProbeEn
     if (!state || state.phase === 'adding' || state.phase === 'pending') return;
     if (state.phase === 'probing' || state.files?.phase === 'checking') invalidateProbe();
     setEditing(false);
-    setReplacement(undefined);
+    // The field already gave these links away, so the question waits with the review.
     setDiscard(false);
     setIssue(undefined);
     save(park(state));
@@ -107,7 +110,9 @@ export function usePasteBatch({ snapshot, toolsStarting, onProbeStart, onProbeEn
   function acceptDrop(text: string, uriList = false) {
     const state = current.current;
     if (state && (state.phase !== 'parked' || state.files?.phase === 'adding')) return false;
-    const parsed = parsePaste(text, snapshot.current, [], uriList);
+    let parsed = parsePaste(text, snapshot.current, [], uriList);
+    // Links that still wait for an answer stay with the new ones.
+    if (parsed.ok && replacement) parsed = parsePaste(replacement.text + '\n' + parsed.text, snapshot.current);
     if (!parsed.ok) {
       setIssue(parsed.reason);
       return false;
@@ -156,6 +161,7 @@ export function usePasteBatch({ snapshot, toolsStarting, onProbeStart, onProbeEn
     if (toolsStarting) return;
     const state = current.current;
     if (state?.phase !== 'review' || state.files?.phase !== 'confirm') return;
+    const known = knownIds(snapshot.current);
     const result = await queueFiles(state, state.files.files, {
       stopped: () => current.current?.phase !== 'review' ||
         (current.current.files?.phase === 'adding' && !!current.current.files.stopping),
@@ -165,6 +171,8 @@ export function usePasteBatch({ snapshot, toolsStarting, onProbeStart, onProbeEn
     });
     const live = current.current;
     if (live?.files?.phase !== 'adding') return;
+    const added = result.rows.filter((row, i) => row.status === 'added' && state.rows[i]?.status !== 'added');
+    if (added.length > 0) onAdded(added.map(row => row.url), known);
     if (result.rows.every(row => ['added', 'repeat', 'invalid'].includes(row.status))) {
       setEdit(undefined);
       inspection.reset();

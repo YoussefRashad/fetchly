@@ -23,6 +23,8 @@ import type { Updates } from '../useUpdates';
 
 interface Props {
   studio: StudioControls;
+  /** Applied at once, like the layout. `blocked` when Windows turns animation off. */
+  motion: { on: boolean; blocked: boolean; toggle(): void };
   updates: Updates;
   settings: Settings;
   schedule: AppStatus['schedule'];
@@ -230,7 +232,7 @@ function BrowserPanel({ draftPort }: { draftPort: number }) {
   );
 }
 
-export function SettingsDialog({ studio, updates, settings, schedule, pendingSave, onPendingSave, onSaved, onPreviewLanguage, onNotice, onClose: closeDrawer, initialSection, inert }: Props) {
+export function SettingsDialog({ studio, motion, updates, settings, schedule, pendingSave, onPendingSave, onSaved, onPreviewLanguage, onNotice, onClose: closeDrawer, initialSection, inert }: Props) {
   const root = useRef<HTMLDivElement>(null);
   // True while a Save is pending: the drawer then refuses to close, so it cannot be reopened over a stale draft or
   // remounted by that Save's language change (amendment 2, A4). The close function reads the ref (Esc's document
@@ -462,6 +464,12 @@ export function SettingsDialog({ studio, updates, settings, schedule, pendingSav
                 </button>
               ))}
             </div>
+            <button type="button" className="motion-switch" data-control="motion" role="switch" aria-checked={motion.on && !motion.blocked}
+              disabled={motion.blocked} onClick={motion.toggle}>
+              <Icon name={motion.on && !motion.blocked ? 'motion' : 'motionOff'} size={18} />
+              <span>{S.motion}{motion.blocked && <small>{S.osMotion}</small>}</span>
+              <i aria-hidden="true" className="toggle-track" />
+            </button>
           </div>
 
           {previewFailed && <p role="alert" className="note">{S.themePreviewFailed}</p>}

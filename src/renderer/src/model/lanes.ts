@@ -37,5 +37,7 @@ export function laneModel(job: Job, live: JobLive | undefined): LaneModel {
     }
     if (stream === 'audio') return { form: 'pair', video: { fill: { kind: 'full' }, tone }, audio: { fill: current, tone } };
   }
+  // One empty lane says nothing that the row does not say already. A pair keeps both, to show which stream is next.
+  if (current.kind === 'empty' || (state === 'queued' && f === 0)) return { form: 'none' };
   return { form: 'single', fill: current, tone };
 }

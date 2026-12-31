@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { initialClipEnd, copyChange, videoLabels, clock, parseClock, rangeIssue, libraryJobs } from '../../src/renderer/src/model/mediaTools';
+import { initialClipEnd, copyChange, videoLabels, clock, parseClock, rangeIssue } from '../../src/renderer/src/model/mediaTools';
 import { mediaAR, mediaEN, mediaFailureText } from '../../src/renderer/src/mediaStrings';
 import type { Job } from '../../src/shared/types';
 
@@ -57,11 +57,5 @@ describe('media editor', () => {
     expect(videoLabels([a, b])[0]).toContain('C:\\Clips');
     expect(videoLabels([a, b])[1]).toContain('D:\\Other');
     expect(videoLabels([a, b])[0]).not.toContain('private');
-  });
-  it('searches title and file name without leaking query tokens', () => {
-    const jobs = [{ title: 'Sky', fileName: 'Egypt.mp4', url: 'https://media.example/?token=abc' }] as Job[];
-    expect(libraryJobs(jobs, 'EGYPT')).toEqual(jobs);
-    expect(libraryJobs(jobs, 'sky')).toEqual(jobs);
-    expect(libraryJobs(jobs, 'abc')).toEqual([]);
   });
 });

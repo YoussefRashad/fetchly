@@ -14,12 +14,12 @@ Only published builds are available for download. If Beta 3 is not listed yet, u
 
 The Windows x64 Portable is unsigned. Windows may warn about the publisher. Check the release and file hash before running a preview. Existing installations share profile data with the Portable.
 
-![Pulse showing an active video transfer and completed files](docs/screenshots/beta-wide.png)
+![The list showing an active video transfer and completed files](docs/screenshots/beta-wide.png)
 
 <details>
-<summary>Browse the same downloads in Atlas</summary>
+<summary>Browse the same downloads in the grid</summary>
 
-![Atlas showing a video, archive and audio files in a gallery](docs/screenshots/beta-atlas.png)
+![The grid showing a video, archive and audio files in a gallery](docs/screenshots/beta-atlas.png)
 
 </details>
 
@@ -47,16 +47,16 @@ and lists such items as `skipped: protected`.
 
 These options are off by default and available starting with Beta 2.
 
-- **Pulse and Atlas.** Pulse opens with live speed, running downloads, remaining size
+- **One Downloads screen.** One line at the top shows live speed, running downloads, remaining size
   and time to finish. The totals cover the whole queue even when filtered. The
-  decorative wave responds to speed. Atlas switches to a gallery of the same
-  downloads. Its summary sits above the cards so the gallery can show three
-  columns at 1120 pixels. Atlas shows saved media thumbnails when available. Otherwise it
-  uses bundled artwork for archives, audio, video and other files.
-  The dashboard starts collapsed in windows up to 550 pixels high. Use its
-  arrow to expand or collapse it. Fetchly remembers the two height ranges
-  separately while the window stays open.
-- **File actions.** Pulse and Atlas show the next action for each download,
+  decorative wave responds to speed. Downloads that need attention come first, then
+  unfinished ones, then finished ones. With more than three failures, a button opens the rest.
+  A playlist starts closed. Choose Show to see its items. Pause all and Resume all appear when
+  nothing is filtered or searched. Pause all pauses waiting items first to avoid starting the next transfer.
+- **List and Grid.** Two layouts of the same downloads. The grid shows four
+  columns at 1120 pixels. It uses saved media thumbnails when available. Otherwise each kind of file has
+  a flat pattern and an icon. Fetchly opens with the layout you used last.
+- **File actions.** Both layouts show the next action for each download,
   such as Pause, Resume, Retry or Open. Hover over a control or focus it
   with the keyboard for a hint. For more commands, use More actions (…),
   right-click the row or card, or press Shift+F10 on a control. Use the arrow
@@ -77,32 +77,30 @@ These options are off by default and available starting with Beta 2.
 - **Completion notifications.** Select an in-app notification to focus its
   row or expand its playlist. For individual items, use Open or Open folder.
   The close button dismisses the notification.
-- **[Commands](docs/manual-checklist-command-palette.md).** Press Ctrl+Shift+K in any main view. Ctrl+K
-  also works in Pulse and Atlas. Search actions in English or Arabic, then press Enter to open their usual controls.
-- **[Download insights](docs/manual-checklist-insights.md).** Select the bar chart in the top bar
+- **[One field](docs/manual-checklist-command-palette.md).** Paste a link, or type to find a download, a tool
+  or a setting in English or Arabic. Press Ctrl+K in any main view to reach it. A link is checked only after Enter or Add.
+- **[Download insights](docs/manual-checklist-insights.md).** Select the bar chart in the summary line
   to see live speed, the last minute of peak speeds and queue totals. Space estimates use recorded sizes.
 - **[Playlist Sync](docs/manual-checklist-playlist-sync.md).** Paste a standard YouTube playlist page
-  and choose Save playlist. Use Saved playlists to check for new videos and review what to add.
+  and choose Save playlist. Use Saved playlists in the Tools menu to check for new videos and review what to add.
   This opt-in feature remembers playlist and video IDs locally. Forget playlist clears its saved list.
 - **[Themes Studio and sound packs](docs/manual-checklist-studio.md).** Go to Settings → Appearance
   to preview accents, backgrounds, wave styles and sounds. Save to keep your choices in this profile.
   Sound starts muted every session.
-- **Library (preview).** Use the Library tab for search (Ctrl+K), filters, total speed and file actions.
-  Add links opens Smart Paste. Select two or more links and review the direct files together.
-  Review the names, folders and combined size. Clear the selection or select eligible files together,
-  then confirm once. Files needing more choices stay in review. The queue limit controls how many
-  transfers run at once. Pause all pauses waiting items first to avoid starting the next transfer.
-  A direct source that ignores range requests uses one connection.
-- **Clip from link.** In Library, check a direct public MP4, then enter a start and end such as
+- **Several files at once.** Choose Add several links in the Tools menu to open Smart Paste. Select two or more
+  links and review the direct files together. Review the names, folders and combined size. Clear the selection
+  or select eligible files together, then confirm once. Files needing more choices stay in review. The queue
+  limit controls how many transfers run at once. A direct source that ignores range requests uses one connection.
+- **Clip from link.** Choose it in the Tools menu, check a direct public MP4, then enter a start and end such as
   `10:00` and `18:00`. The server must support partial requests. Watch pages and live streams
   do not work here. Fetchly stops if the source needs a full transfer. Checking and saving
   each use one download slot and share your speed limit. If all slots are busy, retry when
   one is free. Check the link again if the video changes.
-- **Local video copies.** Choose Convert video in Library or open a finished MP4's actions in any view.
+- **Local video copies.** Choose Convert video in the Tools menu or open a finished MP4's actions.
   Choose 720p, 480p or 360p as a maximum height, or Clip a copy to save 1 second to 5 minutes.
   Exports keep the original. Keep Fetchly open until the new file is saved. Conversion shows both
   measured sizes, including when a new copy is larger.
-- **Find media.** Scan one public web page in Library. Pick images or videos and review them
+- **Find media.** Choose it in the Tools menu to scan one public web page. Pick images or videos and review them
   in Smart Paste. Fetchly reads static HTML, including responsive images and common lazy-loading
   attributes, without running scripts, signing in or loading thumbnails. Select shown acts on the
   current filter. Resume or discard any parked Smart Paste review before scanning a new page.
@@ -132,24 +130,23 @@ These options are off by default and available starting with Beta 2.
   active transfers. Drop text links on Dock to review them in the main window.
   Choose Fetchly in compact mode or Open Fetchly when expanded to restore the
   full queue. You can also use the tray.
-- **[Follow in Dock (local preview)](docs/releases/follow-dock.md).** Choose More actions on a download in
-  Pulse, Atlas or Library, then Follow in Dock. Compact mode keeps the file name
+- **[Follow in Dock (local preview)](docs/releases/follow-dock.md).** Choose More actions on a download,
+  then Follow in Dock. Compact mode keeps the file name
   private and shows that transfer's speed. A video or audio percentage describes
   the current stream. Expand to check the name or choose Stop following to return
   to the overall queue in Dock. Pause and Resume affect only the selected item.
   The speed limit still applies to all downloads. Returning to the full window
   ends following without changing the transfer.
 - **[Floating Mini Player](docs/releases/mini-player.md) (local preview).** Open
-  More actions on a completed MP4, M4V or WebM in Pulse, Atlas or Library.
+  More actions on a completed MP4, M4V or WebM.
   Choose Play in Mini Player. The video starts muted in a floating window.
   Use the timeline to seek, change the volume or pause playback. Escape or
   Back to Fetchly returns to the queue. Hiding the player pauses the video.
   Files must be on a supported local drive. Codec support depends on Electron.
   The regular Open action still uses your default app.
-- **Motion and sound.** The motion control respects system reduction. Optional
-  sounds for pause, resume and completion start muted and only play in the foreground.
-  Windows notification sounds are independent. View, motion and sound choices last
-  for the current window session.
+- **Motion and sound.** Both are in Settings → Appearance, and the link field finds them by name. Motion
+  respects system reduction. It applies at once and is remembered. Optional sounds for pause, resume and
+  completion start muted every session and only play in the foreground. Windows notification sounds are independent.
 
 - **Videos and playlists.** Probe a link, pick a quality (by height, or audio
   only), choose which playlist items to keep, and download them into one
@@ -179,7 +176,7 @@ These options are off by default and available starting with Beta 2.
   arrived and, when known, its size (for a video, the size of the stream being
   downloaded, marked `~`). When a new media download finishes, Fetchly
   shows the measured size of the saved file. Older downloads may have no
-  recorded size. The Downloading filter includes queued jobs. The dashboard
+  recorded size. The Downloading filter includes queued jobs. The summary
   and Dock count only transfers that are starting, downloading or finishing.
 - **One-time setup** that fetches the three tools from their official
   release pages and verifies them by checksum.

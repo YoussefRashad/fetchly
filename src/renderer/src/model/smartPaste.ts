@@ -49,7 +49,8 @@ export function browserSource(url: string): string | null {
     ? host + '/watch?v=' + id : host;
 }
 
-function safeHost(url: string) {
+/** The host of a web link as it is written, or null when it hides a login or needs repair. */
+export function safeHost(url: string) {
   // Inspect the literal authority before URL can repair missing slashes or strip empty userinfo.
   const authority = /^https?:\/\/([^/?#]+)/iu.exec(url)?.[1];
   if (!authority || authority.includes('@') || /[\\\s\p{Cc}\p{Cf}]/u.test(url)) return null;

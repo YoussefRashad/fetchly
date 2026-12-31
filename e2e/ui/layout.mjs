@@ -51,6 +51,7 @@ async function middleAction(page) {
 
 async function playlistAnchor(page) {
   await page.locator('[data-control=atlas]').click();
+  await page.locator('.group [data-action=show]').click();
   const target = row(page, 42);
   await target.evaluate(el => {
     el.scrollIntoView({ block: 'start', behavior: 'instant' });
@@ -116,6 +117,8 @@ export async function layout(test) {
           };
         }));
         assert.equal(bounds.length, 4);
+        // The failed one leads the list, under its own heading.
+        bounds.push(bounds.shift());
         assert.ok(await page.locator('.job .job-status, .job .failure-label').evaluateAll(nodes =>
           nodes.every(n => window.getComputedStyle(n).backgroundColor === 'rgba(0, 0, 0, 0)')),
         'Passive states should not look like button fills');
@@ -168,29 +171,54 @@ export async function layout(test) {
         }
       });
     }
+    const failed = snapshot([job('row-0', 'failed', { reason: 'Synthetic reason that needs several lines of a narrow card before it is over. '.repeat(2) })]);
     for (const [width, height] of [[720, 480], [1120, 650]]) {
+      await test({ language, name: 'A full failure reason in Grid at ' + width, snapshot: failed, width, height }, async page => {
+        await page.locator('[data-control=atlas]').click();
+        const status = row(page, 0).locator('.job-status');
+        // English text in either window: its first words stay, and only its end is cut.
+        for (const view of ['pulse', 'atlas']) {
+          await page.locator('[data-control=' + view + ']').click();
+          await render(page);
+          assert.ok(await status.evaluate(el => {
+            const box = el.querySelector('.failure-reason'), text = document.createRange();
+            text.setStart(box.firstChild, 0);
+            text.setEnd(box.firstChild, 9);
+            const start = text.getBoundingClientRect(), shown = box.getBoundingClientRect();
+            return box.scrollWidth > box.clientWidth && shown.width > 90 && start.left >= shown.left - 1 && start.right <= shown.right;
+          }), 'the start of the reason shows in ' + view);
+        }
+        await status.focus();
+        await render(page);
+        assert.ok(await status.evaluate(el => {
+          const text = document.createRange();
+          text.selectNodeContents(el);
+          const lines = [...text.getClientRects()];
+          const card = el.closest('.job');
+          const quality = card.querySelector('.job-quality').getBoundingClientRect();
+          return lines.length > 2 && quality.width > 0 && [...card.querySelectorAll('.gallery-tile, .job-quality, .job-actions')]
+            .map(n => n.getBoundingClientRect())
+            .every(b => lines.every(l => l.right <= b.left || l.left >= b.right || l.bottom <= b.top + 1 || l.top >= b.bottom - 1));
+        }), 'nothing covers the reason');
+      });
       await test({ language, name: 'Visible controls and compact transfers at ' + width, snapshot: active, width, height }, async page => {
         await render(page);
-        for (const selector of ['.rail-settings', '[data-control=dock]', '[data-control=motion]', '[data-control=sound]']) {
+        for (const selector of ['.rail-settings', '[data-control=dock]', '[data-control=tools]']) {
           const control = page.locator(selector);
-          assert.ok((await control.innerText()).trim(), selector + ' has a visible label');
+          const names = await control.locator('span').evaluateAll(nodes => nodes.some(n => n.getClientRects().length > 0 && n.textContent.trim()));
+          assert.equal(names, width > 840, selector + ' has a visible name only where there is room');
+          assert.ok(await control.locator('.icon').first().isVisible(), selector + ' has an icon');
+          assert.ok(await control.getAttribute('title') && await control.getAttribute('aria-label'), selector + ' keeps its name');
           assert.ok(await control.evaluate(el => el.scrollWidth <= el.clientWidth + 1 && el.getBoundingClientRect().right <= window.innerWidth &&
             el.getBoundingClientRect().left >= 0), selector + ' fits');
         }
         assert.ok(await page.locator('.rail-name').isVisible());
-        const sound = page.locator('[data-control=sound]');
-        const before = await sound.innerText();
-        assert.equal(await sound.getAttribute('aria-pressed'), 'false');
-        const position = () => sound.locator('.toggle-track').evaluate(el => window.getComputedStyle(el).justifyContent);
-        const off = await position();
-        await sound.click();
-        assert.equal(await sound.getAttribute('aria-pressed'), 'true');
-        assert.notEqual(await position(), off);
-        assert.equal(await sound.innerText(), before);
-        await sound.click();
-        assert.equal(await position(), off);
-        assert.equal(await sound.innerText(), before);
-        assert.equal(await sound.getAttribute('aria-pressed'), 'false');
+        assert.equal(await page.locator('.strip-fig dt').last().innerText(), language === 'ar' ? 'تنتهي الجارية خلال' : 'Active done in');
+        assert.ok(await page.locator('.strip-fig').evaluateAll(nodes => {
+          const boxes = nodes.map(n => n.getBoundingClientRect());
+          return Math.max(...boxes.map(b => b.top)) < Math.min(...boxes.map(b => b.bottom)) &&
+            boxes.every(b => b.left >= 0 && b.right <= window.innerWidth);
+        }), 'the figures stay on one line');
         const first = row(page, 0);
         assert.ok(await first.locator('.lane-label').isVisible(), 'identify a current-part percentage');
         assert.ok((await first.boundingBox()).height <= 76, 'simple progress takes two lines');

@@ -1,4 +1,3 @@
-import { useEffect, useId, useState } from 'react';
 import { stripFigures, type StripFigures } from '../format';
 import { summaryTime, type Summary } from '../model/summary';
 import type { View } from '../model/presentation';
@@ -12,41 +11,29 @@ interface Props {
   view: View;
   reduced: boolean;
   modal: boolean;
+  /** Opens the graph and the totals behind these figures. */
+  insights: { disabled: boolean; open(): void };
 }
 
 const KEYS = ['speed', 'active', 'remaining', 'eta'] as const satisfies ReadonlyArray<keyof StripFigures>;
 
 /**
- * The four figures over the list. What is seen is the figure's text ("~" before an estimate, "—" when not known);
+ * The four figures over the list, on one line. What is seen is the figure's text ("~" before an estimate, "—" when not known);
  * a screen reader hears "about" and "not known" in their place. Not a live region: it changes up to four times a second.
  */
-export function SummaryStrip({ summary, view, reduced, modal }: Props) {
+export function SummaryStrip({ summary, view, reduced, modal, insights }: Props) {
   const figs = stripFigures(summary);
-  const figuresId = useId();
-  const [shortWindow] = useState(() => window.matchMedia('(max-height: 550px)'));
-  const [short, setShort] = useState(shortWindow.matches);
-  // Keep each layout's override independent. Returning from Dock restores the previous choice.
-  const [overrides, setOverrides] = useState({ short: true, tall: false });
-  const size = short ? 'short' : 'tall';
-  const compact = overrides[size];
-  const label = compact ? S.expandDashboard : S.collapseDashboard;
-  useEffect(() => {
-    const update = () => setShort(shortWindow.matches);
-    shortWindow.addEventListener('change', update);
-    update();
-    return () => shortWindow.removeEventListener('change', update);
-  }, [shortWindow]);
   return (
-    <section className="strip" aria-label={S.summaryTitle} data-compact={compact}>
+    <section className="strip" aria-label={S.summaryTitle}>
       <div className="scene">
         <TransferScene view={view} speed={summary.speed} reduced={reduced} modal={modal} />
       </div>
-      <dl id={figuresId}>
+      <dl>
         {KEYS.map((key) => {
           const fig = figs[key];
           return (
             <div key={key} className="strip-fig" title={S.summaryHints[key]}>
-              <dt>{key === 'speed' ? S.globalSpeed : S.summary[key]}</dt>
+              <dt className={key === 'speed' ? 'sr-only' : undefined}>{key === 'speed' ? S.globalSpeed : S.summary[key]}</dt>
               <dd className="metric">
                 {fig.value !== null ? (
                   <>
@@ -77,11 +64,8 @@ export function SummaryStrip({ summary, view, reduced, modal }: Props) {
           );
         })}
       </dl>
-      <button type="button" className="dashboard-toggle" aria-controls={figuresId}
-        aria-expanded={!compact} aria-label={label} data-hint={label}
-        onClick={() => setOverrides(previous => ({ ...previous, [size]: !previous[size] }))}>
-        <Icon name="chevronDown" size={17} />
-      </button>
+      <button type="button" data-control="insights" aria-label={S.insights.title} title={S.insights.title}
+        disabled={insights.disabled} onClick={insights.open}><Icon name="chart" size={17} /></button>
     </section>
   );
 }

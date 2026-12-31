@@ -1,6 +1,6 @@
 /* global window, document */
 import assert from 'node:assert/strict';
-import { group, job, snapshot } from './synthetic.mjs';
+import { group, groupAction, job, snapshot } from './synthetic.mjs';
 
 const member = (id, state, index, extra) => job(id, state, { groupId: group.id, index, ...extra });
 const row = (page, id) => page.locator('.job[data-queue-id="' + id + '"]');
@@ -23,25 +23,28 @@ async function filterMatrix(page) {
   const expected = {
     downloading: ['queued', 'probe', 'active', 'merge', 'track'],
     paused: ['held', 'blocked'], done: ['done', 'unknown'], failed: ['broken', 'skipped'],
-    all: states.map(j => j.id),
+    // By section: failures, then the unfinished, then the finished. A playlist starts closed.
+    all: ['broken', 'queued', 'probe', 'active', 'merge', 'held', 'blocked', 'done', 'unknown'],
   };
   for (const [key, matches] of Object.entries(expected)) {
     const control = filter(page, key);
-    assert.equal(await control.locator('.rail-count').innerText(), String(matches.length), key);
+    assert.equal(await control.locator('.rail-count').innerText(), String(key === 'all' ? states.length : matches.length), key);
     await control.press('Space');
     await page.locator('.app[data-filter="' + key + '"]').waitFor();
     assert.equal(await control.getAttribute('aria-pressed'), 'true');
     assert.equal(await page.locator('.rail-filters [aria-pressed=true]').count(), 1);
     assert.deepEqual(await ids(page), matches, key);
-    assert.equal(await page.locator('.group-head').count(), Number(matches.includes('track') || matches.includes('skipped')));
+    assert.equal(await page.locator('.group-head').count(), Number(key === 'all' || matches.includes('track') || matches.includes('skipped')));
   }
-  const pausable = ['openFolder', 'pause', 'more'];
-  const stop = ['openFolder', 'more'];
-  const remove = ['openFolder', 'more'];
+  await page.locator('.group [data-action=show]').click();
+  assert.deepEqual((await ids(page)).slice(-4), ['skipped', 'track', 'done', 'unknown']);
+  // The folder button shows on finished downloads only. It stays in the menu of the others.
+  const pausable = ['pause', 'more'];
+  const stop = ['more'];
   for (const [id, verbs] of Object.entries({
     queued: pausable, probe: pausable, active: pausable, track: pausable, merge: stop, blocked: stop,
-    held: ['openFolder', 'resume', 'more'], broken: ['openFolder', 'retry', 'more'],
-    skipped: remove, done: ['openFolder', 'openFile', 'more'], unknown: remove,
+    held: ['resume', 'more'], broken: ['retry', 'more'],
+    skipped: stop, done: ['openFolder', 'openFile', 'more'], unknown: ['openFolder', 'more'],
   })) assert.deepEqual(await actions(row(page, id)), verbs, id);
   await filter(page, 'paused').click();
   await action(row(page, 'blocked'), 'more').click();
@@ -77,6 +80,7 @@ async function retryResume(page) {
 
 async function clearEntries(page) {
   const done = row(page, 'complete');
+  await page.locator('.group [data-action=show]').click();
   await action(done, 'openFile').click();
   await action(done, 'openFolder').press('Space');
   const remaining = [member('skip', 'skipped', 1), job('broken', 'failed'), job('complete', 'done')];
@@ -112,25 +116,35 @@ async function collapsedGroup(page) {
   assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
   assert.deepEqual(await ids(page), ['outside']);
   assert.deepEqual(await scope(), ['0', '3', '1', '0', '1']);
-  assert.ok(await action(head, 'resume').isDisabled());
-  assert.ok(await action(head, 'cancel').isDisabled(), 'A filtered-out cut-off job prevents group cancellation');
-  await action(head, 'pause').click();
+  for (const verb of ['resume', 'cancel']) {
+    const blocked = await groupAction(page, verb);
+    assert.equal(await blocked.getAttribute('aria-disabled'), 'true', 'A filtered-out cut-off job prevents ' + verb);
+    assert.ok(await blocked.getAttribute('title'), 'Say why');
+    await blocked.press('Enter');
+  }
+  assert.deepEqual(await commands(page), []);
+  await (await groupAction(page, 'pause')).click();
   await publish(page, [finished, interrupted, { ...hidden, state: 'paused' }, outsider]);
-  await action(head, 'pause').waitFor({ state: 'detached' });
+  await page.waitForFunction(() => document.querySelector('.group-scope').textContent.match(/[0-9]+/g)[3] === '1');
   assert.deepEqual(await scope(), ['0', '3', '1', '1', '1']);
-  await action(head, 'resume').press('Enter');
+  const resume = await groupAction(page, 'resume');
+  assert.equal(await page.locator('.group [data-menu-action=pause]').count(), 0);
+  await resume.press('Enter');
   await publish(page, [finished, interrupted, hidden, outsider]);
-  await action(head, 'pause').waitFor();
-  assert.ok(await action(head, 'resume').isDisabled());
+  await page.waitForFunction(() => document.querySelector('.group-scope').textContent.match(/[0-9]+/g)[3] === '0');
+  assert.equal(await (await groupAction(page, 'resume')).getAttribute('aria-disabled'), 'true');
+  await page.keyboard.press('Escape');
   await toggle.press('Enter');
   assert.equal(await toggle.getAttribute('aria-expanded'), 'true');
   assert.deepEqual(await ids(page), ['finished', 'outside']);
   await filter(page, 'all').click();
+  assert.equal(await toggle.getAttribute('aria-expanded'), 'false', 'The whole list keeps its own choice');
+  await toggle.press('Enter');
   await action(row(page, 'hidden'), 'pause').press('Space');
   await publish(page, [finished, { ...interrupted, interrupted: false }, hidden, outsider]);
   // Wait for React to commit the recovery snapshot before reading the group action.
   await action(row(page, 'interrupted'), 'resume').waitFor({ state: 'attached' });
-  assert.ok(await action(head, 'cancel').isEnabled());
+  assert.equal(await (await groupAction(page, 'cancel')).getAttribute('aria-disabled'), null);
   assert.deepEqual(await commands(page), [
     ['group', group.id, 'pause'], ['group', group.id, 'resume'], ['job', 'hidden', 'pause'],
   ]);
@@ -145,27 +159,27 @@ async function lostGroupReply(page, ar) {
     };
   });
   const head = page.locator('.group-head');
-  const remove = head.getByRole('button', { name: ar ? 'إزالة من القائمة' : 'Remove from list', exact: true });
+  const remove = await groupAction(page, 'cancel');
+  assert.equal(await remove.innerText(), ar ? 'إزالة من القائمة' : 'Remove from list');
   page.once('dialog', dialog => dialog.accept());
   await remove.press('Enter');
   await page.getByText(ar ? 'تعذّر إتمام الإجراء. حاول مرة أخرى.' : 'Couldn’t complete this action. Try again.', { exact: true }).waitFor();
   assert.equal(await page.evaluate(() => window.fixture.removals), 1);
-  assert.ok(await remove.isEnabled());
+  assert.ok(await focused(action(head, 'more')));
   assert.equal(await head.count(), 1);
 }
 
 async function removeGroup(page, ar) {
   const head = page.locator('.group-head');
-  assert.deepEqual(await actions(head), ['toggle', 'cancel']);
+  assert.deepEqual(await actions(head), ['toggle', 'show', 'more']);
   assert.equal(await head.getByRole('progressbar').getAttribute('aria-valuenow'), '100');
-  const remove = head.getByRole('button', { name: ar ? 'إزالة من القائمة' : 'Remove from list', exact: true });
   for (const accept of [false, true]) {
     let message;
     page.once('dialog', dialog => {
       message = dialog.message();
       return accept ? dialog.accept() : dialog.dismiss();
     });
-    await remove.press('Enter');
+    await (await groupAction(page, 'cancel')).press('Enter');
     assert.ok(message.includes(group.title));
     assert.match(message, ar ? /ستبقى الملفات المكتملة/ : /Finished files are kept/);
     assert.doesNotMatch(message, /Partial files|الملفات الجزئية/);

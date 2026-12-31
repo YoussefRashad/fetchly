@@ -1,8 +1,7 @@
 /* global window */
 import assert from 'node:assert/strict';
-import { job, snapshot } from './synthetic.mjs';
+import { command, job, snapshot, switchedOn } from './synthetic.mjs';
 
-const toggle = page => page.locator('[data-control="sound"]');
 const publish = (page, state) => page.evaluate(next => window.fixture.publish(next), snapshot([job('clip', state)]));
 const counts = page => page.evaluate(() => [window.testAudio.contexts, window.testAudio.voices]);
 
@@ -43,8 +42,7 @@ export function offlineAudio() {
 
 async function prepare(page) {
   assert.ok(await page.evaluate(() => !!window.testAudio), 'Offline audio must be installed on first navigation');
-  await toggle(page).waitFor();
-  assert.equal(await toggle(page).getAttribute('aria-pressed'), 'false');
+  assert.equal(await switchedOn(page, 'sound'), false);
   assert.deepEqual(await counts(page), [0, 0]);
 }
 
@@ -55,7 +53,7 @@ async function remount(page, language) {
   await dialog.locator('select').filter({ has: page.locator('option[value="ar"]') }).selectOption(next);
   await dialog.locator('.dialog-actions .primary').click();
   await page.locator('html[lang="' + next + '"] .urlbar').waitFor();
-  assert.equal(await toggle(page).getAttribute('aria-pressed'), 'true');
+  assert.equal(await switchedOn(page, 'sound'), true);
 }
 
 export async function audio(test) {
@@ -67,20 +65,15 @@ export async function audio(test) {
         window.testAudio.Context = window.AudioContext;
         window.AudioContext = undefined;
       });
-      const name = await toggle(page).getAttribute('aria-label');
-      await toggle(page).click();
-      await page.locator('.sound-failure[role="status"]').waitFor();
-      assert.equal(await toggle(page).getAttribute('aria-pressed'), 'false');
-      assert.notEqual(await toggle(page).getAttribute('aria-label'), name);
-      await page.locator('.rail-settings').click();
-      await page.locator('.rail[inert]').waitFor();
-      assert.equal(await page.locator('.sound-failure').isVisible(), false);
-      await page.keyboard.press('Escape');
-      await page.locator('.rail:not([inert])').waitFor();
+      await command(page, 'sound');
+      const retry = page.locator('.dock-feedback[role=status] [data-action=retrySound]');
+      await retry.waitFor();
+      assert.equal(await switchedOn(page, 'sound'), false);
       assert.deepEqual(await counts(page), [0, 0]);
       await page.evaluate(() => { window.AudioContext = window.testAudio.Context; });
-      await toggle(page).click();
-      assert.equal(await toggle(page).getAttribute('aria-pressed'), 'true');
+      await retry.click();
+      await retry.waitFor({ state: 'detached' });
+      assert.equal(await switchedOn(page, 'sound'), true);
       assert.deepEqual(await counts(page), [1, 0]);
     });
     await check('one quiet completion across views and language', async page => {
@@ -88,8 +81,8 @@ export async function audio(test) {
       await publish(page, 'done');
       await page.waitForTimeout(550);
       assert.deepEqual(await counts(page), [0, 0], 'Muted completion must not initialize audio');
-      await toggle(page).click();
-      assert.equal(await toggle(page).getAttribute('aria-pressed'), 'true');
+      await command(page, 'sound');
+      assert.equal(await switchedOn(page, 'sound'), true);
       await page.locator('[data-control="atlas"]').click();
       await publish(page, 'downloading');
       await publish(page, 'done');
@@ -104,7 +97,7 @@ export async function audio(test) {
     });
     await check('local pause and resume, mute disconnects scheduled nodes', async page => {
       await prepare(page);
-      await toggle(page).click();
+      await command(page, 'sound');
       const action = name => page.getByRole('button', { name, exact: true }).click();
       await action(language === 'en' ? 'Pause' : 'إيقاف مؤقت');
       assert.deepEqual(await counts(page), [1, 0]);
@@ -114,8 +107,8 @@ export async function audio(test) {
       await publish(page, 'queued');
       await waitForVoices(page, 2);
       await publish(page, 'done');
-      await toggle(page).click();
-      assert.equal(await toggle(page).getAttribute('aria-pressed'), 'false');
+      await command(page, 'sound');
+      assert.equal(await switchedOn(page, 'sound'), false);
       await page.waitForTimeout(550);
       assert.deepEqual(await counts(page), [1, 2]);
       assert.equal(await page.evaluate(() => window.testAudio.render()), 0);

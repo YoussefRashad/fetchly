@@ -100,3 +100,7 @@
     text-underline-offset: 3px;
   }
 }
+
+.motion-switch { display: flex; align-items: center; gap: 8px; min-height: 40px; text-align: start; }
+.motion-switch span { flex: 1; min-width: 0; }
+.motion-switch small { display: block; color: var(--muted); }

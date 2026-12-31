@@ -10,7 +10,7 @@ build`, then `npm start`). Tick each one; note anything that differs from
 Use the [video button checklist](manual-checklist-video-button.md) for trusted pointer input,
 keyboard movement, scroll, resize, YouTube previews and the difference between dragging and clicking.
 
-## Pulse and Atlas
+## Downloads as List and Grid
 
 Use a scratch profile with synthetic downloads for these checks. The offline renderer fixture
 uses simulated events. Verify the following separately on Windows before release.
@@ -18,14 +18,20 @@ uses simulated events. Verify the following separately on Windows before release
 - [ ] Check English and Arabic in both themes at 125% and 150% scaling. Try the minimum
       window size and forced colors. Check the last row, controls and focus with stacked banners
       and a completion toast. Tab both directions with Narrator. Confirm the item name and action.
-- [ ] Toggle between Pulse and Atlas with an edited link, a filter and a collapsed playlist.
+- [ ] Toggle between List and Grid with an edited link, a filter and an open playlist.
       Keep the visible job, focus and counts. Verify the extension, full name on focus, and
       correct folder in deletion prompts. Cancel the prompt and check that nothing changed.
+- [ ] With five failed, some unfinished and some finished downloads, check the order of the three parts. Use the
+      button that shows all failures. Finish and fail a focused download. Focus stays on it, and Enter never acts on another one.
+- [ ] Add a download and a playlist from a filtered and scrolled list. Each new row is shown and focused once. Type in
+      the field straight after Add. The text and the focus stay.
+- [ ] Empty the list. Connect a browser opens the browser settings.
 - [ ] Turn motion off during a flash, then on again. Check OS motion reduction, backgrounding,
       minimization, modal dialogs and recovery. Confirm no late flash after motion was disabled.
 - [ ] Test muted startup and opt-in volume, with Windows notification sounds separately on and
       off. Blur the window while it is still visible. Check there are no delayed success sounds.
-- [ ] Reopen the window and verify Pulse and muted startup. Check that the existing Settings
+- [ ] Choose Grid and turn Motion off in Settings → Appearance, then press Escape. Reopen the window. Verify Grid, no motion
+      and muted startup. Check that the existing Settings
       language, theme and queue survive the session change.
 
 ## A1: local server and pairing
@@ -203,7 +209,7 @@ need the window in Arabic (Settings → Language → العربية, then Save).
 
 | # | Do | Expected |
 | --- | --- | --- |
-| 1 | Paste `ftp://x` into the link bar and press **إضافة**. | The error under the bar is Arabic: "أدخل رابطًا يبدأ بـ http:// أو https://", each link reading left to right. |
+| 1 | Paste `ftp://x` into the field and press **إضافة**. | The error under the field is Arabic: "لا يستطيع Fetchly فتح هذا الرابط. الصق رابطًا واحدًا كاملًا يبدأ بـ http أو https." No site is contacted. |
 | 2 | In Settings, set the port to `80` and press **حفظ**. | The dialog's error line is Arabic: "المنفذ يجب أن يكون عددًا صحيحًا من 1024 إلى 65535". Nothing is saved. |
 | 3 | On a PC where the download tools are not installed yet, put `"language": "ar"` in `%APPDATA%\fetchly\settings.json`, start Fetchly, disconnect the network and press **تثبيت**. | The install error stays English (for example "could not download …") and reads left to right inside the Arabic screen. |
 | 4 | Run `netsh interface ipv4 show excludedportrange protocol=tcp`. Pick a listed range that is **not** marked `*` and holds a port of 1024 or more, and save one of its ports in Settings. Ranges marked `*` are administered exclusions; in the Windows run on 2026-11-23, port 50000 in such a range (50000-50059) allowed a loopback bind, while 50100 in an unmarked range returned EACCES. | The banner is Arabic: "لا يمكن استخدام المنفذ … على هذا الكمبيوتر؛ اختر منفذًا آخر من الإعدادات", with the port in Western digits. If no unmarked range holds such a port, mark this row spec-only (`tests/server/port.test.ts`, `tests/renderer/bannersServer.test.ts`). |

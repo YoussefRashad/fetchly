@@ -1,27 +1,8 @@
 /* global document, window */
-// Opt-in offline renderer integration. Build first and use the repository suite lock.
+// Clip, clip from link, convert, find media and the batch review, from the Tools menu and a file's own menu.
 import assert from 'node:assert/strict';
-import console from 'node:console';
-import { existsSync } from 'node:fs';
-import { mkdir, readdir } from 'node:fs/promises';
-import { join } from 'node:path';
-import process from 'node:process';
-import { fileURLToPath, URL } from 'node:url';
-import { chromium } from 'playwright-core';
-import { offlineAudio } from './audio.mjs';
-import { bridge, group, job, snapshot } from './synthetic.mjs';
+import { group, job, snapshot } from './synthetic.mjs';
 
-const output = process.env.FETCHLY_E2E_DIR
-  ? join(process.env.FETCHLY_E2E_DIR, 'library-ui')
-  : fileURLToPath(new URL('../../.e2e-real/library-ui/', import.meta.url));
-const root = fileURLToPath(new URL('../../out/renderer/', import.meta.url));
-const origin = 'https://renderer.invalid/';
-const assets = new Map([[origin, join(root, 'index.html')]]);
-for (const file of await readdir(join(root, 'assets'), { withFileTypes: true })) {
-  if (file.isFile() && /^[\w.-]+\.(?:js|css|woff2?|svg|png)$/u.test(file.name)) {
-    assets.set(origin + 'assets/' + file.name, join(root, 'assets', file.name));
-  }
-}
 const video = 'https://studio.example/workshop.mp4';
 const source = 'https://studio.example/collection';
 const items = [
@@ -35,7 +16,7 @@ const items = [
 ];
 const queue = snapshot([
   job('film', 'done', { title: 'Cairo at dusk', fileName: 'Cairo at dusk.mp4', finalBytes: 320000000, actualHeight: 1080 }),
-  job('audio', 'done', { title: 'Field recordings', fileName: 'Field recordings.m4a' }),
+  job('audio', 'done', { title: 'Cairo street sounds', fileName: 'Cairo street sounds.m4a' }),
   job('archive', 'downloading', { title: 'Studio collection.zip', kind: 'file', bytesDone: 12000000,
     bytesTotal: 30000000, speed: 1800000, eta: 10 }),
 ]);
@@ -77,45 +58,20 @@ function installMedia(data) {
   };
 }
 
-const executablePath = [
-  'C:/Program Files/Google/Chrome/Application/chrome.exe',
-  'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',
-  chromium.executablePath(),
-].find(path => existsSync(path));
-assert.ok(executablePath, 'Install Chrome or Edge to run offline checks');
-await mkdir(output, { recursive: true });
-const browser = await chromium.launch({
-  executablePath, headless: true,
-  args: ['--disable-background-networking', '--host-resolver-rules=MAP * ~NOTFOUND', '--disable-quic'],
-});
-
-async function verify(language, width, height) {
-  const context = await browser.newContext({
-    serviceWorkers: 'block', offline: true, acceptDownloads: false, viewport: { width, height },
-    locale: language, colorScheme: language === 'ar' ? 'light' : 'dark', reducedMotion: 'reduce',
-  });
-  const label = language + '-' + width;
-  const issues = [];
-  try {
-    await context.route('**/*', route => {
-      const path = assets.get(route.request().url());
-      if (path && route.request().method() === 'GET') return route.fulfill({ path });
-      issues.push('Unexpected request');
-      return route.abort('blockedbyclient');
-    });
-    await context.addInitScript(bridge, { language, snapshot: queue, preferences: { theme: language === 'ar' ? 'dark' : 'light' } });
-    await context.addInitScript(offlineAudio);
-    const page = await context.newPage();
-    page.setDefaultTimeout(4000);
-    page.on('pageerror', error => issues.push(error.name));
-    await page.goto(origin);
-    await page.locator('html[lang="' + language + '"] .urlbar input').waitFor();
+export async function mediaTools(check) {
+  for (const language of ['en', 'ar']) for (const [width, height] of [[1120, 760], [720, 480]]) await check({
+    language, width, height, snapshot: queue, name: 'media tools from start to finish ' + width,
+    preferences: { theme: language === 'ar' ? 'dark' : 'light' },
+  }, async page => {
+    const label = language + '-' + width;
     await page.evaluate(installMedia, items);
-    const capture = async name => {
-      await page.evaluate(() => document.fonts.ready);
-      await page.screenshot({ path: join(output, name + '-' + label + '.png'), animations: 'disabled' });
+    const tool = async name => {
+      await page.locator('[data-control=tools]').click();
+      await page.locator('[data-menu-action=' + name + ']').click();
+    };
+    const fits = async name => {
       const overflow = await page.evaluate(() => {
-        const nodes = [document.documentElement, ...document.querySelectorAll('.media-dialog,.paste-review,.library,.media-choice')];
+        const nodes = [document.documentElement, ...document.querySelectorAll('.media-dialog,.paste-review,.media-choice')];
         return nodes.filter(el => el.scrollWidth > el.clientWidth + 1 || el.getBoundingClientRect().left < -1 ||
           el.getBoundingClientRect().right > window.innerWidth + 1).map(el => el.className || el.tagName);
       });
@@ -140,68 +96,46 @@ async function verify(language, width, height) {
     assert.ok(await apply.isDisabled(), 'Local copies have a shorter limit');
     await start.fill('00:00:12');
     await end.fill('00:00:24');
-    await capture('clip');
+    await fits('clip');
     await apply.click();
     await dialog.locator('.media-saved').waitFor();
     assert.deepEqual((await calls('clip')).map(r => [r.jobId, r.startMs, r.endMs]), [['film', 12000, 24000]]);
     await close();
 
-    await page.locator('[data-control=library]').click();
-    await page.locator('[data-tool=remote]').waitFor();
-    await capture('library');
-    const waiting = [job('waiting-a', 'queued'), job('waiting-b', 'queued')];
-    await page.evaluate(next => window.fixture.publish(next), snapshot([...queue.jobs, ...waiting]));
-    await page.locator('[data-queue-id="waiting-b"]').waitFor();
-    await page.locator('.library-heading button').first().click();
-    await page.waitForFunction(() => window.fixture.commands.length === 3);
-    assert.deepEqual(await page.evaluate(() => window.fixture.commands), [
-      ['job', 'waiting-a', 'pause'], ['job', 'waiting-b', 'pause'], ['job', 'archive', 'pause'],
-    ], 'Pause waiting files before releasing slots for more downloads');
-    await page.evaluate(next => window.fixture.publish(next), queue);
-    assert.ok(await page.evaluate(() => {
-      const row = document.querySelector('.library .state-downloading');
-      const a = row.querySelector('.job-main').getBoundingClientRect();
-      const b = row.querySelector('.lane-track').getBoundingClientRect();
-      const search = document.querySelector('.library input[type=search]');
-      const shortcut = document.querySelector('.library kbd');
-      return b.top >= a.bottom - 4 && b.width > 30 && row.scrollWidth <= row.clientWidth + 1 &&
-        (shortcut.clientWidth === 0 || document.defaultView.getComputedStyle(search).direction === document.documentElement.dir);
-    }), 'Progress must stay clear of transfer details and the search hint must follow text direction');
-    const search = page.locator('.library input[type=search]');
-    await page.keyboard.press('Control+k');
-    assert.ok(await search.evaluate(input => document.activeElement === input));
-    await search.fill('Cairo');
-    assert.equal(await page.locator('.library [data-queue-id]').count(), 1);
+    const search = async text => {
+      await page.keyboard.press('Control+k');
+      await page.keyboard.type(text);
+      await page.locator('[data-choice=all]').click();
+      await page.locator('.list-search').waitFor();
+    };
+    await search('Cairo');
+    assert.equal(await page.locator('.jobs [data-queue-id]').count(), 2);
     const show = page.locator('.toast [data-toast-action=show]');
     const finished = queue.jobs.map(j => j.id === 'archive' ? { ...j, state: 'done' } : j);
     await page.evaluate(next => window.fixture.publish(next), snapshot(finished));
     await show.click();
     await page.locator('[data-queue-id=archive] .job-name:focus').waitFor();
+    assert.equal(await page.locator('.list-search').count(), 0, 'Show clears a search that hides its download');
     const playlist = state => snapshot([...finished, job('member', state, { groupId: group.id, index: 1 })]);
     await page.evaluate(next => window.fixture.publish(next), playlist('downloading'));
-    await page.locator('[data-control=library]').click();
-    await page.locator('.library nav button').nth(1).click();
+    await search('Cairo');
     await page.evaluate(next => window.fixture.publish(next), playlist('done'));
     await show.click();
-    await page.locator('.group-head .twisty[aria-expanded=true]:focus').waitFor();
+    await page.locator('.group [aria-expanded=true]:focus').waitFor();
     await page.evaluate(next => window.fixture.publish(next), queue);
-    await page.locator('[data-control=library]').click();
-    const addLinks = page.locator('[data-tool=batch]');
-    await addLinks.click();
+    await tool('review');
     const editor = page.locator('.paste-review textarea');
     const batch = ['https://studio.example/one.zip', 'https://studio.example/two.zip'];
     await editor.fill([...batch, batch[0], 'invalid'].join('\n'));
     await page.keyboard.press('Escape');
-    for (const find of [page.locator('[data-tool=find]'), page.locator('.library-heading button').last()]) {
-      await find.click();
-      assert.match(await dialog.innerText(), language === 'ar' ? /اللصق الذكي/ : /Smart Paste/);
-      assert.equal(await dialog.locator('input[type=url]').count(), 0);
-      await apply.click();
-      assert.equal(await editor.inputValue(), [...batch, batch[0], 'invalid'].join('\n'));
-      await page.keyboard.press('Escape');
-    }
+    await tool('find');
+    assert.match(await dialog.innerText(), language === 'ar' ? /اللصق الذكي/ : /Smart Paste/);
+    assert.equal(await dialog.locator('input[type=url]').count(), 0);
+    await apply.click();
+    assert.equal(await editor.inputValue(), [...batch, batch[0], 'invalid'].join('\n'));
+    await page.keyboard.press('Escape');
     assert.equal((await calls('find')).length, 0);
-    await addLinks.click();
+    await tool('review');
     assert.equal(await editor.inputValue(), [...batch, batch[0], 'invalid'].join('\n'));
     await page.locator('[data-paste=apply]').click();
     await page.locator('[data-paste=files]').click();
@@ -232,11 +166,11 @@ async function verify(language, width, height) {
     await page.locator('.file-choice input').first().check();
     await toggleFiles.click();
     assert.equal(await page.locator('.file-choice input:checked').count(), 2);
-    await capture('batch');
+    await fits('batch');
     await page.locator('[data-paste=queue-files]').click();
     await page.locator('.paste-review').waitFor({ state: 'hidden' });
     assert.deepEqual(await page.evaluate(() => window.fixture.adds.map(r => r.url)), batch);
-    await page.locator('[data-tool=remote]').click();
+    await tool('remote');
     await dialog.locator('input[type=url]').fill(video);
     await page.evaluate(() => { window.fixture.durationMs = 1000; });
     await apply.click();
@@ -249,7 +183,7 @@ async function verify(language, width, height) {
     await page.keyboard.press('Escape');
     await dialog.waitFor({ state: 'hidden' });
     await page.evaluate(() => { delete window.fixture.durationMs; });
-    await page.locator('[data-tool=remote]').click();
+    await tool('remote');
     await dialog.locator('input[type=url]').fill(video);
     await failNext('inspectLink', 'capacity');
     await apply.click();
@@ -265,7 +199,7 @@ async function verify(language, width, height) {
     assert.equal((await calls('remote')).length, 0);
     await end.fill('00:18:00');
     assert.match(await dialog.locator('[role=status]').innerText(), /08:00/);
-    await capture('remote');
+    await fits('remote');
     await failNext('remote', 'sourceChanged');
     await apply.click();
     assert.match(await dialog.locator('[role=alert]').innerText(), /check the video again|افحص الفيديو مرة أخرى/iu);
@@ -289,10 +223,10 @@ async function verify(language, width, height) {
     ]);
     await close();
 
-    await page.locator('[data-tool=convert]').click();
+    await tool('convert');
     await dialog.locator('select').selectOption('film');
     await dialog.locator('.media-preset[data-height="480"]').click();
-    await capture('convert');
+    await fits('convert');
     await page.evaluate(() => { window.fixture.holdExport = true; });
     await apply.click();
     await dialog.locator('progress[value="42"]').waitFor();
@@ -319,11 +253,11 @@ async function verify(language, width, height) {
       };
       return x('7') < x('5') && x('5') < x('%');
     }), 'The percentage and its sign stay in reading order in both languages');
-    await capture('converted');
+    await fits('converted');
     assert.deepEqual((await calls('convert')).map(r => [r.jobId, r.height]), [['film', 480], ['film', 480]]);
     await close();
 
-    await page.locator('[data-tool=find]').click();
+    await tool('find');
     await dialog.locator('input[type=url]').fill(source);
     await apply.click();
     const boxes = dialog.locator('.media-choice input[type=checkbox]');
@@ -378,33 +312,20 @@ async function verify(language, width, height) {
     assert.equal(await dialog.locator('.media-choice:has(.media-error)').count(), 1);
     assert.equal(await dialog.locator('.media-choice input:checked').count(), 3);
     assert.equal(await page.locator('.paste-review').count(), 0);
-    await capture('unavailable');
+    await fits('unavailable');
     await dialog.locator('[data-media=skip]').click();
     await dialog.locator('.media-tabs button').first().click();
     assert.ok(await boxes.first().isChecked());
     assert.ok(await boxes.nth(2).isChecked());
-    await capture('find');
+    await fits('find');
     await apply.click();
     await page.locator('.paste-review').waitFor();
     assert.deepEqual((await calls('review')).map(r => [...r.indexes].sort()), [[0], [0, 1, 2], [0, 2]]);
     assert.equal(await page.locator('.paste-row input:checked').count(), 2);
     assert.deepEqual(await page.evaluate(() => window.fixture.adds.map(r => r.url)), batch);
-    await capture('handoff');
+    await fits('handoff');
     await page.locator('[data-paste=edit]').click();
     const links = (await page.locator('.paste-review textarea').inputValue()).trim().split(/\r?\n/u);
     assert.deepEqual(links.sort(), [items[0].url, items[2].url].sort());
-    assert.deepEqual(issues, []);
-    console.log('PASS Library offline renderer', label, 'Pulse clip, link, convert, media selection, Smart Paste');
-  } finally {
-    await context.close();
-  }
-}
-
-try {
-  for (const language of ['en', 'ar']) {
-    await verify(language, 1120, 760);
-    await verify(language, 720, 480);
-  }
-} finally {
-  await browser.close();
+  });
 }

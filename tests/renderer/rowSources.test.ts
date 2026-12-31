@@ -726,18 +726,13 @@ describe('components (derived, 4.2 to 4.4 and section 3): the DOM the style shee
       expect(jobList()).toMatch(/<GroupRow\b[^>]*today=\{\s*today\s*\}/);
     });
 
-    it('the headings are aria-hidden and run name, quality, size, speed, time left, added, actions: no status heading (DV-2)', () => {
-      const text = jobList();
-      const at = text.indexOf('className="jobs-head"');
-      expect(at, 'className="jobs-head"').toBeGreaterThan(-1);
-      const head = text.slice(text.lastIndexOf('<', at), text.indexOf('</div>', at));
-      expect(head).toContain('aria-hidden="true"');
-      expect([...head.matchAll(/className="(job-[a-z]+)"/g)].map((m) => m[1])).toEqual(['job-name', 'job-quality', 'job-size', 'job-speed', 'job-eta', 'job-added', 'job-actions']);
-      for (const word of ['c.name', 'c.quality', 'c.size', 'c.speed', 'c.timeLeft', 'c.added']) expect(head, word).toContain(word);
+    it('has no column headings: each value says what it is (plan 2026-12-30, phase 4)', () => {
+      expect(jobList()).not.toContain('jobs-head');
+      expect(css()).not.toContain('jobs-head');
     });
 
     it('keeps the list <ul className="jobs"> (the style sheet isolates it)', () => {
-      expect(jobList()).toContain('<ul className="jobs">');
+      expect(jobList()).toContain('<ul className="jobs"');
     });
   });
 
@@ -779,7 +774,7 @@ describe('components (derived, 4.2 to 4.4 and section 3): the DOM the style shee
   describe('no component has a return-type annotation and none names JSX.Element (C1 plan 5.4)', () => {
     it.each([
       ['JobRow.tsx', 'JobRowView'],
-      ['GroupRow.tsx', 'GroupRow'],
+      ['GroupRow.tsx', 'GroupRowView'],
       ['JobList.tsx', 'JobList'],
       ['Lanes.tsx', 'Lanes'],
     ])('%s: function %s has no return type, and the file never writes JSX.Element', (name, fn) => {
@@ -842,10 +837,9 @@ describe('styles.css, structure (6.9)', () => {
     }
   });
 
-  it('(derived, 4.6) the head sticks: .group-head holds position: sticky and top: 0, and .jobs-head does not stick', () => {
+  it('(derived, 4.6) the head sticks: .group-head holds position: sticky and top: 0', () => {
     expect(anyHolds(rules(css()), '.group-head', 'position: sticky')).toBe(true);
     expect(anyHolds(rules(css()), '.group-head', 'top: 0')).toBe(true);
-    for (const rule of withSelector(rules(css()), '.jobs-head')) expect(rule.body).not.toContain('sticky');
   });
 
   it('(derived, 4.6, 4.8) the focus offset is on the elements inside .job and .group-head: .job :focus-visible and .group-head :focus-visible hold outline-offset: -2px', () => {
@@ -1022,8 +1016,8 @@ describe('styles.css, the stuck head is flush with the top of the list (C4 A1, R
   /** The rules that style the playlist head itself. */
   const rulesForHead = (): Rule[] => rules(css()).filter((rule) => entries(rule.selector).some((entry) => /^\.group-head(?![\w-])/.test(subject(entry))));
 
-  it('(C4 A1) a rule whose selector is `main > :first-child`, outside any media query, holds margin-block-start: 8px (the 8px above the list scrolls with the content)', () => {
-    expect(anyHolds(rules(outsideMedia(css())), 'main > :first-child', 'margin-block-start: 8px')).toBe(true);
+  it('(C4 A1) a rule whose selector is `main > :first-child:not(.jobs)`, outside any media query, holds margin-block-start: 8px (the 8px above a message scrolls with the content)', () => {
+    expect(anyHolds(rules(outsideMedia(css())), 'main > :first-child:not(.jobs)', 'margin-block-start: 8px')).toBe(true);
   });
 
   it('(C4 A1) no rule for main holds padding-top, padding-block (or its -start) or any scroll-padding: the head sticks to the scrollport\'s top edge', () => {
@@ -1195,12 +1189,8 @@ describe('styles.css, the 735px block (6.9, Q-C4-1 = V-M, FN-6)', () => {
     expect(block().body).toContain("'kind name quality size actions'");
   });
 
-  it('the rule whose selector is .jobs-head .job-speed holds display: none (the Speed heading goes while its cell stays)', () => {
-    expect(anyHolds(rules(block().body), '.jobs-head .job-speed', 'display: none')).toBe(true);
-  });
-
-  it('no other rule in the block hides .job-speed (display: none or visibility: hidden)', () => {
-    const others = rules(block().body).filter((rule) => rule.selector !== '.jobs-head .job-speed' && rule.selector.includes('.job-speed'));
+  it('no rule in the block hides .job-speed (display: none or visibility: hidden)', () => {
+    const others = rules(block().body).filter((rule) => rule.selector.includes('.job-speed'));
     for (const rule of others) expect(rule.body, rule.selector).not.toMatch(/display\s*:\s*none|visibility\s*:\s*hidden/);
   });
 
@@ -1210,7 +1200,7 @@ describe('styles.css, the 735px block (6.9, Q-C4-1 = V-M, FN-6)', () => {
 
   it('(derived) the block hides no other column: no .job-added, .job-eta, .job-quality, .job-size or .job-actions display: none (a third column is not dropped)', () => {
     for (const rule of rules(block().body)) {
-      if (/(^|;)\s*display\s*:\s*none\b/.test(rule.body)) expect(rule.selector, 'the only rule that hides anything').toBe('.jobs-head .job-speed');
+      expect(rule.body, rule.selector).not.toMatch(/(^|;)\s*display\s*:\s*none\b/);
     }
   });
 
@@ -1228,7 +1218,7 @@ describe('styles.css, the 735px block (6.9, Q-C4-1 = V-M, FN-6)', () => {
 // 6.9: the width budget
 
 describe('the width budget (6.9, section 5)', () => {
-  const ROW = '.jobs-head, .job-main, .group-head';
+  const ROW = '.job-main, .group-head';
 
   /** The tokens of a value, split on spaces outside parentheses. */
   function tokens(value: string): string[] {
@@ -1351,8 +1341,8 @@ describe('the width budget (6.9, section 5)', () => {
     expect(heads[1]).toBeLessThan(heads[2] as number);
   });
 
-  it('(derived, 4.6) Pulse keeps one grid for headings and rows. Only the Atlas tile has its own columns', () => {
-    const offenders = rules(css()).filter((rule) => /\.(jobs-head|job-main|group-head)\b/.test(rule.selector) && rule.selector !== ROW && rule.body.includes('grid-template-columns'));
+  it('(derived, 4.6) Pulse keeps one grid for rows and playlist heads. Only the Atlas tile has its own columns', () => {
+    const offenders = rules(css()).filter((rule) => /\.(job-main|group-head)\b/.test(rule.selector) && rule.selector !== ROW && rule.body.includes('grid-template-columns'));
     expect(offenders.map((rule) => rule.selector)).toEqual(["[data-view='atlas'] .group-head", "[data-view='atlas'] .job-main"]);
     expect(offenders[0]?.body).toContain('grid-template-columns: 24px minmax(0, 1fr) auto');
     expect(offenders[1]?.body).toContain('grid-template-columns: minmax(0, 1fr) auto');
@@ -1367,7 +1357,7 @@ describe('the width budget (6.9, section 5)', () => {
 
   it('(derived, 5.1) the action column is the 156px minimum of C1 (a changed value is permitted remedy 1 and needs a new budget)', () => {
     const all = rules(css());
-    expect(withSelector(all, '.jobs-head .job-actions, .job-main .job-actions, .group-head .job-actions').some((rule) => holds(rule, 'min-width: 156px'))).toBe(true);
+    expect(withSelector(all, '.job-main .job-actions, .group-head .job-actions').some((rule) => holds(rule, 'min-width: 156px'))).toBe(true);
   });
 
   it('(derived, 5.1) the constants need() adds up: 10px between columns, 8px 10px of padding in a row, a 1px border on each side of a row (22 = 2 x 10 + 2)', () => {
@@ -1417,7 +1407,7 @@ describe('the width budget (6.9, section 5)', () => {
 // 4.6: the hand sums of the height table (derived)
 
 describe('styles.css, the heights of 4.6 add up (derived)', () => {
-  const ROW = '.jobs-head, .job-main, .group-head';
+  const ROW = '.job-main, .group-head';
 
   it.each([
     { language: 'English', prefix: '', rowH: 108, headH: 76 },
@@ -1442,10 +1432,6 @@ describe('styles.css, the heights of 4.6 add up (derived)', () => {
 
     expect(valueOf(all, `${prefix}.jobs`, '--row-h')).toBe(`${rowH}px`);
     expect(valueOf(all, `${prefix}.jobs`, '--head-h')).toBe(`${headH}px`);
-  });
-
-  it('the headings add no row gap of their own: .jobs-head holds row-gap: 0 (their second grid row is empty)', () => {
-    expect(anyHolds(rules(css()), '.jobs-head', 'row-gap: 0')).toBe(true);
   });
 
   it('the group lane is the third grid row across every column: grid-column: 1 / -1 and grid-row: 3', () => {

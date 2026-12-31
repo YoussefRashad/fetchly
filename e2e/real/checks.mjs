@@ -201,11 +201,17 @@ const base = {
     title: 'nonsense link',
     async run() {
       const { page, dir } = await open('c2');
-      const r = await submitUrl(page, 'hello');
+      // The field takes a word as a search, so there is nothing to add and Enter sends nothing.
+      const field = page.locator('header.urlbar input');
+      await field.fill('hello');
+      const blocked = await page.locator('header.urlbar button[type=submit]').isDisabled();
+      await field.press('Enter');
+      await sleep(1000);
+      const opened = await page.locator('.dialog').count();
       const list = await jobs(page);
       const files = await listFiles(dir);
-      const ev = `bar shows "${r.error ?? '(add dialog opened)'}"; jobs: ${list.length}; files in folder: ${files.length}`;
-      return r.error === 'Enter a link that starts with http:// or https://' && list.length === 0 && files.length === 0 ? pass(ev) : fail(ev);
+      const ev = `Add is ${blocked ? 'off' : 'on'}; dialogs: ${opened}; jobs: ${list.length}; files in folder: ${files.length}`;
+      return blocked && opened === 0 && list.length === 0 && files.length === 0 ? pass(ev) : fail(ev);
     },
   },
 

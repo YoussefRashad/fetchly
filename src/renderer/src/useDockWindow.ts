@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react';
 import type { DockMode, DockState, Settings } from '../../shared/types';
 import { queueAnchor, restoreQueueAnchor, type QueueAnchor } from './queueViewport';
 import { S } from './strings';
@@ -8,8 +8,12 @@ type Entry = Selection & { opener: HTMLButtonElement };
 type Problem = 'window' | 'save' | 'apply' | 'busy' | 'unknown' | 'sync' | 'folder';
 type SaveState = 'idle' | 'pending' | 'unconfirmed';
 
-/** Lives above both views so a forced restore cannot abandon a settings write. */
-export function useDockWindow(setSettings: (settings: Settings) => void) {
+/**
+ * Lives above both layouts so a forced restore cannot abandon a settings write.
+ * `onHidden` shows a row that something hides, and says false when that download is gone.
+ */
+export function useDockWindow(setSettings: (settings: Settings) => void, onHidden: (id: string) => boolean) {
+  const reveal = useEffectEvent(onHidden);
   const current = useRef<DockState | null>(null);
   const [selection, setSelection] = useState<Selection | null>(null);
   const returnId = useRef<string | null>(null);
@@ -46,6 +50,8 @@ export function useDockWindow(setSettings: (settings: Settings) => void) {
     returnId.current = null;
     control.current = null;
     anchor.current = null;
+    // A filter, a closed playlist or a finished transfer can have hidden the row meanwhile.
+    if (id && !document.querySelector('main [data-queue-id="' + CSS.escape(id) + '"]') && reveal(id)) return;
     const restore = () => {
       if (saved) restoreQueueAnchor(saved);
       if (document.querySelector('[role="dialog"], [role="alertdialog"]')) return;
@@ -53,10 +59,10 @@ export function useDockWindow(setSettings: (settings: Settings) => void) {
         '[data-queue-id="' + CSS.escape(id) + '"] [data-action=more]') : null;
       const target = [button, replacement, document.querySelector<HTMLElement>('[data-control="dock"]')]
         .find(node => node?.isConnected && !node.matches(':disabled') && node.getClientRects().length);
-      const heading = document.querySelector<HTMLElement>('.library-heading h1, .queue-heading h1');
+      const heading = document.querySelector<HTMLElement>('.queue-heading h1');
       const active = document.activeElement;
       if (active !== document.body && active !== target) return;
-      // Library can remount the row in another section while its transfer completes.
+      // The row can move to another section while its transfer completes.
       // Keep the saved viewport when the originating control is still in view.
       if (target && id && (target === button || target === replacement)) {
         target.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' });

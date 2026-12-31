@@ -10,14 +10,6 @@
   flex: none;
 }
 
-.sync-picker { position: relative; }
-
-.urlbar [data-sync='saved'] {
-  min-width: 38px;
-  padding-inline: 10px;
-  color: var(--accent);
-}
-
 .sync-panel {
   position: absolute;
   z-index: 4;
@@ -36,9 +28,3 @@
 .sync-panel select { min-width: 0; width: 100%; }
 .sync-panel [data-sync='check'] { color: var(--accent); }
 .sync-panel [data-sync='confirm'], .sync-save [role='alert'] { color: var(--bad); }
-.urlbar:has(.sync-picker) input { min-width: 0; }
-.urlbar:has(.paste-resume) [data-sync='saved'] span { display: none; }
-
-@media (max-width: 970px) {
-  .urlbar [data-sync='saved'] span, .urlbar:has(.sync-picker) kbd { display: none; }
-}

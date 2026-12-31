@@ -1,6 +1,5 @@
 /* global window, document, requestAnimationFrame */
 import assert from 'node:assert/strict';
-import { URL } from 'node:url';
 import { group, job, snapshot } from './synthetic.mjs';
 
 const commands = page => page.evaluate(() => window.fixture.commands);
@@ -140,23 +139,18 @@ async function localArtwork(page) {
   assert.equal(await tiles.locator('img').count(), 0);
   assert.equal(await tiles.locator('.gallery-ext').count(), 0, 'No duplicate suffix in the decorative artwork');
   assert.deepEqual(await page.locator('.job .name-suffix').allTextContents(), ['ZIP', '.wav', 'mp4', '.pdf']);
+  const patterns = new Set();
   for (const tile of await tiles.all()) {
     await tile.scrollIntoViewIfNeeded();
     assert.equal(await tile.getAttribute('aria-hidden'), 'true');
     const type = await tile.getAttribute('data-kind');
-    const url = await tile.locator('.thumb-tile').evaluate(node => window.getComputedStyle(node, '::after').backgroundImage);
-    assert.ok(url.startsWith('url("'), type + ' artwork is visible');
-    const image = new URL(url.slice(5, -2));
-    assert.equal(image.origin, new URL(page.url()).origin);
-    assert.ok(image.pathname.includes('atlas-' + type));
-    await tile.evaluate(async (node, src) => {
-      const img = node.ownerDocument.createElement('img');
-      img.src = src;
-      await img.decode();
-    }, image.href);
+    const pattern = await tile.locator('.thumb-tile').evaluate(node => window.getComputedStyle(node).backgroundImage);
+    assert.match(pattern, /gradient/, type + ' has its own pattern');
+    patterns.add(pattern);
+    assert.ok(await tile.locator('.icon').isVisible());
   }
+  assert.equal(patterns.size, 4);
   await page.emulateMedia({ forcedColors: 'active' });
-  assert.equal(await tiles.first().locator('.thumb-tile').evaluate(node => window.getComputedStyle(node, '::after').display), 'none');
   assert.ok(await tiles.first().locator('.icon').isVisible());
   await switchView(page, 'pulse');
   assert.equal(await tiles.count(), 0);
@@ -213,6 +207,7 @@ async function images(page, media) {
   for (const state of ['downloading', 'done']) {
     await page.evaluate(next => window.fixture.publish(next), snapshot([{ ...file, state }, member]));
     await render(page);
+    if (state === 'downloading') await page.locator('.group [data-action=show]').click();
     assert.equal(await tile.locator('.thumb-tile').count(), 2);
     assert.equal(await page.locator('.jobs img').count(), 0);
     assert.equal(await tile.locator('.gallery-ext').count(), 0, 'avoid a second archive extension');

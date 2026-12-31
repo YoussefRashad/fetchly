@@ -4,8 +4,8 @@ Names only, never values. Fetchly has no `.env` file and reads no secrets from t
 
 ## Renderer-only choices
 
-The workspace preview validates the optional `fetchly.studio.v1` presets and
-`fetchly.playlists.v1` video history independently of main-process settings.
+The workspace preview validates the optional `fetchly.studio.v1` presets, the
+`fetchly.layout.v1` layout and Motion choice and the `fetchly.playlists.v1` video history independently of main-process settings.
 See [storage limits and recovery](../../docs/persistence.md#renderer-preferences-and-playlist-history).
 Neither command searches nor speed history persist. Sound activation resets on launch.
 

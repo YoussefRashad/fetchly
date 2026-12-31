@@ -52,7 +52,7 @@ function SpeedChart({ rates, peak }: { rates: number[]; peak: number }) {
 
 export function DownloadInsights({ data, onClose }: Props) {
   const root = useRef<HTMLDivElement>(null);
-  const onKeyDown = useDialogFocus(root, onClose, ['.rail [data-control=insights]', '.urlbar input']);
+  const onKeyDown = useDialogFocus(root, onClose, ['.strip [data-control=insights]', '.urlbar input']);
   const heading = useId();
   const { history, speed, transferred, unreadable, storage, unknown } = data;
   const frame = useSyncExternalStore(history.subscribe, history.read);

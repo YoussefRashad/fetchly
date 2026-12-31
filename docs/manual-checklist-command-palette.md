@@ -1,59 +1,65 @@
-# Command palette
+# One field for links, downloads and tools
+
+The field at the top of the Downloads screen takes a link, finds a download and opens a tool. It replaces the
+separate command window. The rules that decide what a text means are in
+[amendment 1](plans/2026-12-30-one-downloads-view-amendment-1.md) and
+[amendment 2](plans/2026-12-30-one-downloads-view-amendment-2.md) of the plan.
 
 ## Entry points
 
-| Window | Find an action | Other shortcuts |
-| --- | --- | --- |
-| Pulse or Atlas | Search icon in the top bar, Ctrl+K or Ctrl+Shift+K | Ctrl+L focuses the link field |
-| Library | Search icon in the top bar or Ctrl+Shift+K | Ctrl+K keeps searching the Library |
-| Dock or Mini Player | Return to the main window first | Escape returns to Fetchly |
+| Window | How to reach the field |
+| --- | --- |
+| Downloads, as List or Grid | Click it, or press Ctrl+K, Ctrl+Shift+K or Ctrl+L |
+| Dock or Mini Player | Return to the main window first. Escape returns to Fetchly |
 
 With an Arabic keyboard layout active, try the physical K key with the same modifiers.
-Check that Library search and the command picker still open separately. The empty picker
-follows the interface direction. Enter English and Arabic queries in turn to check that
-the input follows the typed text.
 
-Search in English or Arabic in either interface. Partial words, mixed languages and
-Arabic with or without vowel marks work. For example, search for `schedule`,
-`studio`, `atlas` or `smart paste`. The picker searches actions. It does not search
-file contents, send queries to a server or keep a query history.
+## What a text does
 
-Use Up and Down to change the selection, Enter to choose it and Escape to cancel.
-Clicking outside closes the picker. An empty result leaves Enter inactive. Selecting
-an action opens its usual controls. The picker has no shortcut to remove a file,
-confirm an update or start a transfer.
+| Text | Result |
+| --- | --- |
+| Empty | Suggested actions |
+| One http or https link | Enter checks the link. Add does the same |
+| Several links | Enter opens them in Smart Paste |
+| A link Fetchly cannot open | A message, and no request to any site |
+| Anything else | Matching downloads first, then tools and settings |
+
+Search works in English or Arabic in either interface. Partial words, mixed languages and Arabic with or
+without vowel marks work, for example `schedule`, `studio` or `atlas`. The search covers names in the queue and
+actions. It does not search file contents, send the text to a server or keep a history.
+
+Up and Down change the selection and wrap around. Enter chooses. Escape goes one step at a time: it stops a running
+check, then closes the results, then clears the text. Clicking outside closes the results. No row removes a
+file, confirms an update or starts a transfer without its usual review.
 
 ## Checks
 
 Use a disposable profile and repeat these checks in both interface languages.
 
-1. Type an unfinished link, open Commands, type an unknown action and press Enter.
-   The picker stays open. Press Escape and check the draft and focus.
-2. Find Atlas while Pulse is open, switch, then use Enter a link. Check that the
-   existing draft is selected without a request to the site.
-3. Choose Smart Paste. Park a group of links, reopen Commands and resume that same
-   group. A link whose Add outcome is uncertain must still require queue inspection.
-4. Select a saved playlist from Library. The main link bar reappears with the saved
-   picker open. The first network request requires an explicit check.
-5. Open Smart folders, Speed & limits, Schedule and Video & audio. Check the
-   matching heading receives focus without changing a setting. Updates must leave
-   installation to the user.
-6. Open Download insights from Library and close it with Escape. Try the keyboard
-   commands while a Settings sheet or Dock is open. No second dialog should appear.
-7. Simulate an incoming browser offer while Commands is open. The offer has priority.
-   Confirm only the Add sheet remains, with no automatic queue action.
-8. Check the smallest window at 720 × 480. Verify both ends of the results list,
-   the top bar and the close control stay reachable. Repeat with Arabic text and
-   high contrast. Confirm keyboard navigation scrolls the selected action into view.
+1. Type a link and pause. Nothing is requested until Enter or Add. Press Enter, then Escape during the check:
+   the check stops and the link stays.
+2. Search for part of a download's name and press Enter. The queue shows that row with keyboard focus, even when a
+   status filter hid it. Search again and choose Show all. Only the matches remain, with a Clear search button.
+3. Check a link that fails, then use Ctrl+K to open Settings and close it. The link and its error are still there.
+4. Paste several links. Park them, then resume the same group with Review links. A link whose Add outcome is uncertain must
+   still require queue inspection, and the results must not cover its Check queue button.
+5. Open Tools. Try Add several links, Find media, Clip from link and Convert video. Saved playlists appears only
+   when this profile has saved one. Its first network request requires an explicit check.
+6. Find Smart folders, Speed & limits, Schedule and Video & audio. The matching heading receives focus
+   without changing a setting. Updates must leave installation to the user.
+7. Try the shortcuts while an Add sheet, Settings or Dock is open. No second dialog should appear.
+8. Simulate an incoming browser offer while the results are open. Confirm only the Add sheet remains, with
+   no automatic queue action.
+9. At 720 × 480, verify that the first and last results, the Add button and Tools stay reachable. Repeat with
+   Arabic text, a dark theme and high contrast. Keyboard navigation scrolls the selected row into view.
+10. With a screen reader, check that the field announces the number of results and the selected row.
 
 ## Automated coverage
 
-The unit suite covers matching, modifier keys, composition and wraparound. The
-offline renderer cases cover focus, filtering, hand-off, viewport widths and
-Library shortcut ownership. Build first and use the repository suite lock for UI runs.
+The unit suite covers what a text means, matching, ranking, modifier keys, composition and wraparound. The
+offline renderer cases cover focus, hand-off, kept links, the Tools menu, both languages and window widths.
+Build first and use the repository suite lock for UI runs.
 
-???: `node node_modules/vitest/vitest.mjs run tests/renderer/commandPalette.test.ts`
-
-???: `npm run build`
-
-???: `node e2e/ui/pulse-atlas.mjs --case commands`
+- `npx vitest run tests/renderer/omnibox.test.ts tests/renderer/omniboxResults.test.ts tests/renderer/commandPalette.test.ts`
+- `npm run build`
+- `node e2e/ui/pulse-atlas.mjs --case omnibox`

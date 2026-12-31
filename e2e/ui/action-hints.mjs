@@ -20,18 +20,18 @@ export async function actionHints(check) {
   for (const language of ['en', 'ar']) {
     const options = { language, width: 720, height: 480, snapshot: snapshot([job('sample', 'downloading')]) };
     await check({ ...options, name: 'Keyboard action hint preserves the file description and Escape retains focus' }, async page => {
-      const folder = action(page, 'openFolder');
-      const original = await folder.getAttribute('aria-describedby');
+      const more = action(page, 'more');
+      const original = await more.getAttribute('aria-describedby');
       assert.ok(original);
       await page.keyboard.press('Tab');
-      await folder.focus();
-      const tip = await visibleHint(page, folder);
-      const described = (await folder.getAttribute('aria-describedby')).split(/\s+/);
+      await more.focus();
+      const tip = await visibleHint(page, more);
+      const described = (await more.getAttribute('aria-describedby')).split(/\s+/);
       assert.ok(described.includes(original) && described.includes(await tip.getAttribute('id')));
       await page.keyboard.press('Escape');
       await tip.waitFor({ state: 'hidden' });
-      assert.equal(await folder.getAttribute('aria-describedby'), original);
-      assert.ok(await folder.evaluate(el => document.activeElement === el));
+      assert.equal(await more.getAttribute('aria-describedby'), original);
+      assert.ok(await more.evaluate(el => document.activeElement === el));
       const pause = action(page, 'pause');
       await pause.focus();
       await visibleHint(page, pause);

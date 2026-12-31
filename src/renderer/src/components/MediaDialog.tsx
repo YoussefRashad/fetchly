@@ -9,7 +9,6 @@ import { Icon } from './Icon';
 import { useDialogFocus } from './useDialogFocus';
 import '../mediaTools.css';
 
-export const LibraryContext = createContext(false);
 export const MediaContext = createContext<(target: ToolTarget) => void>(() => undefined);
 
 type Props = {
@@ -81,7 +80,7 @@ export function MediaDialog({ target, jobs, inert, close, resumeReview, review }
   const mounted = useRef(false);
   const root = useRef<HTMLDivElement>(null);
   const heading = useId();
-  const onKey = useDialogFocus(root, dismiss, ['[data-control="library"]']);
+  const onKey = useDialogFocus(root, dismiss, ['[data-control="tools"]']);
   const { mode } = target;
   const resumeFirst = mode === 'find' ? resumeReview : undefined;
   const source = mode === 'convert' || mode === 'clip' ? jobs.filter(canEdit) : [];

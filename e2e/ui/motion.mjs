@@ -1,9 +1,8 @@
 /* global window, document, performance, CanvasRenderingContext2D, Event, setInterval, clearInterval */
 import assert from 'node:assert/strict';
 import console from 'node:console';
-import { job, snapshot } from './synthetic.mjs';
+import { command, job, snapshot, switchedOn } from './synthetic.mjs';
 
-const control = page => page.locator('[data-control="motion"]');
 const canvas = page => page.locator('canvas.transfer-scene[aria-hidden=true]');
 const active = job('current', 'downloading', { speed: 8 * 1024 ** 2, bytesTotal: 1024 ** 3 });
 const publish = (page, jobs) => page.evaluate(next => window.fixture.publish(next), snapshot(jobs));
@@ -92,14 +91,20 @@ export async function motion(test) {
       await instrument(page);
       await page.emulateMedia({ reducedMotion: 'reduce' });
       await still(page, 'OS reduced motion');
-      assert.ok(await control(page).isDisabled());
+      await page.locator('.rail-settings').click();
+      assert.ok(await page.locator('.drawer [data-control=motion][aria-checked=false]').isDisabled());
+      await page.keyboard.press('Escape');
+      await command(page, 'motion');
+      await page.locator('.drawer [data-control=motion]:visible').waitFor();
+      await page.keyboard.press('Escape');
+      await page.locator('.drawer').waitFor({ state: 'detached' });
       await page.emulateMedia({ reducedMotion: 'no-preference' });
       await moving(page);
-      await control(page).click();
+      await command(page, 'motion');
       await page.locator('[data-control=atlas]').click();
       await still(page, 'App motion off after switching to Atlas');
-      assert.equal(await control(page).getAttribute('aria-pressed'), 'false');
-      await control(page).click();
+      assert.equal(await switchedOn(page, 'motion'), false);
+      await command(page, 'motion');
       await moving(page);
       await visibility(page, 'hidden');
       await still(page, 'Hidden');
@@ -138,19 +143,19 @@ export async function motion(test) {
         }
       });
       if (phase !== 'playing') await visibility(page, 'hidden');
-      if (phase === 'disabled') await control(page).click();
+      if (phase === 'disabled') await command(page, 'motion');
       await publish(page, [job('current', 'done')]);
       await page.locator('.job [data-action=openFile]').waitFor({ state: 'attached' });
       const flash = page.locator('.job-flash');
       if (phase === 'playing') await flash.waitFor({ state: 'attached' });
       if (phase !== 'disabled') {
         await waitUntil(page, () => window.flashListeners.size === 1);
-        await control(page).click();
+        await command(page, 'motion');
       }
       await waitUntil(page, () => window.flashListeners.size === 0);
       assert.equal(await flash.count(), 0);
       await page.locator('[data-control=atlas]').click();
-      await control(page).click();
+      await command(page, 'motion');
       await visibility(page, 'visible');
       await page.waitForTimeout(125);
       assert.equal(await flash.count(), 0, 'Re-enabling motion replayed a completion');
@@ -162,7 +167,7 @@ export async function motion(test) {
     await instrument(page);
     assert.equal(await page.locator('.job').count(), 200);
     const on = await trace(page, jobs);
-    await control(page).click();
+    await command(page, 'motion');
     await still(page, 'Motion off');
     const off = await trace(page, jobs);
     console.log('Scene frame trace', { on, off });

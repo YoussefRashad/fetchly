@@ -24,7 +24,7 @@ async function fits(page) {
 
 export async function fileMenu(check) {
   for (const language of ['en', 'ar']) {
-    for (const view of ['pulse', 'atlas', 'library']) {
+    for (const view of ['pulse', 'atlas']) {
       const playlist = job('fourth', 'paused', { groupId: 'playlist', index: 1 });
       const jobs = [active, job('two', 'downloading'), job('three', 'downloading'), playlist, done,
         job('error', 'failed'), job('hidden', 'skipped')];
@@ -51,9 +51,8 @@ export async function fileMenu(check) {
       });
     }
     const others = Array.from({ length: 36 }, (_, i) => job('busy' + i, 'downloading'));
-    await check({ name: 'Library reveals the followed row after it moves to completed', language,
+    await check({ name: 'the list reveals the followed row after it moves to completed', language,
       width: 720, height: 480, snapshot: snapshot([active, ...others]) }, async page => {
-      await page.locator('[data-control=library]').click();
       const trigger = page.locator('[data-queue-id=active] [data-action=more]');
       await trigger.press('Shift+F10');
       await item(page, 'follow').press('Enter');
@@ -65,7 +64,7 @@ export async function fileMenu(check) {
       await page.evaluate(() => new Promise(r => window.requestAnimationFrame(() => window.requestAnimationFrame(r))));
       assert.ok(await focused(trigger));
       assert.ok(await trigger.evaluate(el => {
-        const bounds = el.closest('.library-scroll').getBoundingClientRect();
+        const bounds = el.closest('main').getBoundingClientRect();
         const button = el.getBoundingClientRect();
         return button.top >= bounds.top && button.bottom <= bounds.bottom + 1;
       }), 'Restored keyboard focus must be visible');
@@ -81,7 +80,9 @@ export async function fileMenu(check) {
         await fits(page);
         await page.setViewportSize({ width: 680, height: 420 });
         await fits(page);
-        await page.locator('.urlbar input').click();
+        // The menu may cover the middle of the field at this size, so click its first letters.
+        const field = await page.locator('.urlbar input').boundingBox();
+        await page.locator('.urlbar input').click({ position: { x: language === 'ar' ? field.width - 6 : 6, y: field.height / 2 } });
         await menu(page).waitFor({ state: 'detached' });
         assert.ok(await focused(page.locator('.urlbar input')));
         assert.deepEqual(await commands(page), []);
@@ -132,7 +133,7 @@ export async function fileMenu(check) {
       snapshot: snapshot([done, ...Array.from({ length: 18 }, (_, i) => job('item' + i, 'paused'))]) }, async page => {
       await more(page).click();
       await fits(page);
-      await page.evaluate(() => { document.querySelector('main').scrollTop += 180; });
+      await page.evaluate(() => { document.querySelector('main').scrollTop -= 180; });
       await menu(page).waitFor({ state: 'detached' });
       assert.deepEqual(await commands(page), []);
     });

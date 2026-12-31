@@ -1,6 +1,6 @@
 import { FollowContext } from './followContext';
 import { canFollow } from '../model/followTransfer';
-import { LibraryContext, MediaContext } from './MediaDialog';
+import { MediaContext } from './MediaDialog';
 import { canPlay } from '../../../shared/playable';
 import { canEdit } from '../model/mediaTools';
 import { Fragment, memo, useContext, useEffect, useId, useReducer, useRef, useState, type RefObject } from 'react';
@@ -15,7 +15,7 @@ import { laneModel } from '../model/lanes';
 import { runQueueCommand } from '../queueCommand';
 import { sameRowProps } from '../rows';
 import { S } from '../strings';
-import { nameParts, splitName } from '../model/presentation';
+import { nameParts } from '../model/presentation';
 import { RequestDeleteContext } from './DeleteFileDialog';
 import { LanguageContext, WaitingUntilContext } from './languageContext';
 import { MotionContext } from './motionContext';
@@ -85,7 +85,6 @@ function SizeCell({ job }: { job: Job }) {
 function JobRowView({ job, live, onError, thumbSrc }: Props) {
   const name = job.fileName ?? (job.index !== null && job.baseName ? job.baseName : job.title);
   const [stem, suffix] = nameParts(name);
-  const extension = splitName(name)[1];
   const canOpen = job.state === 'done' && job.fileName !== null;
   const view = laneView(laneModel(job, live), job);
   useContext(LanguageContext);
@@ -93,8 +92,6 @@ function JobRowView({ job, live, onError, thumbSrc }: Props) {
   const waitLabel = waiting && job.state === 'queued' ? S.destination.waiting + ' ' + waiting : null;
   const follow = useContext(FollowContext);
   const edit = useContext(MediaContext);
-  const library = useContext(LibraryContext);
-  const badge = library && /^\.[a-z0-9]{2,4}$/iu.test(extension) ? extension.slice(1).toUpperCase() : '';
   const requestDelete = useContext(RequestDeleteContext);
   const { motion, reduced } = useContext(MotionContext);
   const quality = qualityLabel(job);
@@ -110,6 +107,8 @@ function JobRowView({ job, live, onError, thumbSrc }: Props) {
   const simpleProgress = (job.state === 'downloading' || job.state === 'paused') &&
     job.resumable && !job.interrupted && view.rows.length === 1 && view.rows[0]?.kind === 'bar';
   const partProgress = view.rows.length === 1 && view.rows[0]?.kind === 'bar' && view.rows[0].label === 'part';
+  // An unfinished row leaves out when it was added and the folder button. The folder stays in the menu.
+  const finished = job.state === 'done';
   const hasDetails = job.state === 'failed' || job.state === 'skipped';
 
   // The one-shot "just done" flash (D4; plan 4.2, amendment 1 A2 to A4, amendment 2 B1). The rules live in model/flash.ts;
@@ -214,14 +213,13 @@ function JobRowView({ job, live, onError, thumbSrc }: Props) {
       }}>
       {thumbSrc !== undefined && <GalleryTile job={job} src={thumbSrc} />}
       <div className="job-main" ref={mainRef}>
-        {badge ? <span aria-hidden="true" className="job-kind library-type" data-kind={badge}>{badge}</span> :
-          <Icon name={kindIcon(job)} className="job-kind" />}
+        <Icon name={kindIcon(job)} className="job-kind" />
         <span className="job-name" title={name} tabIndex={0}>
           <bdi dir="auto" className="job-name-text" id={nameId}>
             <span className="name-stem">{stem}</span>{suffix && <bdi dir="ltr" className="name-suffix">{suffix}</bdi>}
           </bdi>
         </span>
-        <span className="job-quality">{quality !== '' ? <bdi dir="ltr">{quality}</bdi> : '—'}</span>
+        <span className="job-quality">{quality !== '' ? <bdi dir="ltr">{quality}</bdi> : thumbSrc === undefined && '—'}</span>
         <SizeCell job={job} />
         <span className="job-status" title={waitLabel ?? statusText(job)} tabIndex={hasDetails ? 0 : undefined} aria-describedby={hasDetails ? nameId : undefined}>
           {waitLabel ? <span>{S.destination.waiting} <bdi dir="ltr">{waiting}</bdi></span> : job.state === 'failed' ? (
@@ -232,25 +230,20 @@ function JobRowView({ job, live, onError, thumbSrc }: Props) {
           ) : rowStatus(job, view).map((part, i) => (
             <Fragment key={i}>
               {i > 0 && ' · '}
-              <bdi>{part}</bdi>
+              {/* The moving bar says it to the eye. */}
+              <bdi className={part === S.status.downloading ? 'sr-only' : undefined}>{part}</bdi>
             </Fragment>
           ))}
         </span>
         <span className="job-speed">{speedText(job) !== '' && <bdi dir="ltr">{speedText(job)}</bdi>}</span>
         <span className="job-eta">{etaText(job) !== '' && <><bdi dir="ltr">{etaText(job)}</bdi><span className="eta-caption"> {S.etaLeft}</span></>}</span>
-        <span className="job-added" title={addedTitle(job.createdAt)}>
+        {finished && <span className="job-added" title={addedTitle(job.createdAt)}>
           <bdi>{addedText(job.createdAt)}</bdi>
-        </span>
+        </span>}
         <span className="job-actions">
-          {library && canEdit(job) && <>
-            <button type="button" className="library-video" aria-describedby={nameId}
-              onClick={() => edit({ mode: 'clip', jobId: job.id })}>{S.mediaTools.local}</button>
-            <button type="button" className="library-video" aria-describedby={nameId}
-              onClick={() => edit({ mode: 'convert', jobId: job.id })}>{S.mediaTools.convert}</button>
-          </>}
-          <button type="button" className="icon-btn" data-action="openFolder" aria-describedby={nameId} onClick={() => void open('folder')} data-hint={S.actionHints.openFolder} aria-label={S.openFolder}>
+          {finished && <button type="button" className="icon-btn" data-action="openFolder" aria-describedby={nameId} onClick={() => void open('folder')} data-hint={S.actionHints.openFolder} aria-label={S.openFolder}>
             <Icon name="folder" />
-          </button>
+          </button>}
           {canOpen && (
             <button type="button" data-action="openFile" data-hint={S.actionHints.openFile} aria-describedby={nameId} onClick={() => void open('file')}>
               {S.openFile}
