@@ -14,6 +14,7 @@ interface Props {
 const icons: Record<string, IconName> = {
   follow: 'open', play: 'play', clip: 'film', convert: 'retry', openFolder: 'folder', openFile: 'open', pause: 'pause', resume: 'play',
   retry: 'retry', cancel: 'close', remove: 'list', removeWithFile: 'trash',
+  review: 'stack', saved: 'list', find: 'globe', remote: 'film',
 };
 
 function usable(anchor: HTMLButtonElement) {

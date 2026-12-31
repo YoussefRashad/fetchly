@@ -6,6 +6,8 @@ Living feature index · Local preview status · No release commitment
 
 [Interactive preview](prototypes/index.html) · [Design critique](prototypes/critique.md) · [Implementation plan](../plans/2026-12-20-smart-paste-dock.md)
 
+[One Downloads view](prototypes/one-downloads-view/README.md), approved on 2026-12-30 · [Implementation plan](../plans/2026-12-30-one-downloads-view.md)
+
 [Library and media workflows](media-workflows-draft.md) · [Interactive Library prototype](prototypes/library.html) · [Local clipping](video-clipping-draft.md) · [Floating Mini Player](floating-mini-player-draft.md)
 
 [Smart Paste](smart-paste.md) and [Fetchly Dock](fetchly-dock.md) share a link review flow in the local implementation. See [verification and remaining hardware checks](../manual-checklist-smart-paste-dock.md). [Smart Folders and Download Scheduler](../manual-checklist-organization.md) are now in local testing. The [Library preview checks](../manual-checklist-library.md) cover direct-file batches, link clips, local copies and public page scans. The [workspace preview](../releases/workspace-preview.md) adds the remaining five workflows below. [Video button movement](../manual-checklist-video-button.md) ships separately in the local extension build.
@@ -23,7 +25,7 @@ Living feature index · Local preview status · No release commitment
 | Download Scheduler | Schedule transfer windows and speed limits by local time. | Handle sleep, clock changes and manual pauses without unexpected resumes. |
 | Floating Mini Player | Keep one transfer's progress, speed and controls visible while working. | [Follow in Dock](../manual-checklist-smart-paste-dock.md#follow-in-dock-local-preview) is available in the local preview. The [local player](../releases/mini-player.md) now plays completed videos in the expanded window. |
 | Video Clipping | Select a time range on a timeline and preview the output duration. | Test precision and temporary disk usage on supported unprotected media. |
-| [Command Palette](../manual-checklist-command-palette.md) | Use Ctrl+Shift+K in all main views or Ctrl+K outside Library to find actions in English or Arabic. | Match visible control availability and preserve confirmations for destructive actions. |
+| [One field](../manual-checklist-command-palette.md) | Use Ctrl+K in any main view to paste a link or find a download, tool or setting in English or Arabic. | Match visible control availability and preserve confirmations for destructive actions. |
 | [Download Insights](../manual-checklist-insights.md) | Inspect the last minute of speed, queue progress and estimated space. | Explain estimates, bound local retention and avoid recording URLs. |
 | [Sound Packs](../manual-checklist-studio.md) | Preview and choose a set of short transfer cues. | Keep sound opt-in, respect mute and avoid overlapping cues. |
 | [Themes Studio](../manual-checklist-studio.md) | Customize colors, background and the transfer visualizer. | Preserve contrast, readable RTL layouts and reduced motion with a reset action. |

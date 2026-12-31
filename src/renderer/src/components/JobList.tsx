@@ -3,6 +3,7 @@ import type { Snapshot } from '../../../shared/types';
 import type { QueueError } from '../errors';
 import type { Filter } from '../format';
 import { gallerySource } from '../model/thumbTile';
+import { searchItems } from '../model/queueSearch';
 import { dayStamp, listItems } from '../rows';
 import { S } from '../strings';
 import { GalleryContext } from './galleryContext';
@@ -14,6 +15,8 @@ import { ShowAllContext } from './showAllContext';
 interface Props {
   snapshot: Snapshot;
   filter: Filter;
+  /** The search of the list, blank for none. */
+  search: string;
   onError(info: QueueError): void;
 }
 
@@ -28,7 +31,7 @@ export function JobList(props: Props) {
   return <QueueFocusBoundary><QueueContent {...props} /></QueueFocusBoundary>;
 }
 
-function QueueContent({ snapshot, filter, onError }: Props) {
+function QueueContent({ snapshot, filter, search, onError }: Props) {
   const showAll = useContext(ShowAllContext);
   const thumbs = useContext(GalleryContext);
   const { jobs } = snapshot;
@@ -47,11 +50,11 @@ function QueueContent({ snapshot, filter, onError }: Props) {
   }
 
   // A playlist appears once, where its first item sits in the list.
-  const items = listItems(snapshot, filter);
+  const items = searchItems(listItems(snapshot, filter), search);
   if (items.length === 0) {
     return (
       <div className="empty empty-filter">
-        <p>{S.emptyFilter}</p>
+        <p>{search ? S.mediaTools.noMatch : S.emptyFilter}</p>
         {showAll !== null && (
           <button type="button" onClick={showAll}>
             {S.showAll}

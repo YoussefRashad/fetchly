@@ -77,17 +77,17 @@ These options are off by default and available starting with Beta 2.
 - **Completion notifications.** Select an in-app notification to focus its
   row or expand its playlist. For individual items, use Open or Open folder.
   The close button dismisses the notification.
-- **[Commands](docs/manual-checklist-command-palette.md).** Press Ctrl+Shift+K in any main view. Ctrl+K
-  also works in Pulse and Atlas. Search actions in English or Arabic, then press Enter to open their usual controls.
+- **[One field](docs/manual-checklist-command-palette.md).** Paste a link, or type to find a download, a tool
+  or a setting in English or Arabic. Press Ctrl+K in any main view to reach it. A link is checked only after Enter or Add.
 - **[Download insights](docs/manual-checklist-insights.md).** Select the bar chart in the top bar
   to see live speed, the last minute of peak speeds and queue totals. Space estimates use recorded sizes.
 - **[Playlist Sync](docs/manual-checklist-playlist-sync.md).** Paste a standard YouTube playlist page
-  and choose Save playlist. Use Saved playlists to check for new videos and review what to add.
+  and choose Save playlist. Use Saved playlists in the Tools menu to check for new videos and review what to add.
   This opt-in feature remembers playlist and video IDs locally. Forget playlist clears its saved list.
 - **[Themes Studio and sound packs](docs/manual-checklist-studio.md).** Go to Settings → Appearance
   to preview accents, backgrounds, wave styles and sounds. Save to keep your choices in this profile.
   Sound starts muted every session.
-- **Library (preview).** Use the Library tab for search (Ctrl+K), filters, total speed and file actions.
+- **Library (preview).** Use the Library tab for search, filters, total speed and file actions.
   Add links opens Smart Paste. Select two or more links and review the direct files together.
   Review the names, folders and combined size. Clear the selection or select eligible files together,
   then confirm once. Files needing more choices stay in review. The queue limit controls how many

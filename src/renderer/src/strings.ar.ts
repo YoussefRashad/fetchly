@@ -6,6 +6,7 @@ import { NOT_REGULAR_FILE } from '../../shared/errors';
 import { playerAR } from './miniPlayerStrings';
 import { dockAR } from './dockStrings';
 import { pasteAR } from './pasteStrings';
+import { omniboxAR } from './omniboxStrings';
 import { fsi } from '../../shared/i18n';
 import type { Strings } from './strings';
 
@@ -18,7 +19,7 @@ export const AR: Strings = {
   ...playlistSyncAr,
   studio: studioAr,
   insights: insightsAR,
-  commands: { title: 'الأوامر', search: 'ابحث عن إجراء', empty: 'لم نجد إجراءً مطابقًا', move: 'تنقّل', link: 'أدخل رابطًا' },
+  omnibox: omniboxAR,
   mediaTools: mediaAR,
   player: playerAR, dock: dockAR, paste: pasteAR,
   dockSaveBusy: 'جارٍ حفظ الإعدادات. حاول مجددًا بعد قليل.',
@@ -31,7 +32,7 @@ export const AR: Strings = {
   motion: 'تأثيرات الحركة', osMotion: 'الحركة متوقفة من إعدادات النظام',
   sound: 'المؤثرات الصوتية', retrySound: 'الصوت غير متاح. حاول مرة أخرى.',
   globalSpeed: 'السرعة الإجمالية',
-  urlPlaceholder: 'الصق رابط فيديو أو قائمة تشغيل أو ملف',
+  urlPlaceholder: 'الصق رابطًا، أو ابحث في التنزيلات والأدوات',
   add: 'إضافة',
   preferredQuality: 'الجودة المفضلة',
   checkingFormats: 'جارٍ البحث عن صيغ الفيديو…',

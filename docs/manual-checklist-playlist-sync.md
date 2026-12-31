@@ -11,7 +11,7 @@ not check subscriptions at startup or run a timer.
 1. Paste one eligible link into the queue's link field. Choose **Save playlist** in the
    Add sheet. Close the sheet without downloading anything. Saving uses all recognizable,
    currently available video IDs as the starting point, regardless of the download checkboxes.
-2. Restart Fetchly. Open **Saved playlists** next to the link field, select the list and
+2. Restart Fetchly. Open **Tools** next to the link field, choose **Saved playlists**, select the list and
    choose **Check for new videos**. The picker can use a retained queue group's name.
    A list with no matching group appears by ID.
 3. Review new videos, choose quality, subtitles and folder, then choose **Download**.
@@ -62,7 +62,7 @@ download. Keep real-app checks separate and follow the shared suite lock in AGEN
   result cannot open a dialog. Repeat with a failed probe and then retry manually.
   Check the draft is unchanged.
 - Simulate a lost Add reply. Verify the saved check, a single paste and a Smart Paste
-  review opened with Ctrl+K all block the same playlist, including a different sharing
+  review opened from Tools all block the same playlist, including a different sharing
   parameter or mobile host. Select all, edit or restore rows and check direct files.
   Unrelated links must remain usable. Inspect the queue and explicitly reopen the
   original selection. The inspection itself must never resend an Add.

@@ -163,13 +163,10 @@ async function verify(language, width, height) {
       const a = row.querySelector('.job-main').getBoundingClientRect();
       const b = row.querySelector('.lane-track').getBoundingClientRect();
       const search = document.querySelector('.library input[type=search]');
-      const shortcut = document.querySelector('.library kbd');
       return b.top >= a.bottom - 4 && b.width > 30 && row.scrollWidth <= row.clientWidth + 1 &&
-        (shortcut.clientWidth === 0 || document.defaultView.getComputedStyle(search).direction === document.documentElement.dir);
-    }), 'Progress must stay clear of transfer details and the search hint must follow text direction');
+        document.defaultView.getComputedStyle(search).direction === document.documentElement.dir;
+    }), 'Progress must stay clear of transfer details and the search box must follow text direction');
     const search = page.locator('.library input[type=search]');
-    await page.keyboard.press('Control+k');
-    assert.ok(await search.evaluate(input => document.activeElement === input));
     await search.fill('Cairo');
     assert.equal(await page.locator('.library [data-queue-id]').count(), 1);
     const show = page.locator('.toast [data-toast-action=show]');
