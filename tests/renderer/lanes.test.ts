@@ -1,6 +1,7 @@
 // C2 section 5.2: laneModel (src/renderer/src/model/lanes.ts).
 // Marks as in the plan: (+) = a row the plan adds; (P) = a row with a live entry (PROVISIONAL with 5.1 and rows 7 to 11).
 // "derived" = not a table row: it enumerates a rule (every state, every lane form) or checks a stated promise.
+import { streamFraction } from '../../src/shared/progress';
 import { describe, expect, it } from 'vitest';
 import { laneModel, type Fill, type Lane, type LaneModel, type Tone } from '../../src/renderer/src/model/lanes';
 import type { Job, JobLive, JobState, Quality, StreamRole } from '../../src/shared/types';
@@ -47,8 +48,8 @@ const ROWS: Row[] = [
   ['11 (P) media paused 80/200, stream video', media({ state: 'paused', bytesDone: 80, bytesTotal: 200 }), stream('video'), pair(lane(known(0.4), 'paused'), lane(EMPTY, 'paused'))],
   ['12 media paused 80/200, no live', media({ state: 'paused', bytesDone: 80, bytesTotal: 200 }), undefined, single(known(0.4), 'paused')],
   ['13 file failed 50/200', file({ state: 'failed', bytesDone: 50, bytesTotal: 200 }), undefined, single(known(0.25), 'failed')],
-  ['14 media failed 0/null', media({ state: 'failed' }), undefined, single(EMPTY, 'failed')],
-  ['15 queued 0/null', media({ state: 'queued' }), undefined, single(EMPTY, 'waiting')],
+  ['14 media failed 0/null', media({ state: 'failed' }), undefined, NONE],
+  ['15 queued 0/null', media({ state: 'queued' }), undefined, NONE],
   ['16 queued, reason retrying (2/3), 50/200', media({ state: 'queued', reason: 'retrying (2/3)', bytesDone: 50, bytesTotal: 200 }), undefined, single(known(0.25), 'waiting')],
   ['17 file downloading 300/200', file({ state: 'downloading', bytesDone: 300, bytesTotal: 200 }), undefined, single(known(1), 'active')],
   ['18 file downloading 0/0', file({ state: 'downloading', bytesDone: 0, bytesTotal: 0 }), undefined, single(UNKNOWN, 'active')],
@@ -64,7 +65,7 @@ const ROWS: Row[] = [
   ['25 (P) media downloading 5/null, stream video', media({ state: 'downloading', bytesDone: 5, bytesTotal: null }), stream('video'), pair(lane(UNKNOWN, 'active'), lane(EMPTY, 'waiting'))],
   ['26 (P) media audio m4a downloading 10/40, stream video', media({ state: 'downloading', quality: AUDIO_M4A, bytesDone: 10, bytesTotal: 40 }), stream('video'), single(known(0.25), 'active')],
   ['27 (P) file downloading 50/200, stream video', file(dl), stream('video'), single(known(0.25), 'active')],
-  ['28 file queued 0/100', file({ state: 'queued', bytesDone: 0, bytesTotal: 100 }), undefined, single(known(0), 'waiting')],
+  ['28 file queued 0/100', file({ state: 'queued', bytesDone: 0, bytesTotal: 100 }), undefined, NONE],
   ['29 media probing 50/200, no live', media({ state: 'probing', bytesDone: 50, bytesTotal: 200 }), undefined, single(known(0.25), 'waiting')],
   ['30 file merging', file({ state: 'merging' }), undefined, merge(1)],
   ['31 (P) media merging, stream audio, segments [1]', media({ state: 'merging' }), makeLive({ stream: 'audio', segments: [1] }), merge(2)],
@@ -76,7 +77,7 @@ const ROWS: Row[] = [
   ['37 (+) media max 720 merging', media({ state: 'merging', quality: MAX_720 }), undefined, merge(2)],
   ['38 (+)(P) media probing 0/null, stream audio', media({ state: 'probing' }), stream('audio'), pair(lane(FULL, 'waiting'), lane(EMPTY, 'waiting'))],
   ['39 (+)(P) media queued 0/null, stream video', media({ state: 'queued' }), stream('video'), pair(lane(EMPTY, 'waiting'), lane(EMPTY, 'waiting'))],
-  ['40 (+) media paused 0/null, no live', media({ state: 'paused' }), undefined, single(EMPTY, 'paused')],
+  ['40 (+) media paused 0/null, no live', media({ state: 'paused' }), undefined, NONE],
   ['41 (+) file downloading -5/200', file({ state: 'downloading', bytesDone: -5, bytesTotal: 200 }), undefined, single(known(0), 'active')],
   ['42 (+)(P) media downloading 50/200, stream "subs"', media(dl), stream(OTHER), single(known(0.25), 'active')],
   ['43 (+) media with quality null, merging', media({ state: 'merging', quality: null }), undefined, merge(2)],
@@ -151,12 +152,13 @@ describe('the fill of the current stream (derived: every state, every way a size
   ])('%s with no known size is %j', (state, fill) => {
     const totals: Array<number | null> = [null, 0, -1, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY];
     for (const bytesTotal of totals) {
+      // One empty lane says nothing, so it is left out (plan 2026-12-30, phase 4).
       const model = laneModel(file({ state, bytesDone: 5, bytesTotal }), undefined);
-      expect(model).toMatchObject({ form: 'single', fill });
+      expect(model).toMatchObject(fill === EMPTY ? NONE : { form: 'single', fill });
     }
     // A count that is not a number is not known either (OD-2).
     for (const bytesDone of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
-      expect(laneModel(file({ state, bytesDone, bytesTotal: 200 }), undefined)).toMatchObject({ form: 'single', fill });
+      expect(laneModel(file({ state, bytesDone, bytesTotal: 200 }), undefined)).toMatchObject(fill === EMPTY ? NONE : { form: 'single', fill });
     }
   });
 
@@ -167,10 +169,12 @@ describe('the fill of the current stream (derived: every state, every way a size
     ['paused', 'paused'],
     ['failed', 'failed'],
   ])('%s with a size is "known", never "full" (also above 100%%)', (state, tone) => {
-    expect(laneModel(file({ state, bytesDone: 0, bytesTotal: 200 }), undefined)).toEqual(single(known(0), tone));
+    // A queued download that has not started has no lane.
+    const none = state === 'queued' ? NONE : single(known(0), tone);
+    expect(laneModel(file({ state, bytesDone: 0, bytesTotal: 200 }), undefined)).toEqual(none);
     expect(laneModel(file({ state, bytesDone: 200, bytesTotal: 200 }), undefined)).toEqual(single(known(1), tone));
     expect(laneModel(file({ state, bytesDone: 300, bytesTotal: 200 }), undefined)).toEqual(single(known(1), tone));
-    expect(laneModel(file({ state, bytesDone: -5, bytesTotal: 200 }), undefined)).toEqual(single(known(0), tone));
+    expect(laneModel(file({ state, bytesDone: -5, bytesTotal: 200 }), undefined)).toEqual(none);
   });
 
   it('the current stream of a pair has the same fill rule: unknown while downloading, else empty', () => {
@@ -408,6 +412,9 @@ describe('invariants over every combination (derived)', () => {
           fills.push(model.video.fill, model.audio.fill);
           for (const l of [model.video, model.audio]) expect(TONES).toContain(l.tone);
         }
+      } else if (model.form === 'none') {
+        expect(job.state, 'a running download always has a lane').not.toBe('downloading');
+        expect(streamFraction(job) ?? 0, 'progress is never left out').toBe(0);
       } else {
         expect(model.form).toBe('single');
         if (model.form === 'single') {

@@ -107,6 +107,8 @@ function JobRowView({ job, live, onError, thumbSrc }: Props) {
   const simpleProgress = (job.state === 'downloading' || job.state === 'paused') &&
     job.resumable && !job.interrupted && view.rows.length === 1 && view.rows[0]?.kind === 'bar';
   const partProgress = view.rows.length === 1 && view.rows[0]?.kind === 'bar' && view.rows[0].label === 'part';
+  // An unfinished row leaves out when it was added and the folder button. The folder stays in the menu.
+  const finished = job.state === 'done';
   const hasDetails = job.state === 'failed' || job.state === 'skipped';
 
   // The one-shot "just done" flash (D4; plan 4.2, amendment 1 A2 to A4, amendment 2 B1). The rules live in model/flash.ts;
@@ -228,19 +230,20 @@ function JobRowView({ job, live, onError, thumbSrc }: Props) {
           ) : rowStatus(job, view).map((part, i) => (
             <Fragment key={i}>
               {i > 0 && ' · '}
-              <bdi>{part}</bdi>
+              {/* The moving bar says it to the eye. */}
+              <bdi className={part === S.status.downloading ? 'sr-only' : undefined}>{part}</bdi>
             </Fragment>
           ))}
         </span>
         <span className="job-speed">{speedText(job) !== '' && <bdi dir="ltr">{speedText(job)}</bdi>}</span>
         <span className="job-eta">{etaText(job) !== '' && <><bdi dir="ltr">{etaText(job)}</bdi><span className="eta-caption"> {S.etaLeft}</span></>}</span>
-        <span className="job-added" title={addedTitle(job.createdAt)}>
+        {finished && <span className="job-added" title={addedTitle(job.createdAt)}>
           <bdi>{addedText(job.createdAt)}</bdi>
-        </span>
+        </span>}
         <span className="job-actions">
-          <button type="button" className="icon-btn" data-action="openFolder" aria-describedby={nameId} onClick={() => void open('folder')} data-hint={S.actionHints.openFolder} aria-label={S.openFolder}>
+          {finished && <button type="button" className="icon-btn" data-action="openFolder" aria-describedby={nameId} onClick={() => void open('folder')} data-hint={S.actionHints.openFolder} aria-label={S.openFolder}>
             <Icon name="folder" />
-          </button>
+          </button>}
           {canOpen && (
             <button type="button" data-action="openFile" data-hint={S.actionHints.openFile} aria-describedby={nameId} onClick={() => void open('file')}>
               {S.openFile}

@@ -38,13 +38,13 @@ async function filterMatrix(page) {
   }
   await page.locator('.group [data-action=show]').click();
   assert.deepEqual((await ids(page)).slice(-4), ['skipped', 'track', 'done', 'unknown']);
-  const pausable = ['openFolder', 'pause', 'more'];
-  const stop = ['openFolder', 'more'];
-  const remove = ['openFolder', 'more'];
+  // The folder button shows on finished downloads only. It stays in the menu of the others.
+  const pausable = ['pause', 'more'];
+  const stop = ['more'];
   for (const [id, verbs] of Object.entries({
     queued: pausable, probe: pausable, active: pausable, track: pausable, merge: stop, blocked: stop,
-    held: ['openFolder', 'resume', 'more'], broken: ['openFolder', 'retry', 'more'],
-    skipped: remove, done: ['openFolder', 'openFile', 'more'], unknown: remove,
+    held: ['resume', 'more'], broken: ['retry', 'more'],
+    skipped: stop, done: ['openFolder', 'openFile', 'more'], unknown: ['openFolder', 'more'],
   })) assert.deepEqual(await actions(row(page, id)), verbs, id);
   await filter(page, 'paused').click();
   await action(row(page, 'blocked'), 'more').click();

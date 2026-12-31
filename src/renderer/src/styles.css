@@ -574,8 +574,8 @@ main {
   padding: 0 14px 14px;
 }
 
-/* The 8px above the list scrolls with the content, so a stuck playlist head is flush with the top of main. */
-main > :first-child {
+/* The 8px above a message scrolls with the content, so a stuck playlist head is flush with the top of main. */
+main > :first-child:not(.jobs) {
   margin-block-start: 8px;
 }
 
@@ -632,11 +632,11 @@ ul {
 }
 
 /*
- * One grid for the headings, the rows and the playlist heads. Line one: kind, name, quality, size, speed, time left,
+ * One grid for the rows and the playlist heads. Line one: kind, name, quality, size, speed, time left,
  * added, actions. Line two: the status. Only the name is flexible. A lone row's and a head's name keep at least
  * 120px; a member's 98px, because its 22px indent makes up the rest. --name-min is a layout variable, not a palette name.
  */
-.jobs-head, .job-main, .group-head {
+.job-main, .group-head {
   display: grid;
   grid-template-columns: 24px minmax(var(--name-min, 120px), 1fr) 56px 136px 76px 80px 100px auto;
   grid-template-areas:
@@ -646,10 +646,6 @@ ul {
   row-gap: 2px;
   align-items: center;
   padding: 8px 10px;
-}
-
-.jobs-head {
-  row-gap: 0;
 }
 
 .job-kind,
@@ -690,6 +686,7 @@ ul {
 .job-status {
   grid-area: status;
   min-width: 0;
+  min-block-size: 1lh;
   font-size: 13px;
   line-height: 20px;
 }
@@ -724,31 +721,7 @@ ul {
   min-height: 28px;
 }
 
-/* The headings: quiet, and inside the same 1px border the rows have, so they line up. */
-.jobs-head {
-  border: 1px solid transparent;
-  padding-block: 0 4px;
-  color: var(--muted);
-  font-size: 12px;
-  font-weight: 600;
-  white-space: nowrap;
-}
-
-/* Arabic needs a size up to read as well at heading size. */
-:lang(ar) .jobs-head {
-  font-size: 13px;
-}
-
-/* Over the cells' own sizes and colours, so every heading reads the same. */
-.jobs-head > span {
-  color: inherit;
-  font-size: inherit;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
 /* Room for the widest set of buttons (a finished download's), so every row's columns line up. */
-.jobs-head .job-actions,
 .job-main .job-actions,
 .group-head .job-actions {
   min-width: 156px;
@@ -765,7 +738,6 @@ ul {
   text-overflow: ellipsis;
 }
 
-.jobs-head .job-size,
 .job-speed,
 .job-eta {
   text-align: end;
@@ -776,7 +748,7 @@ ul {
  * Viewport widths, beside the rail (148px, or 56px below 900px). Each threshold is the row's need plus the frame plus 9px.
  */
 @media (max-width: 1039px) {
-  .jobs-head, .job-main, .group-head {
+  .job-main, .group-head {
     grid-template-columns: 24px minmax(var(--name-min, 120px), 1fr) 56px 136px 76px 80px auto;
     grid-template-areas:
       'kind name quality size speed eta actions'
@@ -789,7 +761,7 @@ ul {
 }
 
 @media (max-width: 929px) {
-  .jobs-head, .job-main, .group-head {
+  .job-main, .group-head {
     grid-template-columns: 24px minmax(var(--name-min, 120px), 1fr) 56px 136px 76px auto;
     grid-template-areas:
       'kind name quality size speed actions'
@@ -804,15 +776,11 @@ ul {
 /* The owner's rule from a 706px to a 735px viewport (Q-C4-1 = V-M, DV-9): the speed moves to the end of line two, under
    the actions, and its heading goes while its cell stays. Its line height is the status line's, so rows keep their height. */
 @media (max-width: 735px) {
-  .jobs-head, .job-main, .group-head {
+  .job-main, .group-head {
     grid-template-columns: 24px minmax(var(--name-min, 120px), 1fr) 56px 136px auto;
     grid-template-areas:
       'kind name quality size actions'
       '.    status status status speed';
-  }
-
-  .jobs-head .job-speed {
-    display: none;
   }
 
   .job-speed {
@@ -1819,12 +1787,6 @@ html[data-hidden] *::after {
   color: var(--ok);
 }
 
-[data-view='pulse'] .jobs-head {
-  margin-block: 0;
-  padding-block: 8px;
-  border-block: 1px solid var(--line);
-}
-
 [data-view='pulse'][data-filter='done'] .job {
   --row-h: 66px;
 }
@@ -1837,7 +1799,6 @@ html[data-hidden] *::after {
   display: none;
 }
 
-[data-view='atlas'] .jobs-head,
 [data-view='atlas'] .job-kind,
 [data-view='atlas'] .job-added {
   display: none;
@@ -2159,8 +2120,8 @@ html[data-hidden] *::after {
   font-weight: 700;
 }
 @media (min-width: 631px) {
-  [data-view='pulse'] :is(.jobs-head, .group-head, .job-main) .job-actions { min-width: 160px; }
-  :lang(ar) [data-view='pulse'] :is(.jobs-head, .group-head, .job-main) .job-actions { min-width: 174px; }
+  [data-view='pulse'] :is(.group-head, .job-main) .job-actions { min-width: 160px; }
+  :lang(ar) [data-view='pulse'] :is(.group-head, .job-main) .job-actions { min-width: 174px; }
 }
 [data-view='atlas'] .job { container-type: inline-size; }
 @container (max-width: 286px) {
@@ -2171,11 +2132,13 @@ html[data-hidden] *::after {
   .job-main .job-actions button { border-color: ButtonText; }
 }
 
+/* The gap is on the label: a reason in another direction would put its own start margin on the far side. */
 .job-main .failure-label {
+  margin-inline-end: 8px;
   color: var(--bad);
   font-weight: 600;
 }
-.job-main .failure-reason { margin-inline-start: 8px; color: var(--ink); }
+.job-main .failure-reason { color: var(--ink); }
 
 /* Compact toolbars keep the visible names, including the brand. */
 .toggle-track {
@@ -2214,16 +2177,11 @@ html[data-hidden] *::after {
   .toggle-track::after { background: ButtonFace; }
 }
 
-:lang(ar) .jobs-head, :lang(ar) .strip dt {
+:lang(ar) .strip dt {
   font-size: 14px;
   color: color-mix(in srgb, var(--ink) 38%, var(--muted));
 }
-@media (min-width: 930px) {
-  [data-view='pulse'] .jobs-head .job-eta { text-align: center; }
-  [data-view='pulse'] .jobs-head .job-speed { padding-inline-end: 5px; }
-}
 @media (min-width: 631px) and (max-height: 550px) {
-  [data-view='pulse'] .jobs-head { display: none; }
   .app .strip dl { padding-block: 4px; }
   .frame .urlbar { margin-top: 5px; }
   .frame .queue-heading { padding-block: 4px 2px; }
@@ -2261,6 +2219,9 @@ html[data-hidden] *::after {
   [data-view='pulse'] .job[data-simple-progress] .lanes {
     padding-inline-start: 148px;
   }
+  /* No status word beside this one, so its percent starts under the name. The tracks stay aligned. */
+  [data-view='pulse'] .state-downloading[data-simple-progress] .lanes { padding-inline-start: 44px; }
+  [data-view='pulse'] .state-downloading[data-simple-progress] .lanes-single .lane { grid-template-columns: 144px 98px minmax(0, 1fr); }
 }
 .job-eta .eta-caption { display: none; }
 [data-view='atlas'] .job-eta .eta-caption { display: inline; }
@@ -2543,7 +2504,6 @@ html[data-hidden] *::after {
 
 @media (min-width: 800px) and (min-height: 601px) and (max-height: 780px) {
   .rail { padding-block: 8px; }
-  [data-view='pulse'] .jobs-head { padding-block: 5px; }
   [data-view='pulse'] .strip dl {
     grid-template-columns: 190px 86px 122px 138px;
     padding-block: 11px;
@@ -2559,7 +2519,6 @@ html[data-hidden] *::after {
   [data-view='pulse'] .job-added { text-align: end; }
   [data-view='pulse'] .job-eta { text-align: center; }
 }
-
 
 /* Leave space for live transfers on laptop-height windows. Keep all four figures
    and the scene, but put the figures on a single line. */
@@ -2609,8 +2568,7 @@ html[data-hidden] *::after {
 
 /* At high zoom keep the actions on their own line and the name full width. */
 @media (max-width: 630px) {
-  .jobs-head { display: none; }
-  .jobs-head, .job-main, .group-head {
+  .job-main, .group-head {
     grid-template-columns: 24px minmax(0, 1fr) auto;
     grid-template-areas:
       'kind name name'

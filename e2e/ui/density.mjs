@@ -30,11 +30,10 @@ const complete = page => page.evaluate(() => {
   }).length;
 });
 
-// The section headings cost List one row until phase 4 takes the column headings and the empty lanes away. Then the
-// plan asks for 5 and 7 rows, and for 6 and 8 cards.
+// The plan asks for 5 and 7 rows, and for 6 and 8 cards, once the summary is one line and Grid has four columns.
 const sizes = [
-  { width: 720, height: 480, least: { pulse: 2, atlas: 4 } },
-  { width: 1120, height: 740, least: { pulse: 4, atlas: 6 } },
+  { width: 720, height: 480, least: { pulse: 3, atlas: 4 } },
+  { width: 1120, height: 740, least: { pulse: 5, atlas: 6 } },
 ];
 
 export async function density(check) {

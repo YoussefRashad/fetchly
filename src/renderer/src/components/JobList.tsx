@@ -68,7 +68,6 @@ function QueueContent({ snapshot, filter, search, shown, failed, onShowFailed, o
   }
   // A new day re-renders every row once, so the date-added text is current.
   const today = dayStamp(Date.now());
-  const c = S.columns;
   const matching = filter !== 'all' || search !== '';
   const row = (item: ListItem) => item.kind === 'job' ? (
     <JobRow
@@ -110,23 +109,10 @@ function QueueContent({ snapshot, filter, search, shown, failed, onShowFailed, o
     }
   }
   return (
-    <>
-      {/* The headings use the rows' own grid, so each one sits over its column in both directions. The status is on
-          each row's second line and has no heading. */}
-      <div className="jobs-head" aria-hidden="true">
-        <span className="job-name">{c.name}</span>
-        <span className="job-quality">{c.quality}</span>
-        <span className="job-size">{c.size}</span>
-        <span className="job-speed">{c.speed}</span>
-        <span className="job-eta">{c.timeLeft}</span>
-        <span className="job-added">{c.added}</span>
-        <span className="job-actions" />
-      </div>
-      <ul className="jobs" onFocus={event => {
-        // A row that gets the focus stays, even when it later moves past the limit.
-        const top = event.target.closest('.jobs > li');
-        setFocused(top instanceof HTMLElement ? top.dataset.queueId ?? null : null);
-      }}>{list}</ul>
-    </>
+    <ul className="jobs" onFocus={event => {
+      // A row that gets the focus stays, even when it later moves past the limit.
+      const top = event.target.closest('.jobs > li');
+      setFocused(top instanceof HTMLElement ? top.dataset.queueId ?? null : null);
+    }}>{list}</ul>
   );
 }

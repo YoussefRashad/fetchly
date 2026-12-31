@@ -215,7 +215,7 @@ async function verifyDescriptions(control, name) {
 
 async function errorDetails(page, names, failed) {
   const status = page.locator('.job-status');
-  await button(page, names.openFolder).press('Shift+Tab');
+  await button(page, names.retry).press('Shift+Tab');
   assert.ok(await focused(status), 'Reach failed details with the keyboard');
   assert.ok((await status.innerText()).includes(failed.reason));
   await verifyDescriptions(status, failed.title);
@@ -279,12 +279,12 @@ async function focusChecks(check, names) {
       await pause(page).press('Enter');
       if (destination === 'link') await link(page).focus();
       if (destination === 'dialog') await button(page, names.settings).click();
-      if (destination === 'new action') await button(page, names.openFolder).last().focus();
+      if (destination === 'new action') await more(page).last().focus();
       await publish(page, [paused, second]);
       if (destination === 'dialog') {
         assert.ok(await page.getByRole('dialog').evaluate(element => element.contains(document.activeElement)));
       } else {
-        assert.ok(await focused(destination === 'link' ? link(page) : button(page, names.openFolder).last()));
+        assert.ok(await focused(destination === 'link' ? link(page) : more(page).last()));
       }
     });
   }
@@ -392,7 +392,7 @@ export async function interactions(test) {
     for (const [action, outcome] of [
       ['pause', 'reject'], ['openFolder', 'reject'], ['openFile', 'reject'], ['retry', 'fail'], ['pause', 'fail'],
     ]) {
-      const state = action === 'retry' ? 'failed' : action === 'openFile' ? 'done' : 'downloading';
+      const state = action === 'retry' ? 'failed' : action.startsWith('open') ? 'done' : 'downloading';
       await check(action + ' ' + outcome, [job('first', state)], async page => {
         await failedAction(page, names, action, outcome);
         if (action === 'pause' && outcome === 'reject') {
