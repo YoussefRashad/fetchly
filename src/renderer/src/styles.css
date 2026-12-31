@@ -2008,6 +2008,12 @@ html[data-hidden] *::after {
   font-weight: 600;
 }
 .job-main .failure-reason { color: var(--ink); }
+/* A reason can be in another language than the window. Its own box cuts it at the end of its own direction. */
+.job-main .job-status:has(> .failure-reason):not(:focus) {
+  display: flex;
+  & .failure-label { flex: none; }
+  & .failure-reason { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+}
 
 /* Compact toolbars keep the visible names, including the brand. */
 .toggle-track {
@@ -2387,9 +2393,9 @@ html[data-hidden] *::after {
   [data-view='atlas'] .state-downloading .job-main .job-quality { grid-area: 3 / 1; justify-self: start; }
   [data-view='atlas'] .job-main :is(.job-name, .job-status, .job-quality, .job-size) { line-height: 21px; }
   [data-view='atlas'] .job-main .job-status { grid-column: 1 / -1; padding-inline-end: 104px; }
-  [data-view='atlas'] .job-main .job-status:focus { padding-inline-end: 0; }
-  /* The full reason takes the whole third line, so the quality moves up. Its height keeps the reason below the cover. */
-  [data-view='atlas'] .job-main:has(.job-status:focus) .job-quality { grid-area: 2 / 2; min-block-size: 21px; }
+  /* A reason takes the whole third line, so the quality moves up. Its height keeps the full reason below the cover. */
+  [data-view='atlas'] .state-failed .job-main .job-status { padding-inline-end: 0; }
+  [data-view='atlas'] .state-failed .job-main .job-quality { grid-area: 2 / 2; min-block-size: 21px; }
   [data-view='atlas'] .job-main .job-eta { justify-self: end; }
   [data-view='atlas'] .job:is([data-simple-progress], .state-done) .job-status { padding-inline-end: 8px; }
   [data-view='atlas'] .job .lanes-single { height: 21px; }

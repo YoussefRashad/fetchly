@@ -176,6 +176,18 @@ export async function layout(test) {
       await test({ language, name: 'A full failure reason in Grid at ' + width, snapshot: failed, width, height }, async page => {
         await page.locator('[data-control=atlas]').click();
         const status = row(page, 0).locator('.job-status');
+        // English text in either window: its first words stay, and only its end is cut.
+        for (const view of ['pulse', 'atlas']) {
+          await page.locator('[data-control=' + view + ']').click();
+          await render(page);
+          assert.ok(await status.evaluate(el => {
+            const box = el.querySelector('.failure-reason'), text = document.createRange();
+            text.setStart(box.firstChild, 0);
+            text.setEnd(box.firstChild, 9);
+            const start = text.getBoundingClientRect(), shown = box.getBoundingClientRect();
+            return box.scrollWidth > box.clientWidth && shown.width > 90 && start.left >= shown.left - 1 && start.right <= shown.right;
+          }), 'the start of the reason shows in ' + view);
+        }
         await status.focus();
         await render(page);
         assert.ok(await status.evaluate(el => {
