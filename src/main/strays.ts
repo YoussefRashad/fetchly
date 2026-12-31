@@ -1,5 +1,6 @@
 import { systemTool } from './systemTool';
 import { execFile } from 'node:child_process';
+import { win32 } from 'node:path';
 
 type Runner = (file: string, args: string[]) => Promise<void>;
 
@@ -49,5 +50,26 @@ export async function killStrays(binDir: string, run: Runner = runPowerShell): P
     return true;
   } catch {
     return false;
+  }
+}
+
+/**
+ * Whether a process still works in a download's private folder. yt-dlp and its ffmpeg name that folder on their command
+ * lines, and nothing else has its random name. Read-only: nothing is ended. Any failure counts as "yes".
+ */
+export async function folderInUse(folder: string, run: Runner = runPowerShell): Promise<boolean> {
+  const name = win32.basename(folder);
+  const powershell = systemTool('powershell.exe');
+  if (!powershell || !/^\.fetchly-[A-Za-z0-9_-]{16}$/u.test(name)) return true;
+  const script = [
+    `$ErrorActionPreference='Stop'`,
+    `if (@(Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -and ` +
+      `$_.CommandLine.Contains('${name}') }).Count -gt 0) { exit 1 }`,
+  ].join('; ');
+  try {
+    await run(powershell, ['-NoProfile', '-NonInteractive', '-Command', script]);
+    return false;
+  } catch {
+    return true;
   }
 }

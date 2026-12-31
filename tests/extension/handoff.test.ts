@@ -2936,6 +2936,91 @@ describe('A4b button selection and local body-size retry', () => {
     expect(r.toasts()).toEqual([{ type: 'fetchly:toast', toast: 'mediaUnavailable' }]);
   });
 
+  it.each(['https://cdn.example/right.mp4', 'https://cdn.example/seg.m4s'])(
+    'a click that sent nothing (%s) leaves the next one free; a sent one still limits the tab', async first => {
+      const mediaUrl = 'https://cdn.example/right.mp4';
+      let observed: Candidate[] = [];
+      const r = rig({ selectCandidates: async () => observed });
+      const sender = { ...tabSender(r.chrome, { url: PAGE_URL }), documentId: 'doc' };
+      await r.send({ type: 'fetchly:media', mediaUrl: first }, sender);
+      expect(r.calls).toEqual([]);
+      observed = [{ url: mediaUrl, kind: 'file', size: null, referer: null, contentType: 'video/mp4' }];
+      r.clock.advance(1000);
+      await r.send({ type: 'fetchly:media', mediaUrl }, sender);
+      expect(r.calls).toHaveLength(1);
+      r.clock.advance(2999);
+      await r.send({ type: 'fetchly:media', mediaUrl }, sender);
+      expect(r.calls).toHaveLength(1);
+    },
+  );
+
+  it('a click dropped because the tab moved on leaves the next one free at once', async () => {
+    const mediaUrl = 'https://cdn.example/right.mp4';
+    const found: Candidate[] = [{ url: mediaUrl, kind: 'file', size: null, referer: null, contentType: 'video/mp4' }];
+    const settle: ((list: Candidate[]) => void)[] = [];
+    let moved: (tabId: number, change: { url?: string }) => void = () => { throw new Error('no listener'); };
+    const chrome = createFakeChrome();
+    Object.assign(chrome.tabs, { onUpdated: { addListener: (fn: typeof moved) => { moved = fn; } } });
+    const r = rig({ chrome, selectCandidates: () => new Promise<Candidate[]>(done => settle.push(done)) });
+    const sender = { ...tabSender(r.chrome, { url: PAGE_URL }), documentId: 'doc' };
+    const click = () => r.send({ type: 'fetchly:media', mediaUrl }, sender);
+    const navigate = () => moved((sender.tab as { id: number }).id, { url: PAGE_URL + '?next' });
+    const first = click();
+    navigate();
+    // The first read is still running, and the clock has not moved.
+    const second = click();
+    expect(settle).toHaveLength(2);
+    settle[0]?.(found);
+    await first;
+    await flush();
+    expect(r.calls).toEqual([]);
+    // The late end of the first click left the turn of the second alone.
+    void click();
+    await flush();
+    expect(settle).toHaveLength(2);
+    // The app has not answered yet.
+    r.state.answer = () => new Promise(() => undefined);
+    settle[1]?.(found);
+    await second;
+    await flush();
+    expect(r.calls).toHaveLength(1);
+    // A hand-off that reached the app keeps its turn when the tab navigates.
+    navigate();
+    void click();
+    await flush();
+    expect(settle).toHaveLength(2);
+  });
+
+  it('a candidate store that cannot be read sends nothing and leaves the next click free', async () => {
+    const r = rig({ selectCandidates: () => Promise.reject(new Error('store')) });
+    const sender = { ...tabSender(r.chrome, { url: PAGE_URL }), documentId: 'doc' };
+    const click = () => r.send({ type: 'fetchly:media', mediaUrl: 'https://cdn.example/right.mp4' }, sender);
+    await click();
+    await click();
+    expect(r.calls).toEqual([]);
+    expect(r.toasts()).toEqual([1, 2].map(() => ({ type: 'fetchly:toast', toast: 'mediaUnavailable' })));
+  });
+
+  it('a slow click that sent nothing never frees the turn of a later one', async () => {
+    const mediaUrl = 'https://cdn.example/right.mp4';
+    const settle: ((list: Candidate[]) => void)[] = [];
+    const r = rig({ selectCandidates: () => new Promise<Candidate[]>(done => settle.push(done)) });
+    const sender = { ...tabSender(r.chrome, { url: PAGE_URL }), documentId: 'doc' };
+    const click = () => r.send({ type: 'fetchly:media', mediaUrl }, sender);
+    const slow = click();
+    r.clock.advance(3000);
+    const later = click();
+    expect(settle).toHaveLength(2);
+    settle[0]?.([]);
+    await slow;
+    await flush();
+    void click();
+    await flush();
+    expect(settle).toHaveLength(2);
+    settle[1]?.([]);
+    await later;
+  });
+
   it('never substitutes a page or another player for unobserved media', async () => {
     const r = rig();
     const sender = { ...tabSender(r.chrome, { url: PAGE_URL }), documentId: 'doc' };

@@ -4,6 +4,51 @@ Fetchly stores core state in JSON files in the app data folder, `%APPDATA%\fetch
 (`app.getPath('userData')`, set in `src/main/index.ts`). This file plays the role a database guide plays in a
 backend project.
 
+## Private download folders
+
+Every media job, signed-in file and resumable direct download works in one folder beside its destination:
+`<folder>\.fetchly-<key>`, where the key is the first 96 bits of SHA-256(job ID) in base64url (`src/main/privateFolder.ts`).
+The name is the ownership record, so `jobs.json` did not change. A missing folder means "start from zero".
+
+| Name | Content |
+|---|---|
+| `p`, `p.aria2`, `p.aria2__temp` | aria2's file and its control file. The name is short because of aria2's path limit |
+| `payload.bin*` | a signed-in file from yt-dlp |
+| `media.f<format ID>.*` | what yt-dlp and ffmpeg write for a media job, subtitles included. yt-dlp continues any partial file of the same name, so the format is part of the name |
+| `ready.json` | `{ version: 1, files: [{ from, name, bytes, modified }] }`: the tool proved these files complete. The video comes first |
+
+Only a valid `ready.json` means "complete". It is written after the tool's success, once the data is flushed to the disk, and
+before a final name is used. If the flush fails there is no record: a crash then costs a second download. No tool starts while
+the record is valid. After a crash the next start publishes from it, without a download or a sign-in:
+
+| Private file | Final name | Result |
+|---|---|---|
+| same file as the final name | there | done |
+| one link, recorded size and time | any | published, under the next free name if the name is taken |
+| gone | recorded size and time | done |
+| anything else | any | starts from zero |
+
+A linked file keeps its private name until the list that says "done" is saved, so "gone" happens after a move, not after a
+link. Times match within 2 seconds, and the internet mark restores the file's time. Publishing is a hard link, or a move that never
+replaces a file where the drive has no hard links. A linked file with another size than recorded starts from zero. Starting from
+zero makes `ready.json` invalid first, then deletes the data, then the record. When a delete
+fails, no tool starts and the attempt is retried.
+
+The folder is deleted on Cancel, on Remove of an unfinished row (unless `ready.json` is valid or cannot be read), and for finished jobs once the
+list that says "done" is saved. The next start repeats that for finished rows. Only the names above are deleted, one by one:
+an unknown file stays, and so does the folder. No download or export may be saved inside such a folder.
+
+Limits: aria2 cannot use paths over 259 characters, with or without `\\?\`. By that rule a resumable direct download into a folder
+of more than 219 characters has no control file, so Resume starts from zero, and one of more than 231 fails with "cannot write
+to folder". Media downloads work there (tested at 230). Two copies of one profile that share a destination share these folders. A power cut can lose bytes that aria2's
+control file already counts. On a drive without hard links, a crash right after the move together with a foreign file of the same
+name, size and time is taken for the finished file. A subtitle that could not be saved after the last retry is deleted with the
+folder; its row says so. A crash during the flush leaves a complete file without a record, so it is
+downloaded again, and Remove of a row that failed meanwhile deletes it.
+
+**From Beta 1.** It wrote unfinished data at the final name. Those downloads start from zero. Their old files are looked for once,
+to name them in a notice at start (`src/main/oldPartials.ts`), and are never read, moved or deleted.
+
 ## Staged file recovery
 
 `stages.json` is a separate, optional version 1 journal in the app data folder. Older profiles
@@ -14,6 +59,16 @@ can also record its new leaf name. There are no source URLs, headers or cookies 
 
 The main process writes the journal atomically. It accepts at most 2048 entries and 4 MiB.
 An invalid or unreadable journal blocks new staged attempts and recovery without resetting the file.
+A failed write has a different result for each change:
+
+- A new attempt is refused and its entry is dropped.
+- A verified completion stays in memory and is saved with the next successful write. The file can be reviewed
+  meanwhile. After a restart before that write, it is offered as a partial.
+- A released attempt leaves memory at once. Its old entry in the file is dropped at the next start, because its
+  private file is gone.
+- During a review, the file is already saved or discarded. The review reports an error and the entry follows the
+  same rules at the next write or start.
+
 On restart, review waits for the automatic process check and a wired queue. A manual confirmation
 for resuming jobs does not authorize recovery. Check folder access and restart if the check failed.
 The review uses native prompts and never sends paths to the renderer. Removing a job does not
@@ -68,8 +123,8 @@ Add refuses `tmp/` as either the chosen download folder or a playlist's effectiv
 One-shot sign-in uses the existing `oneShotLogin` job flag. The shapes and versions of `jobs.json`,
 `settings.json` and `pairing.json` stay the same. None of these JSON files contains the cookies.
 
-Next to the downloads themselves: yt-dlp `.part` / `.ytdl` files and aria2 `.aria2` control files hold the
-partial data that resume uses; a `:Zone.Identifier` stream marks every finished file.
+Beside the downloads, unfinished data is in [private folders](#private-download-folders). A `:Zone.Identifier` stream marks
+every finished file.
 
 `pairing.json` holds key material derived from browser tokens (never the tokens). It lives in the roaming
 profile; `README.md`, "Browser connection", tells the user what that means.

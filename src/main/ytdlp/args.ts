@@ -4,9 +4,12 @@ import type { ProbeHeaders } from '../probe';
 
 export const PROGRESS_PREFIX = 'FETCHLY_PROGRESS';
 export const FILE_PREFIX = 'FETCHLY_FILE';
+export const POST_PREFIX = 'FETCHLY_POST';
 
 /** The progress line a download prints (parseLine reads it). */
 const PROGRESS_TEMPLATE = `download:${PROGRESS_PREFIX} %(progress.downloaded_bytes)s %(progress.total_bytes)s %(progress.total_bytes_estimate)s %(progress.speed)s %(progress.eta)s`;
+/** Printed around each step after the transfer. `--print` silences yt-dlp's own `[Merger]` lines. */
+const POST_TEMPLATE = `postprocess:${POST_PREFIX} %(progress.status)s %(progress.postprocessor)s`;
 /** The line a download prints once its file is in place (parseLine reads it). */
 const PRINT_FILE = `after_move:${FILE_PREFIX} %(height)s %(filepath)s`;
 
@@ -138,7 +141,10 @@ export function inFolder(dir: string, name: string): string {
   return dir.endsWith('\\') || dir.endsWith('/') ? dir + name : dir + '\\' + name;
 }
 
-/** Downloads under the literal folder and base name, with the extension selected by yt-dlp. */
+/**
+ * Downloads under the literal folder and base name, with the format and the extension selected by yt-dlp. The format
+ * is part of the name because yt-dlp continues any partial file of the same name, also one of another format.
+ */
 export function downloadArgs(o: DownloadOptions): string[] {
   const args = [
     '--no-playlist',
@@ -155,9 +161,11 @@ export function downloadArgs(o: DownloadOptions): string[] {
     '--ffmpeg-location',
     o.ffmpegPath,
     '-o',
-    `${literalTemplate(inFolder(o.dir, o.baseName))}.%(ext)s`,
+    `${literalTemplate(inFolder(o.dir, o.baseName))}.f%(format_id).100B.%(ext)s`,
     '--progress-template',
     PROGRESS_TEMPLATE,
+    '--progress-template',
+    POST_TEMPLATE,
     '--print',
     PRINT_FILE,
     ...formatArgs(o.quality, o.preferMp4Max1080, o.sourceHeight),

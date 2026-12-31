@@ -27,6 +27,7 @@ const TEXTS = {
   REMOVED: 'removed',
   DISK_FULL: 'disk full',
   CANNOT_WRITE: 'cannot write to folder',
+  SUBTITLES_NOT_SAVED: 'subtitles could not be saved',
   UNSUPPORTED_SITE: 'unsupported site',
   SIGN_IN_HIDDEN: 'download failed (details hidden because a sign-in was used)',
   PLAYLIST_SIGN_IN: 'playlists behind a sign-in need Use my login for this site',
@@ -60,6 +61,8 @@ export const PRIVATE = mint('PRIVATE');
 export const REMOVED = mint('REMOVED');
 export const DISK_FULL = mint('DISK_FULL');
 export const CANNOT_WRITE = mint('CANNOT_WRITE');
+/** The video itself is saved. */
+export const SUBTITLES_NOT_SAVED = mint('SUBTITLES_NOT_SAVED');
 export const UNSUPPORTED_SITE = mint('UNSUPPORTED_SITE');
 /** A5 C17: the reason of a run given cookies when no classifier rule with an app text matched (fail closed). */
 export const SIGN_IN_HIDDEN = mint('SIGN_IN_HIDDEN');

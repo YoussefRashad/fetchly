@@ -5,17 +5,19 @@ import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { moveStagedFile, supportsStageMove } from '../../src/main/engines/stagePublish';
+import { CONTROL, MEDIA, PAYLOAD, PLAIN } from '../../src/main/privateFolder';
+import { STAGED_FILE } from '../../src/main/engines/file';
 import { systemTool } from '../../src/main/systemTool';
 import { testScratch } from '../testScratch';
 
 vi.mock('node:child_process', () => ({ spawn: vi.fn() }));
 afterEach(() => { vi.mocked(spawn).mockReset(); vi.unstubAllEnvs(); });
 
-function fixture() {
+function fixture(leaf = 'payload.part') {
   const dir = testScratch('stage-move');
   const stage = join(dir, '.fetchly-' + 'A_c-932d'.repeat(2));
   mkdirSync(stage);
-  const source = join(stage, 'payload.part');
+  const source = join(stage, leaf);
   const target = join(dir, "تجربة ' & $x% [a].mp4");
   writeFileSync(source, 'whole');
   return { source, target };
@@ -60,6 +62,20 @@ describe('non-link publication', () => {
     expect(options).toMatchObject({ shell: false, windowsHide: true, timeout: 5000,
       env: { FETCHLY_SOURCE: source, FETCHLY_TARGET: target } });
     expect(readFileSync(target, 'utf8')).toBe('whole');
+  });
+
+  // The real check of names: the specs of the private folder replace this module.
+  it.each([PAYLOAD, PLAIN, MEDIA + '.f137+140.mp4', MEDIA + '.f18.en.vtt', STAGED_FILE])('moves every private file that can be published: %s', async leaf => {
+    const { source, target } = fixture(leaf);
+    helper(() => { renameSync(source, target); return 0; });
+    await moveStagedFile(source, target, () => true);
+    expect(readFileSync(target, 'utf8')).toBe('whole');
+  });
+
+  it.each([CONTROL, 'ready.json', 'notes.txt'])('moves nothing else: %s', async leaf => {
+    const { source, target } = fixture(leaf);
+    await expect(moveStagedFile(source, target, () => true)).rejects.toThrow('Could not confirm file move');
+    expect(spawn).not.toHaveBeenCalled();
   });
 
   it.each(['payload', 'sidecar', 'identity', 'throws'])('refuses authorization after a late %s change', async reason => {

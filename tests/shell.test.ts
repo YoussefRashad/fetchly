@@ -70,20 +70,29 @@ describe('finishedMessage and trayTooltip in Arabic', () => {
 });
 
 describe('startupNotice', () => {
-  it('asks once for a folder in the language active on read, keeping both recovery notices', () => {
+  it('asks once for a folder in the language active on read, keeping both recovery notices', async () => {
     let language: 'en' | 'ar' = 'en';
     const read = startupNotice(() => language, 'jobs.backup', null, '');
     language = 'ar';
-    const message = read();
+    const message = await read();
     expect(message).toContain(shellStrings('ar').corruptNotice('jobs.backup'));
     expect(message).toContain(shellStrings('ar').pairingNotice(null));
     expect(message).toContain('الإعدادات');
-    expect(read()).toBeNull();
+    expect(await read()).toBeNull();
   });
 
-  it('explains how to set a missing folder and stays silent for a configured one', () => {
-    expect(startupNotice(() => 'en', null, undefined, '')()).toContain('Settings');
-    expect(startupNotice(() => 'en', null, undefined, 'E:\\Media')()).toBeNull();
+  it.each(['en', 'ar'] as const)('names the old partial files of downloads that start over (%s)', async language => {
+    const paths = ['D:\\a.zip', 'D:\\b.zip', 'D:\\c.zip', 'D:\\d.zip', 'D:\\e.zip'];
+    const message = await startupNotice(() => language, null, undefined, 'E:\\Media', Promise.resolve(paths))();
+    expect(message).toBe(shellStrings(language).startOverNotice(2, ...paths.slice(0, 3)));
+    for (const path of paths.slice(0, 3)) expect(message).toContain(path);
+    expect(message).not.toContain('d.zip');
+    expect(message).toContain('+2');
+  });
+
+  it('explains how to set a missing folder and stays silent for a configured one', async () => {
+    expect(await startupNotice(() => 'en', null, undefined, '')()).toContain('Settings');
+    expect(await startupNotice(() => 'en', null, undefined, 'E:\\Media')()).toBeNull();
   });
 });
 

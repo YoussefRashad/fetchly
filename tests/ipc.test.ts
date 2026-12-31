@@ -134,7 +134,7 @@ function deps(): HandlerDeps {
       return openAnswer;
     },
     showItem: (p) => void shown.push(p),
-    startupNotice: () => 'jobs.json.corrupt-1',
+    startupNotice: async () => 'jobs.json.corrupt-1',
     oneShot: { hold: () => undefined },
     handoff: { take: () => null, shown: () => false, declined: () => false, close: () => false, peek: () => null, added: () => false },
   };
