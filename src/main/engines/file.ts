@@ -137,7 +137,7 @@ interface Stage extends StageIdentity {
   verified: BigIntStats | null;
 }
 
-export const STAGED_FILE = PAYLOAD;
+export const STAGED_FILE = 'payload.part';
 
 function sameEntry(a: BigIntStats, b: BigIntStats): boolean {
   return a.dev !== 0n && a.ino !== 0n && a.dev === b.dev && a.ino === b.ino && a.birthtimeNs === b.birthtimeNs;
@@ -457,7 +457,7 @@ export class FileEngine implements Engine {
 
     const options: Record<string, string> = {
       dir: stage?.dir ?? folder ?? entry.dir,
-      out: STAGED_FILE,
+      out: folder ? PAYLOAD : STAGED_FILE,
       'max-download-limit': String(ctx.rateLimitBytes ?? 0),
     };
     // A server that ignored the range probe may return the entire file for every split.
@@ -855,7 +855,7 @@ export class FileEngine implements Engine {
           else if (controlIsFree(entry.folder)) {
             try { removePrivate(entry.folder, CONTROL); } catch { /* Two more failures try again. */ }
           }
-        }
+        } else this.unreadable.delete(jobId);
         const final = FINAL_ERRORS[st['errorCode'] ?? ''];
         void entry.rpc.call('aria2.removeDownloadResult', [entry.gid]).catch(() => undefined);
         return this.finish(jobId, entry, {

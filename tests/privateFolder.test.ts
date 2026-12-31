@@ -51,7 +51,7 @@ function prepared(files: Record<string, string>, over: Partial<Job> = {}): { job
   return { job, folder };
 }
 const now = () => String(BigInt(Date.now()) * 1_000_000n);
-const payload = (name = 'x.zip', bytes = 4): ReadyFile[] => [{ from: 'payload.part', name, bytes, modified: now() }];
+const payload = (name = 'x.zip', bytes = 4): ReadyFile[] => [{ from: 'p', name, bytes, modified: now() }];
 
 describe('the private folder', () => {
   it('is the same for a job in every run, and different for every job', () => {
@@ -83,10 +83,10 @@ describe('the private folder', () => {
   });
 
   it('knows every name that yt-dlp and ffmpeg use, and no other', async () => {
-    const own = ['payload.part', 'payload.part.aria2', 'payload.bin', 'payload.bin.part', 'payload.bin.part-Frag3.part', 'payload.bin.ytdl',
+    const own = ['p', 'p.aria2', 'p.aria2__temp', 'payload.bin', 'payload.bin.part', 'payload.bin.part-Frag3.part', 'payload.bin.ytdl',
       'media.f18.mp4', 'media.f18.mp4.part', 'media.f137+140.f137.mp4', 'media.f137+140.f137.mp4.part', 'media.fhls-1080p-0.mp4.part-Frag12', 'media.fhls-1080p-0.mp4.ytdl',
       'media.f18.temp.mp4', 'media.f18.orig.m4a', 'media.f137.temp.mp4', 'media.f18.unknown_video', 'media.f18.en.vtt', 'media.f18.zh-Hans.srt', 'media.f18.en.vtt.part'];
-    const other = ['media', 'media.my holiday.mp4', 'media.notes.docx', 'media.mp4', 'media.en.vtt', 'payload.part.bak', 'payload.zip', 'desktop.ini'];
+    const other = ['media', 'media.my holiday.mp4', 'media.notes.docx', 'media.mp4', 'media.en.vtt', 'p.bak', 'payload.zip', 'desktop.ini'];
     const { folder } = prepared(Object.fromEntries([...own, ...other].map(name => [name, 'x'])));
     await dropPrivate(folder);
     expect(readdirSync(folder).sort()).toEqual([...other].sort());
@@ -94,13 +94,13 @@ describe('the private folder', () => {
 
   it('is deleted at start for finished downloads only', async () => {
     const done = prepared({ 'ready.json': '{}' }, { state: 'done' });
-    const paused = prepared({ 'payload.part': 'x' }, { state: 'paused' });
+    const paused = prepared({ 'p': 'x' }, { state: 'paused' });
     await dropFinished([done.job, paused.job, makeJob({ dir, state: 'done' })]);
     expect(readdirSync(dir)).toEqual([paused.folder.slice(dir.length + 1)]);
   });
 
   it('is deleted by known names only', async () => {
-    const { folder } = prepared({ 'payload.part': 'x', 'payload.part.aria2': 'x', 'ready.json': '{}', 'media.f18.en.vtt': 'x', 'notes.txt': 'mine' });
+    const { folder } = prepared({ 'p': 'x', 'p.aria2': 'x', 'ready.json': '{}', 'media.f18.en.vtt': 'x', 'notes.txt': 'mine' });
     await dropPrivate(folder);
     expect(readdirSync(folder)).toEqual(['notes.txt']);
     rmSync(join(folder, 'notes.txt'));
@@ -109,7 +109,7 @@ describe('the private folder', () => {
   });
 
   it('retries a file that a tool still holds, and gives up quietly', async () => {
-    const { folder } = prepared({ 'payload.part': 'x' });
+    const { folder } = prepared({ 'p': 'x' });
     vi.mocked(rmSync).mockImplementationOnce(() => { throw fault('EBUSY'); });
     await dropPrivate(folder);
     expect(readdirSync(dir)).toEqual([]);
@@ -117,46 +117,51 @@ describe('the private folder', () => {
 
   it.each(['{', '{"version":2,"files":[]}', '{"version":1,"files":[]}',
     '{"version":1,"files":[{"from":"..\\\\x","name":"x","bytes":1,"modified":"1"}]}',
-    '{"version":1,"files":[{"from":"payload.part","name":"..\\\\x","bytes":1,"modified":"1"}]}',
+    '{"version":1,"files":[{"from":"p","name":"..\\\\x","bytes":1,"modified":"1"}]}',
     '{"version":1,"files":[{"from":"ready.json","name":"x","bytes":1,"modified":"1"}]}',
-    '{"version":1,"files":[{"from":"payload.part","name":"x","bytes":-1,"modified":"1"}]}',
-    '{"version":1,"files":[{"from":"payload.part","name":"x","bytes":1}]}',
+    '{"version":1,"files":[{"from":"p","name":"x","bytes":-1,"modified":"1"}]}',
+    '{"version":1,"files":[{"from":"p","name":"x","bytes":1}]}',
   ])('never takes %s for a record of a finished file', text => {
-    const { folder } = prepared({ 'ready.json': text, 'payload.part': 'x' });
+    const { folder } = prepared({ 'ready.json': text, 'p': 'x' });
     expect(readReady(folder)).toBeNull();
   });
 });
 
 describe('publishing', () => {
   it('gives a finished file its name and never replaces another file', async () => {
-    const { folder } = prepared({ 'payload.part': 'ours' });
+    const { folder } = prepared({ 'p': 'ours' });
     writeFileSync(join(dir, 'x.zip'), 'someone else');
-    const ready = await markReady(folder, 'x', [{ from: 'payload.part', rest: '.zip' }], never);
+    const ready = await markReady(folder, 'x', [{ from: 'p', rest: '.zip' }], never);
     expect(await publishReady(folder, ready, never)).toMatchObject({ name: 'x (2).zip', bytes: 4 });
     expect([read('x.zip'), read('x (2).zip')]).toEqual(['someone else', 'ours']);
   });
 
   it('records a complete file even while no free name can be found', async () => {
-    const { folder } = prepared({ 'payload.part': 'ours' });
-    expect(await markReady(folder, 'x', [{ from: 'payload.part', rest: '.zip' }], () => { throw fault('EIO'); })).toMatchObject([{ name: 'x.zip' }]);
-    expect(readReady(folder)).toMatchObject([{ from: 'payload.part', name: 'x.zip', bytes: 4 }]);
+    const { folder } = prepared({ 'p': 'ours' });
+    expect(await markReady(folder, 'x', [{ from: 'p', rest: '.zip' }], () => { throw fault('EIO'); })).toMatchObject([{ name: 'x.zip' }]);
+    expect(readReady(folder)).toMatchObject([{ from: 'p', name: 'x.zip', bytes: 4 }]);
   });
 
   it('writes no record, and still publishes, when the data may not have reached the disk', async () => {
-    const { folder } = prepared({ 'payload.part': 'ours' });
-    vi.mocked(open).mockRejectedValueOnce(fault('EIO'));
-    const ready = await markReady(folder, 'x', [{ from: 'payload.part', rest: '.zip' }], never);
-    expect(readReady(folder)).toBeNull();
-    expect(await publishReady(folder, ready, never)).toMatchObject({ name: 'x.zip' });
+    const { folder } = prepared({ 'p': 'ours' });
+    const sync = vi.fn(async () => { throw fault('EIO'); });
+    const close = vi.fn(async () => undefined);
+    vi.mocked(open).mockResolvedValueOnce({ sync, close } as unknown as Awaited<ReturnType<typeof open>>);
+    const ready = await markReady(folder, 'x', [{ from: 'p', rest: '.zip' }], never);
+    expect([sync, close].map(call => call.mock.calls.length)).toEqual([1, 1]);
+    // Another program takes the name first: the new name is not recorded either.
+    writeFileSync(join(dir, 'x.zip'), 'someone else');
+    expect(await publishReady(folder, ready, never)).toMatchObject({ name: 'x (2).zip' });
+    expect(readdirSync(folder)).toEqual(['p']);
   });
 
   it('takes the next name when another program wins the race', async () => {
-    const { folder } = prepared({ 'payload.part': 'ours' });
+    const { folder } = prepared({ 'p': 'ours' });
     vi.mocked(linkSync).mockImplementationOnce(() => {
       writeFileSync(join(dir, 'x.zip'), 'someone else');
       throw fault('EEXIST');
     });
-    const ready = payload();
+    const ready = await markReady(folder, 'x', [{ from: 'p', rest: '.zip' }], never);
     expect(await publishReady(folder, ready, never)).toMatchObject({ name: 'x (2).zip' });
     expect([read('x.zip'), read('x (2).zip')]).toEqual(['someone else', 'ours']);
     // Recorded before the file got the name.
@@ -164,7 +169,7 @@ describe('publishing', () => {
   });
 
   it('leaves names that other jobs hold', async () => {
-    const { folder } = prepared({ 'payload.part': 'ours' });
+    const { folder } = prepared({ 'p': 'ours' });
     expect(await publishReady(folder, payload(), path => path === join(dir, 'x.zip'))).toMatchObject({ name: 'x (2).zip' });
   });
 
@@ -190,7 +195,7 @@ describe('publishing', () => {
   });
 
   it('uses the move where the drive has no hard links', async () => {
-    const { folder } = prepared({ 'payload.part': 'ours' });
+    const { folder } = prepared({ 'p': 'ours' });
     vi.mocked(linkSync).mockImplementationOnce(() => { throw fault('EPERM'); });
     vi.mocked(supportsStageMove).mockReturnValue(true);
     vi.mocked(moveStagedFile).mockImplementation(async (from, to) => renameSync(from, to));
@@ -200,23 +205,23 @@ describe('publishing', () => {
 
   describe('after a crash', () => {
     it('finds a file that already has its name', async () => {
-      const { folder } = prepared({ 'payload.part': 'ours' });
-      linkSync(join(folder, 'payload.part'), join(dir, 'x.zip'));
+      const { folder } = prepared({ 'p': 'ours' });
+      linkSync(join(folder, 'p'), join(dir, 'x.zip'));
       expect(await publishReady(folder, payload(), never)).toMatchObject({ name: 'x.zip' });
       expect(list()).toEqual(['x.zip']);
     });
 
     it('does not take a published file that another program cut short', async () => {
-      const { folder } = prepared({ 'payload.part': 'ours' });
+      const { folder } = prepared({ 'p': 'ours' });
       const ready = payload();
-      linkSync(join(folder, 'payload.part'), join(dir, 'x.zip'));
+      linkSync(join(folder, 'p'), join(dir, 'x.zip'));
       writeFileSync(join(dir, 'x.zip'), 'o');
       expect(await publishReady(folder, ready, never)).toBeNull();
       expect(read('x.zip')).toBe('o');
     });
 
     it('starts over again when a crash interrupts starting over', () => {
-      const { folder } = prepared({ 'payload.part': 'x', 'ready.json': JSON.stringify({ version: 1, files: payload() }) });
+      const { folder } = prepared({ 'p': 'x', 'ready.json': JSON.stringify({ version: 1, files: payload() }) });
       vi.mocked(rmSync).mockImplementationOnce(() => { throw fault('EBUSY'); });
       expect(() => startOver(folder)).toThrow();
       expect(readReady(folder)).toBeNull();
@@ -233,7 +238,7 @@ describe('publishing', () => {
     it.each([
       ['the data is gone', {}, null],
       ['the data is gone and another file has the name', {}, 'someone else'],
-      ['the private file changed', { 'payload.part': 'longer than recorded' }, null],
+      ['the private file changed', { 'p': 'longer than recorded' }, null],
     ])('starts from zero when %s', async (_, files, other) => {
       const { folder } = prepared(files as Record<string, string>);
       if (other) writeFileSync(join(dir, 'x.zip'), other);
@@ -251,8 +256,8 @@ describe('publishing', () => {
     });
 
     it('does not publish a file that the user already moved elsewhere', async () => {
-      const { folder } = prepared({ 'payload.part': 'ours' });
-      linkSync(join(folder, 'payload.part'), join(dir, 'renamed.zip'));
+      const { folder } = prepared({ 'p': 'ours' });
+      linkSync(join(folder, 'p'), join(dir, 'renamed.zip'));
       expect(await publishReady(folder, payload(), never)).toBeNull();
       expect(list()).toEqual(['renamed.zip']);
     });
@@ -273,15 +278,15 @@ describe('publishing', () => {
     });
 
     it('starts from zero without a readable record, and deletes the record last', () => {
-      const { folder } = prepared({ 'payload.part': 'x', 'payload.part.aria2': 'x', 'ready.json': '{' });
+      const { folder } = prepared({ 'p': 'x', 'p.aria2': 'x', 'ready.json': '{' });
       vi.mocked(rmSync).mockClear();
       expect(openPrivate(folder)).toEqual([]);
       expect(vi.mocked(rmSync).mock.calls.map(([name]) => String(name).slice(folder.length + 1)).at(-1)).toBe('ready.json');
-      writeFileSync(join(folder, 'payload.part'), 'x');
+      writeFileSync(join(folder, 'p'), 'x');
       writeFileSync(join(folder, 'ready.json'), '{');
       vi.mocked(rmSync).mockImplementationOnce(() => { throw fault('EBUSY'); });
       expect(() => openPrivate(folder)).toThrow();
-      expect(readdirSync(folder).sort()).toEqual(['payload.part', 'ready.json']);
+      expect(readdirSync(folder).sort()).toEqual(['p', 'ready.json']);
     });
 
     it('keeps the modified time of a file that gets the web mark', () => {
@@ -295,9 +300,9 @@ describe('publishing', () => {
     });
 
     it('never lets a tool write into a file that was published', () => {
-      const { folder } = prepared({ 'payload.part': 'ours', 'payload.part.aria2': 'control' });
-      linkSync(join(folder, 'payload.part'), join(dir, 'x.zip'));
-      expect(openPrivate(folder)).toEqual(['payload.part.aria2']);
+      const { folder } = prepared({ 'p': 'ours', 'p.aria2': 'control' });
+      linkSync(join(folder, 'p'), join(dir, 'x.zip'));
+      expect(openPrivate(folder)).toEqual(['p.aria2']);
       expect(read('x.zip')).toBe('ours');
     });
   });
@@ -346,12 +351,12 @@ describe('direct downloads', () => {
     ['a control file alone', ['x.zip.aria2'], { bytesDone: 4, bytesTotal: 100 }],
   ])('never writes to or deletes %s at the final name', async (_, names, over) => {
     for (const name of names) writeFileSync(join(dir, name), 'someone else');
-    writes({ 'payload.part': 'ours', 'payload.part.aria2': 'control' });
+    writes({ 'p': 'ours', 'p.aria2': 'control' });
     rpc.script(active(1, 100, 1));
     const { queue, job } = build([fileJob(over)]);
     await queue.job(job().id, 'resume');
     await waitFor(() => job().state === 'downloading');
-    expect(rpc.calls[0]!.params[1]).toMatchObject({ dir: privateFolder(job()), out: 'payload.part' });
+    expect(rpc.calls[0]!.params[1]).toMatchObject({ dir: privateFolder(job()), out: 'p' });
     await queue.job(job().id, 'pause');
     expect((await queue.job(job().id, 'cancel')).ok).toBe(true);
     expect(readdirSync(dir).filter(name => !name.endsWith('.json')).sort()).toEqual([...names].sort());
@@ -359,7 +364,7 @@ describe('direct downloads', () => {
   });
 
   it('finishes beside a file that was saved at its name meanwhile', async () => {
-    writes({ 'payload.part': 'ours' });
+    writes({ 'p': 'ours' });
     rpc.script(complete(4));
     const { queue, job } = build([fileJob()]);
     writeFileSync(join(dir, 'x.zip'), 'someone else');
@@ -372,7 +377,7 @@ describe('direct downloads', () => {
 
   // Finding F8: a crash before the first progress was saved.
   it('resumes after a crash that saved no progress', async () => {
-    writes({ 'payload.part': 'part', 'payload.part.aria2': 'control' });
+    writes({ 'p': 'part', 'p.aria2': 'control' });
     rpc.script(active(0, 4, 0));
     const first = build([fileJob({ bytesTotal: 4 })]);
     await first.queue.job(first.job().id, 'resume');
@@ -383,16 +388,16 @@ describe('direct downloads', () => {
     expect(second.job()).toMatchObject({ state: 'paused', bytesDone: 0 });
     await second.queue.job(second.job().id, 'resume');
     await waitFor(() => second.job().state === 'downloading');
-    expect(readFileSync(join(folder, 'payload.part.aria2'), 'utf8')).toBe('control');
+    expect(readFileSync(join(folder, 'p.aria2'), 'utf8')).toBe('control');
     await second.queue.job(second.job().id, 'pause');
   });
 
   it.each([
-    ['an empty payload with its control file', { 'payload.part': '', 'payload.part.aria2': 'control' }, 4, []],
-    ['a control file alone', { 'payload.part.aria2': 'control' }, 4, []],
-    ['a cut payload', { 'payload.part': 'par', 'payload.part.aria2': 'control' }, 4, []],
-    ['a payload of an unknown total', { 'payload.part': 'part', 'payload.part.aria2': 'control' }, null, []],
-    ['a payload of the whole size', { 'payload.part': 'part', 'payload.part.aria2': 'control' }, 4, ['payload.part.aria2']],
+    ['an empty payload with its control file', { 'p': '', 'p.aria2': 'control' }, 4, []],
+    ['a control file alone', { 'p.aria2': 'control' }, 4, []],
+    ['a cut payload', { 'p': 'par', 'p.aria2': 'control' }, 4, []],
+    ['a payload of an unknown total', { 'p': 'part', 'p.aria2': 'control' }, null, []],
+    ['a payload of the whole size', { 'p': 'part', 'p.aria2': 'control' }, 4, ['p.aria2']],
   ])('gives aria2 a control file only beside data of the whole size: %s', async (_, files, bytesTotal, kept) => {
     const { job: stored, folder } = prepared(files as Record<string, string>, { state: 'paused', bytesTotal });
     const { queue, job } = build([stored]);
@@ -402,31 +407,43 @@ describe('direct downloads', () => {
   });
 
   it('starts from zero after aria2 could not read the control file twice in a row', async () => {
-    const { job: stored, folder } = prepared({ 'payload.part': 'part', 'payload.part.aria2': 'damaged' }, { state: 'paused', bytesTotal: 4 });
+    const { job: stored, folder } = prepared({ 'p': 'part', 'p.aria2': 'damaged' }, { state: 'paused', bytesTotal: 4 });
     rpc.script({ ...failed(1, 'Download aborted.'), completedLength: '0' });
     const { queue, job } = build([stored]);
     await queue.job(job().id, 'resume');
     await waitFor(() => job().state === 'queued');
     // The first time it may only have been locked.
-    expect(readdirSync(folder)).toEqual(['payload.part', 'payload.part.aria2']);
+    expect(readdirSync(folder)).toEqual(['p', 'p.aria2']);
     await queue.job(job().id, 'pause');
     rpc.script({ ...failed(1, 'Download aborted.'), completedLength: '0' });
     await queue.job(job().id, 'resume');
     await waitFor(() => job().state === 'queued');
-    expect(readdirSync(folder)).toEqual(['payload.part']);
+    expect(readdirSync(folder)).toEqual(['p']);
+  });
+
+  it('keeps the control file when the two failures are not in a row', async () => {
+    const { job: stored, folder } = prepared({ 'p': 'part', 'p.aria2': 'control' }, { state: 'paused', bytesTotal: 4 });
+    const { queue, job } = build([stored]);
+    for (const code of [1, 6, 1]) {
+      rpc.script({ ...failed(code, 'Failed.'), completedLength: '0' });
+      await queue.job(job().id, 'resume');
+      await waitFor(() => job().state === 'queued');
+      await queue.job(job().id, 'pause');
+    }
+    expect(readdirSync(folder)).toEqual(['p', 'p.aria2']);
   });
 
   it('keeps the control file after any other failure', async () => {
-    const { job: stored, folder } = prepared({ 'payload.part': 'part', 'payload.part.aria2': 'control' }, { state: 'paused', bytesTotal: 4 });
+    const { job: stored, folder } = prepared({ 'p': 'part', 'p.aria2': 'control' }, { state: 'paused', bytesTotal: 4 });
     rpc.script(failed(1, 'Unknown.'));
     const { queue, job } = build([stored]);
     await queue.job(job().id, 'resume');
     await waitFor(() => job().state === 'queued');
-    expect(readdirSync(folder)).toContain('payload.part.aria2');
+    expect(readdirSync(folder)).toContain('p.aria2');
   });
 
   it('keeps the record of a finished file until the result is saved, then publishes nothing twice', async () => {
-    writes({ 'payload.part': 'ours' });
+    writes({ 'p': 'ours' });
     rpc.script(complete(4));
     const first = build([fileJob()]);
     const folder = privateFolder(first.job());
@@ -434,7 +451,7 @@ describe('direct downloads', () => {
     const save = vi.spyOn(first.store, 'saveSnapshot').mockImplementation(() => { throw fault('ENOSPC'); });
     await waitFor(() => first.job().state === 'done');
     // The private name stays as well: it proves which file is ours, whatever happens to the other one.
-    expect(readdirSync(folder)).toEqual(['payload.part', 'ready.json']);
+    expect(readdirSync(folder)).toEqual(['p', 'ready.json']);
     save.mockRestore();
     // The app is killed here. The saved list still has the download as running.
     rpc = new FakeAria2();
@@ -448,7 +465,7 @@ describe('direct downloads', () => {
   });
 
   it('publishes a finished file again without a download after the folder refused it', async () => {
-    writes({ 'payload.part': 'ours' });
+    writes({ 'p': 'ours' });
     rpc.script(complete(4));
     vi.mocked(linkSync).mockImplementationOnce(() => { throw fault('EACCES'); });
     const { queue, job } = build([fileJob()]);
@@ -467,7 +484,7 @@ describe('direct downloads', () => {
     ['another size than aria2 reports', complete(100)],
     ['a counter that is not a number', { ...complete(4), totalLength: 'x' }],
   ])('is not done with %s', async (_, status) => {
-    writes({ 'payload.part': 'ours' });
+    writes({ 'p': 'ours' });
     rpc.script(status);
     const { queue, job } = build([fileJob()]);
     await queue.job(job().id, 'resume');
@@ -476,7 +493,7 @@ describe('direct downloads', () => {
   });
 
   it.each(['pause', 'cancel'] as const)('a transfer that finished just before %s is done', async verb => {
-    writes({ 'payload.part': 'ours' });
+    writes({ 'p': 'ours' });
     rpc.script(complete(4));
     rpc.refuse.add('aria2.remove');
     const release = rpc.hold('aria2.addUri');
@@ -489,7 +506,7 @@ describe('direct downloads', () => {
   });
 
   it.each(['pause', 'cancel'] as const)('%s is not confirmed while aria2 still reports the transfer', async verb => {
-    writes({ 'payload.part': 'part', 'payload.part.aria2': 'control' });
+    writes({ 'p': 'part', 'p.aria2': 'control' });
     rpc.script(active(4, 100, 1));
     const { queue, job } = build([fileJob()]);
     const folder = privateFolder(job());
@@ -504,7 +521,7 @@ describe('direct downloads', () => {
 
   // Finding F9: aria2 ends between the refusal and the last question.
   it('confirms a stop when aria2 exits while it is asked for the final status', async () => {
-    writes({ 'payload.part': 'part', 'payload.part.aria2': 'control' });
+    writes({ 'p': 'part', 'p.aria2': 'control' });
     rpc.script(active(4, 100, 1));
     const { queue, job } = build([fileJob()]);
     await queue.job(job().id, 'resume');
@@ -525,7 +542,7 @@ describe('direct downloads', () => {
   });
 
   it('saves a completion proven during Quit', async () => {
-    writes({ 'payload.part': 'ours' });
+    writes({ 'p': 'ours' });
     rpc.script(active(1, 100, 1), complete(4));
     const first = build([fileJob()]);
     await first.queue.job(first.job().id, 'resume');
@@ -537,7 +554,7 @@ describe('direct downloads', () => {
 
   it('Remove of a failed download deletes its private folder and nothing else', async () => {
     writeFileSync(join(dir, 'x.zip'), 'someone else');
-    const { job: stored } = prepared({ 'payload.part': 'part' }, { state: 'failed', reason: 'disk full' });
+    const { job: stored } = prepared({ 'p': 'part' }, { state: 'failed', reason: 'disk full' });
     const { queue, job } = build([stored]);
     expect((await queue.job(job().id, 'remove')).ok).toBe(true);
     expect(readdirSync(dir).filter(name => !name.endsWith('.json'))).toEqual(['x.zip']);
@@ -558,20 +575,20 @@ describe('direct downloads', () => {
   });
 
   it('Remove keeps a complete file that only lacks its final name', async () => {
-    const { job: stored, folder } = prepared({ 'payload.part': 'ours' }, { state: 'failed', reason: 'cannot write to folder' });
-    await markReady(folder, 'x', [{ from: 'payload.part', rest: '.zip' }], never);
+    const { job: stored, folder } = prepared({ 'p': 'ours' }, { state: 'failed', reason: 'cannot write to folder' });
+    await markReady(folder, 'x', [{ from: 'p', rest: '.zip' }], never);
     const { queue, job } = build([stored]);
     expect((await queue.job(job().id, 'remove')).ok).toBe(true);
-    expect(readdirSync(folder)).toEqual(['payload.part', 'ready.json']);
+    expect(readdirSync(folder)).toEqual(['p', 'ready.json']);
   });
 
   it('Remove keeps a folder whose record cannot be read now', async () => {
-    const { job: stored, folder } = prepared({ 'payload.part': 'ours' }, { state: 'failed', reason: 'cannot write to folder' });
-    await markReady(folder, 'x', [{ from: 'payload.part', rest: '.zip' }], never);
+    const { job: stored, folder } = prepared({ 'p': 'ours' }, { state: 'failed', reason: 'cannot write to folder' });
+    await markReady(folder, 'x', [{ from: 'p', rest: '.zip' }], never);
     const { queue, job } = build([stored]);
     vi.mocked(readFileSync).mockImplementationOnce(() => { throw fault('EBUSY'); });
     expect((await queue.job(job().id, 'remove')).ok).toBe(true);
-    expect(readdirSync(folder)).toEqual(['payload.part', 'ready.json']);
+    expect(readdirSync(folder)).toEqual(['p', 'ready.json']);
   });
 
   it('leaves no empty folder after a failure that saved nothing', async () => {
@@ -801,6 +818,21 @@ describe('media downloads', () => {
     expect(asked).toEqual([privateFolder(job())]);
   });
 
+  it('a second stop waits for the answer about processes that are left', async () => {
+    let answer!: (used: boolean) => void;
+    build({ files: {}, hold: true }, [video()], undefined, child => { child.kill(); return Promise.resolve(false); },
+      () => new Promise<boolean>(resolve => { answer = resolve; }));
+    const job = video();
+    engines[0]!.start(job, { settings: makeSettings(), rateLimitBytes: null, extras: null });
+    const first = engines[0]!.stop(job.id);
+    await waitFor(() => answer !== undefined);
+    const second = engines[0]!.stop(job.id);
+    answer(true);
+    await expect(first).rejects.toBeInstanceOf(WriterMayRemain);
+    await expect(second).rejects.toBeInstanceOf(WriterMayRemain);
+    await expect(engines[0]!.stop(job.id)).resolves.toBeUndefined();
+  });
+
   it('tells a stop that left a process apart from one that failed', async () => {
     build({ files: {}, hold: true }, [video()], undefined, () => Promise.reject(new Error('no taskkill')));
     const job = video();
@@ -866,7 +898,7 @@ describe('downloads that Beta 1 left unfinished', () => {
   it('start from zero in a private folder and keep the old files', async () => {
     for (const name of ['x.zip', 'x.zip.aria2']) writeFileSync(join(dir, name), 'old');
     const rpc = new FakeAria2();
-    rpc.added = () => writeFileSync(join((rpc.calls.at(-1)!.params[1] as { dir: string }).dir, 'payload.part'), 'new');
+    rpc.added = () => writeFileSync(join((rpc.calls.at(-1)!.params[1] as { dir: string }).dir, 'p'), 'new');
     rpc.script(complete(3));
     const { queue, job } = run(reserved => ({ file: new FileEngine(rpc, { pollMs: 5, reserved }) }), [old(direct)]);
     await queue.job(job().id, 'resume');

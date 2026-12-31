@@ -14,8 +14,11 @@ import { isFixedDir, resolvedDir } from './reservedDir';
  * from zero". Final names are only ever created by publishReady, without replacing anything.
  */
 
-/** aria2's file, yt-dlp's plain file, and the stem of everything yt-dlp writes for a media job. */
-export const PAYLOAD = 'payload.part';
+/**
+ * aria2's file, yt-dlp's plain file, and the stem of everything yt-dlp writes for a media job. aria2 cannot use paths over
+ * 259 characters, its `.aria2__temp` file included, so its name is as short as possible.
+ */
+export const PAYLOAD = 'p';
 export const CONTROL = PAYLOAD + '.aria2';
 export const PLAIN = 'payload.bin';
 export const MEDIA = 'media';
@@ -34,7 +37,7 @@ const WRITING = String.raw`(?:\.part(?:-Frag\d+(?:\.part)?)?)?(?:\.ytdl)?`;
  * with `media.f` and the ID of the chosen format. Anything else is never deleted, and keeps the folder.
  */
 const OWN = new RegExp(
-  String.raw`^(?:payload\.part(?:\.aria2)?|payload\.bin${WRITING}|ready\.json(?:\.tmp)?|` +
+  String.raw`^(?:p(?:\.aria2(?:__temp)?)?|payload\.bin${WRITING}|ready\.json(?:\.tmp)?|` +
   String.raw`media\.f[^\\/:]{1,200}\.(?:unknown_video|[a-z0-9]{1,8})${WRITING})$`, 'iu');
 const FOLDER = /^\.fetchly-[a-z0-9_-]{16}$/iu;
 
@@ -304,8 +307,9 @@ async function place(dir: string, file: ReadyFile, files: readonly ReadyFile[], 
     if (name !== file.name) {
       if (file === files[0]) renameOthers(files, file.name, name);
       file.name = name;
-      // The record names the target before it exists, so a crash cannot hide a publication.
-      writeReady(dir, files);
+      // The record names the target before it exists, so a crash cannot hide a publication. Without one, the data may not
+      // be on the disk (markReady), so none is written here either.
+      if (stat(path.join(dir, READY))) writeReady(dir, files);
     }
     const target = path.join(parent, name);
     try {

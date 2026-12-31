@@ -12,7 +12,7 @@ The name is the ownership record, so `jobs.json` did not change. A missing folde
 
 | Name | Content |
 |---|---|
-| `payload.part`, `payload.part.aria2` | aria2's file and its control file |
+| `p`, `p.aria2`, `p.aria2__temp` | aria2's file and its control file. The name is short because of aria2's path limit |
 | `payload.bin*` | a signed-in file from yt-dlp |
 | `media.f<format ID>.*` | what yt-dlp and ffmpeg write for a media job, subtitles included. yt-dlp continues any partial file of the same name, so the format is part of the name |
 | `ready.json` | `{ version: 1, files: [{ from, name, bytes, modified }] }`: the tool proved these files complete. The video comes first |
@@ -38,7 +38,9 @@ The folder is deleted on Cancel, on Remove of an unfinished row (unless `ready.j
 list that says "done" is saved. The next start repeats that for finished rows. Only the names above are deleted, one by one:
 an unknown file stays, and so does the folder. No download or export may be saved inside such a folder.
 
-Limits: two copies of one profile that share a destination share these folders. A power cut can lose bytes that aria2's
+Limits: aria2 cannot use paths over 259 characters, with or without `\\?\`. By that rule a resumable direct download into a folder
+of more than 219 characters has no control file, so Resume starts from zero, and one of more than 231 fails with "cannot write
+to folder". Media downloads work there (tested at 230). Two copies of one profile that share a destination share these folders. A power cut can lose bytes that aria2's
 control file already counts. On a drive without hard links, a crash right after the move together with a foreign file of the same
 name, size and time is taken for the finished file. A subtitle that could not be saved after the last retry is deleted with the
 folder; its row says so. A crash during the flush leaves a complete file without a record, so it is downloaded again.

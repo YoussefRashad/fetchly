@@ -28,7 +28,7 @@ parallel full-body requests to servers that ignored the range. Other transfers r
 own limits. The number of simultaneous files is a separate queue setting.
 
 For resumable downloads, `aria2.addUri` receives the job's [private folder](../persistence.md#private-download-folders) as `dir`
-and `payload.part` as `out`, with `continue=false` and `allow-overwrite=true`. Data without a control file proves nothing, so aria2
+and `p` as `out`, with `continue=false` and `allow-overwrite=true`. Data without a control file proves nothing, so aria2
 writes over it. The start check rejects `${` in the folder and file name before aria2 can substitute it. The call adds `referer` and
 `user-agent` when sendable. The `header` option is never set, and no cookies are sent.
 

@@ -203,6 +203,8 @@ function readHeight(stdout: string): number | null | 'unreadable' {
 
 export class MediaEngine implements Engine {
   private readonly running = new Map<string, Running>();
+  /** Stops of released jobs that still ask whether a process is left. */
+  private readonly leaving = new Map<string, Promise<void>>();
   private readonly listeners: EngineListener[] = [];
   private readonly probeTimeoutMs: number;
   private readonly stopTimeoutMs: number;
@@ -352,7 +354,7 @@ export class MediaEngine implements Engine {
    */
   stop(jobId: string): Promise<void> {
     const entry = this.running.get(jobId);
-    if (!entry) return Promise.resolve();
+    if (!entry) return this.leaving.get(jobId) ?? Promise.resolve();
     if (entry.stopping !== null) return entry.stopping;
     if (entry.child === null && !entry.publishing) {
       entry.releaseWithoutChild();
@@ -366,11 +368,13 @@ export class MediaEngine implements Engine {
         reject(gone ? new WriterMayRemain(STOP_UNCONFIRMED) : new Error(STOP_UNCONFIRMED));
       }, this.stopTimeoutMs);
       void entry.released.then(async () => {
+        this.leaving.set(jobId, stopping);
         // The download had already ended, and its result was reported.
         // taskkill also fails when a process of the tree ends by itself meanwhile, so its answer alone is no proof.
         const ended = entry.publishing || await entry.treeEnded ||
           !await (this.opts.folderInUse ?? folderInUse)(entry.folder).catch(() => true);
         clearTimeout(timer);
+        if (this.leaving.get(jobId) === stopping) this.leaving.delete(jobId);
         if (entry.publishing) reject(new Error(STOP_UNCONFIRMED));
         else if (ended) resolve();
         else reject(new WriterMayRemain(STOP_UNCONFIRMED));

@@ -67,13 +67,13 @@ const savesFile = () => {
 };
 /** What aria2 is told for a resumable download without a limit or headers. */
 const resumableOptions = (job: Job) => ({
-  dir: privateFolder(job), out: 'payload.part', 'max-download-limit': '0', continue: 'false', 'allow-overwrite': 'true',
+  dir: privateFolder(job), out: 'p', 'max-download-limit': '0', continue: 'false', 'allow-overwrite': 'true',
 });
 /** The payload and its control file, as an earlier attempt left them. */
 function pairOf(job: Job): string[] {
   const folder = privateFolder(job);
   mkdirSync(folder, { recursive: true });
-  const files = [join(folder, 'payload.part'), join(folder, 'payload.part.aria2')];
+  const files = [join(folder, 'p'), join(folder, 'p.aria2')];
   // aria2 allocates the whole file before it writes.
   writeFileSync(files[0]!, 'x'.repeat(job.bytesTotal ?? 7));
   writeFileSync(files[1]!, 'control');
@@ -174,7 +174,7 @@ describe('FileEngine', () => {
     expect(rpc.calls[0]).toEqual({
       method: 'aria2.addUri',
       params: [['https://example.com/x.zip'], {
-        dir: resumable ? privateFolder(job) : options.dir, out: 'payload.part', 'max-download-limit': '307200',
+        dir: resumable ? privateFolder(job) : options.dir, out: resumable ? 'p' : 'payload.part', 'max-download-limit': '307200',
         ...(resumable ? { continue: 'false', 'allow-overwrite': 'true' } : { split: '1', 'max-connection-per-server': '1', 'always-resume': 'false' }),
       }],
     });
