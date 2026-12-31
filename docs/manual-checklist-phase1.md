@@ -33,7 +33,7 @@ Keep the exclusive suite lock for the entire run.
 | 18 | Set "Downloads at the same time" to 1, add a playlist. | One item downloads at a time; the rest are `queued`. |
 | 19 | Close the window during a download. | The download continues; the tray icon is there; its tooltip shows the count; a notification appears when it finishes and clicking it opens the window. |
 | 20 | Tray menu: Pause all, Resume all, Open, Quit. | Each does what it says. After Quit no Fetchly, `aria2c.exe` or `yt-dlp.exe` process remains. Quit during "finishing…" leaves no yt-dlp or ffmpeg process; the job is `paused` at next start and Resume finishes it. |
-| 21 | Cancel a half-downloaded video, then look in the folder. | No `.part` or `.ytdl` leftovers for it; other files untouched. |
+| 21 | Cancel a half-downloaded video, then look in the folder. | No `.fetchly-…` folder left for it; other files untouched. |
 | 22 | On a finished download: Open, Open folder, Delete file. | Opens in the default player; Explorer shows the file selected; In Pulse and Atlas, Delete file shows the name and folder separately in the app, including Arabic names and long paths. Cancel has focus. Escape keeps the file. Only explicit confirmation removes it. |
 | 23 | Settings → **Update**. | One button checks and applies available updates, reports an incomplete check or busy transfer honestly, and prompts for a folder only for a newer Portable. Verify that a video link still opens. |
 | 24 | Start the app a second time while it is running. | The existing window comes to the front; no second tray icon. |
@@ -62,7 +62,9 @@ Keep the exclusive suite lock for the entire run.
 | 46 | Download a small signed installer (`.exe`) and a `.url` shortcut file, then press Open on each. | Fetchly asks first, with Cancel as the default. Cancel opens nothing. Open on the `.exe` shows the Windows security prompt for a downloaded program. |
 | 47 | Add a direct link to a `.torrent` file (a Linux distribution's torrent works). | The `.torrent` file itself is saved and the job is `done`; nothing is downloaded over BitTorrent and no aria2 port stays open for peers. |
 | 48 | Start the app and paste a video link at once, before the tools have finished starting. | The add dialog opens after a short wait; no "download failed" or "yt-dlp stopped" message. |
-| 49 | Set "Downloads at the same time" to 1 and add two large direct files from a server that supports ranges (`curl -r 0-0 -I <link>` answers 206). While the second waits, save a small file under its name in the same folder. Let it start, then press Retry. Move your file away and press Retry again. | It fails with "file already exists" until your file is moved. Then it downloads from zero. Your small file keeps its content. |
+| 49 | Set "Downloads at the same time" to 1 and add two large direct files from a server that supports ranges (`curl -r 0-0 -I <link>` answers 206). While the second waits, save a small file under its name in the same folder. Let it start and finish. | It finishes as `name (2)`. Your small file keeps its name and content. |
+| 50 | Add a long video as **Audio only (mp3)**. End `Fetchly.exe`, `yt-dlp.exe` and `ffmpeg.exe` in Task Manager while the row says it is finishing. Start Fetchly and press Resume. | The `.mp3` has the full length of the video. No `.fetchly-…` folder stays. |
+| 51 | With Beta 1, pause a large direct file halfway and quit. Start this version. | A notice says that it starts again and names the old file. The old file is unchanged after the download finishes. |
 
 ## Non-resumable files on Windows
 
