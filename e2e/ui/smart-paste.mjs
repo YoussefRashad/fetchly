@@ -340,6 +340,23 @@ export async function smartPaste(check) {
     await page.locator('.paste-resume').click();
     await row(page, 1).waitFor();
   });
+  await run('browser handoff during the replace question keeps the new links', async page => {
+    const third = 'https://example.invalid/third';
+    const fourth = 'https://example.invalid/fourth';
+    await paste(page);
+    await page.keyboard.press('Escape');
+    await page.locator('.paste-resume').waitFor();
+    await paste(page, third + '\n' + fourth);
+    await button(page, 'replace').waitFor();
+    await page.evaluate(probe => window.fixture.offer({ handoffId: 'offer', url: 'https://example.invalid/offer', probe }), media);
+    await page.locator('.dialog.sheet').waitFor();
+    await page.keyboard.press('Escape');
+    await page.locator('.dialog.sheet').waitFor({ state: 'detached' });
+    await page.locator('.paste-resume').click();
+    await button(page, 'replace').click();
+    await row(page, 2).waitFor();
+    assert.equal(await page.locator('.paste-row').count(), 2);
+  });
   await run('probe failure, explicit retry, one pending Add, next row and stop', async page => {
     await paste(page);
     await prepare(page);
@@ -430,6 +447,10 @@ export async function smartPaste(check) {
       assert.doesNotMatch(await bar.innerText(), latest);
       assert.equal(await page.evaluate(() => window.fixture.adds.length), 3);
       assert.equal(await bar.evaluate(el => el.scrollWidth <= el.clientWidth), true);
+      // After the check the link is still held, so its message stays and leads to the review.
+      await inspections.and(page.getByRole('button', { name: batch })).click();
+      await bar.locator('[data-paste=resume]').click();
+      await button(page, 'retry').waitFor();
     });
 
     for (const target of ['draft', 'dock']) {

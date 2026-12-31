@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef } from 'react';
 import { statusText } from '../format';
 import type { Choice, ResultSection } from '../model/omniboxResults';
 import type { IconName } from '../model/icons';
+import { nameParts } from '../model/presentation';
 import { S } from '../strings';
 import { Icon } from './Icon';
 
@@ -69,11 +70,14 @@ export function OmniboxResults({ sections, chosen, bad, onActive, onChoose }: Pr
           const { icon, text, note, name } = view(choice);
           const held = choice.kind === 'check' && choice.held;
           const id = choiceKey(choice);
+          const [stem, suffix] = nameParts(text);
           return <div key={id} id={'omnibox-' + id} role="option" aria-selected={id === key} aria-disabled={held || undefined}
             data-choice={choice.kind} data-command={choice.kind === 'command' ? choice.command.id : undefined}
             onMouseMove={() => { if (id !== key) onActive(choice); }} onClick={() => onChoose(choice)}>
             <Icon name={icon} size={18} />
-            <span className="omnibox-text" title={name ? text : undefined}>{name ? <bdi>{text}</bdi> : text}</span>
+            {name ? <span className="omnibox-text" title={text}>
+              <bdi className="omnibox-name"><span className="name-stem">{stem}</span>{suffix && <bdi className="name-suffix">{suffix}</bdi>}</bdi>
+            </span> : <span className="omnibox-text">{text}</span>}
             {held ? <small>{t.held}</small> : note ? <small>{note}</small> : id === key && <kbd aria-hidden="true">Enter</kbd>}
           </div>;
         })}

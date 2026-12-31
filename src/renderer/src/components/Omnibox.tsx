@@ -9,7 +9,7 @@ import { readOmnibox } from '../model/omnibox';
 import { fieldResults, type Choice, type Command } from '../model/omniboxResults';
 import { searchItems } from '../model/queueSearch';
 import { pasteKey } from '../model/smartPaste';
-import { editDraft, endSearch, settleDraft, typeDraft, type UrlDraft } from '../model/urlDraft';
+import { editDraft, endSearch, replacesText, settleDraft, typeDraft, type UrlDraft } from '../model/urlDraft';
 import type { Destination } from '../useQueueReveal';
 import { listItems } from '../rows';
 import { S } from '../strings';
@@ -46,9 +46,9 @@ interface Props {
   snapshot: Snapshot;
   /**
    * Read when the results or the Tools menu open, so a command always acts on the window as it is.
-   * `text` is what a tool may start with.
+   * `link` is what a tool may start with, empty for none.
    */
-  commands(text: string): Command[];
+  commands(link: string): Command[];
   request: FieldRequest | null;
   onRequestDone(): void;
   onReveal(target: Destination): void;
@@ -125,9 +125,10 @@ export function Omnibox({ defaultQuality, draft, setDraft, onProbed, onProbeStar
   // A link that is being checked has its own strip below the field, and nothing else to offer.
   const open = opened && shortcutEnabled && !(busy && (intent.kind === 'link' || intent.kind === 'links'));
   const keptLink = kept === undefined ? null : read(kept.text);
+  // A tool starts with a link that this field would check, and never with the name of a download.
   // A tool found by name gets the link that its name was typed over.
   const sections = open ? fieldResults({
-    intent, items, commands: commands(kept?.text ?? text), held: blocked, checking: busy,
+    intent, items, commands: commands(url ?? (keptLink?.kind === 'link' ? keptLink.url : '')), held: blocked, checking: busy,
     kept: kept !== undefined && keptLink?.kind === 'link' ? { host: keptLink.host } : null,
   }) : [];
   const choices = sections.flatMap(section => section.choices);
@@ -176,6 +177,8 @@ export function Omnibox({ defaultQuality, draft, setDraft, onProbed, onProbeStar
   // An effect event, so an Escape right after the results open sees them open.
   const onEscape = useEffectEvent((e: KeyboardEvent) => {
     if (e.key !== 'Escape' || e.defaultPrevented || e.isComposing) return;
+    // One press does one step, so holding the key cannot stop a check and then clear its link.
+    if (e.repeat) return;
     if (busy) stop();
     else if (opened) close();
     else if (document.activeElement === input.current && text !== '') clear();
@@ -240,13 +243,13 @@ export function Omnibox({ defaultQuality, draft, setDraft, onProbed, onProbeStar
     input.current?.focus();
   }
 
-  function change(next: string) {
+  function change(next: string, edit: InputEvent) {
     // The check belongs to the link that was typed. A saved playlist's check has nothing to do with the text.
     // `stopCheck` covers a check that another copy of the field started.
     if (!busy) stopCheck?.();
     else if (!started.saved) cancel();
     setSyncFailed(false);
-    setDraft((current) => typeDraft(current, next, isLink));
+    setDraft((current) => typeDraft(current, next, replacesText(current.text, next, edit), isLink));
     setActive(null);
     setOpened(true);
   }
@@ -314,7 +317,7 @@ export function Omnibox({ defaultQuality, draft, setDraft, onProbed, onProbeStar
     }
   }
 
-  const tools = toolsAt ? toolIds.flatMap(id => commands(text).find(command => command.id === id) ?? []) : [];
+  const tools = toolsAt ? toolIds.flatMap(id => commands(url ?? '').find(command => command.id === id) ?? []) : [];
 
   return (
     <header className="urlbar" onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget)) close(); }}>
@@ -343,7 +346,7 @@ export function Omnibox({ defaultQuality, draft, setDraft, onProbed, onProbeStar
               event.preventDefault();
               onReview(pasted);
             }}
-            onChange={(e) => change(e.target.value)}
+            onChange={(e) => change(e.target.value, e.nativeEvent as InputEvent)}
             onClick={() => { if (text !== '') setOpened(true); }}
             onKeyDown={onInputKey}
             aria-keyshortcuts="Control+K Control+L"
@@ -387,6 +390,10 @@ export function Omnibox({ defaultQuality, draft, setDraft, onProbed, onProbeStar
       {pasteIssue && <p role="alert" className="error">{S.paste[pasteIssue]}</p>}
       {single && <InspectionNotice subject={S.paste.singleSubject(held.size)} state={single.inspection}
         inspect={single.inspect} retry={busy || !shortcutEnabled ? undefined : single.retry} skip={single.skip} />}
+      {inspection?.state === 'checked' && resumeReview && <p role="alert" className="paste-warning">
+        <span><strong>{S.paste.title + ' · ' + S.paste.line(inspection.line)}</strong> · {S.paste.warning}</span>
+        <button type="button" data-paste="resume" onClick={resumeReview}>{S.paste.resume}</button>
+      </p>}
       {inspection && inspection.state !== 'checked' && inspectQueue &&
         <InspectionNotice subject={S.paste.title + ' · ' + S.paste.line(inspection.line)}
           state={inspection.state} inspect={inspectQueue} />}

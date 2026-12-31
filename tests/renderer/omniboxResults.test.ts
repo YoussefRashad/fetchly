@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { queueCommands } from '../../src/renderer/src/components/queueCommands';
 import { readOmnibox } from '../../src/renderer/src/model/omnibox';
 import { fieldResults, type Choice } from '../../src/renderer/src/model/omniboxResults';
-import { typeDraft, editDraft, endSearch, settleDraft, type UrlDraft } from '../../src/renderer/src/model/urlDraft';
+import { typeDraft, editDraft, endSearch, replacesText, settleDraft, type UrlDraft } from '../../src/renderer/src/model/urlDraft';
 import type { ListItem } from '../../src/renderer/src/rows';
 import { setLanguage } from '../../src/renderer/src/strings';
 import type { Group, Job } from '../../src/shared/types';
@@ -99,7 +99,10 @@ describe('the results of the one field', () => {
 
 describe('a search typed over a link', () => {
   const isLink = (text: string) => readOmnibox(text, () => false).kind === 'link';
-  const type = (draft: UrlDraft, text: string) => typeDraft(draft, text, isLink);
+  const type = (draft: UrlDraft, text: string, edit: { inputType?: string; data?: string | null } = { data: text }) =>
+    typeDraft(draft, text, replacesText(draft.text, text, edit), isLink);
+  const cut = { inputType: 'deleteContentBackward' };
+  const keys = (draft: UrlDraft, text: string) => [...text].reduce((now, key, i) => type(now, text.slice(0, i + 1), { inputType: 'insertText', data: key }), draft);
   const url = 'https://example.org/a';
   const start = editDraft({ text: '', revision: 0, failure: null }, url);
 
@@ -118,9 +121,25 @@ describe('a search typed over a link', () => {
     expect(endSearch(type(editDraft(start, ''), 'lesson'))).toMatchObject({ text: '', failure: null });
   });
 
+  it.each(['history', 'https', 'insights', 'report.pdf', 'h'])('keeps the link when %s is typed over it key by key', text => {
+    expect(endSearch(keys(start, text))).toMatchObject({ text: url });
+  });
+
+  it('never makes a link of a name on its way, whether typed on or pasted into', () => {
+    expect(isLink('report.pd')).toBe(true);
+    expect(keys(editDraft(start, ''), 'report.pdf')).not.toHaveProperty('kept');
+    expect(type(editDraft(start, 'report.pd'), 'report.pdf', { inputType: 'insertFromPaste', data: null })).not.toHaveProperty('kept');
+  });
+
+  it('keeps the link under a pasted search, and takes a pasted link instead of it', () => {
+    const paste = { inputType: 'insertFromPaste', data: null };
+    expect(type(start, 'lesson', paste)).toMatchObject({ kept: { text: url } });
+    expect(type(type(start, 'lesson', paste), 'https://example.net/b', paste)).not.toHaveProperty('kept');
+  });
+
   it('does not keep a link that is only being shortened, and an accepted link is gone', () => {
     let draft = start;
-    for (let end = url.length - 1; end > 0; end--) draft = type(draft, url.slice(0, end));
+    for (let end = url.length - 1; end > 0; end--) draft = type(draft, url.slice(0, end), cut);
     expect(draft).not.toHaveProperty('kept');
     expect(settleDraft(start, start.revision, 'accepted')).toMatchObject({ text: '' });
   });

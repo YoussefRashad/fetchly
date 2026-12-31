@@ -577,19 +577,19 @@ export function App() {
     batch.interruptInspection();
     void dock.move('compact');
   };
-  // A tool starts with the typed text only when that is one link the field would accept.
+  // A tool starts with the typed text only when that is one link the field would check.
   const typedLink = (text: string) => {
-    const typed = readOmnibox(text, () => false);
+    const typed = readOmnibox(text, name => searchItems(listItems(snapshot, 'all'), name).length > 0);
     return typed.kind === 'link' ? typed.url : '';
   };
-  const commands = (text: string) => queueCommands({
+  const commands = (link: string) => queueCommands({
     settings: requestSettings, view: switchView, library: openLibrary, dock: openDock,
     filter: next => { setSearch(''); setFilter(next); },
     insights: () => setPanel('insights'),
     saved: hasSavedPlaylists() ? () => setFieldRequest('saved') : undefined,
     review: batch.canStart ? batch.openLinks : batch.urlProps.resumeReview,
     tool: mode => {
-      setEditor(mode === 'convert' ? { mode, jobId: snapshot.jobs.find(canEdit)?.id ?? '' } : { mode, url: typedLink(text) });
+      setEditor(mode === 'convert' ? { mode, jobId: snapshot.jobs.find(canEdit)?.id ?? '' } : { mode, url: link });
     },
     motion: osReduced ? undefined : () => setMotion(value => !value),
     sound: toggle,

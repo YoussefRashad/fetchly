@@ -15,13 +15,20 @@ export function editDraft(draft: UrlDraft, text: string): UrlDraft {
   return { text, revision: draft.revision + 1, failure: null };
 }
 
-/** An edit by hand. `isLink` tells whether a text is one link. */
-export function typeDraft(draft: UrlDraft, text: string, isLink: (text: string) => boolean): UrlDraft {
+/**
+ * Whether an edit by hand put a new text in place of the whole old one, and did not only add to it or shorten it. The
+ * letters alone cannot tell: "h" can be a search over a link or what is left of it. `data` is null for a paste.
+ */
+export function replacesText(old: string, next: string, { inputType = '', data = null }: { inputType?: string; data?: string | null }): boolean {
+  return !inputType.startsWith('delete') && (data === null ? !next.includes(old) : data === next);
+}
+
+/** An edit by hand. `isLink` tells whether a text is one link, and `replaced` whether nothing is left of the old text. */
+export function typeDraft(draft: UrlDraft, text: string, replaced: boolean, isLink: (text: string) => boolean): UrlDraft {
   const next = editDraft(draft, text);
-  if (!text.trim() || isLink(text)) return next;
-  // Deleting the end of a link edits that link. Any other text over it is a search.
-  const kept = isLink(draft.text) && !draft.text.trim().startsWith(text.trim())
-    ? { text: draft.text, failure: draft.failure } : draft.kept;
+  if (!text.trim() || (replaced && isLink(text))) return next;
+  // A name can look like a link on its way, as "report.pd" does before "report.pdf", so only a whole link is kept.
+  const kept = replaced && isLink(draft.text) ? { text: draft.text, failure: draft.failure } : draft.kept;
   return kept === undefined ? next : { ...next, kept };
 }
 

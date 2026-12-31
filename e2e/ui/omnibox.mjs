@@ -180,6 +180,32 @@ export async function omnibox(check) {
       assert.equal(await error.innerText(), message);
     });
 
+    await run('typing a search over a link keeps it whatever its first letter, and a name never becomes a link', async page => {
+      const url = 'https://example.invalid/clip.mp4';
+      await field(page).fill(url);
+      await page.keyboard.press('Control+k');
+      await page.keyboard.type('history');
+      await choice(page, 'back').click();
+      assert.equal(await field(page).inputValue(), url);
+      await field(page).fill('');
+      await page.keyboard.type('report.pdf');
+      assert.equal(await choice(page, 'back').count(), 0);
+      await page.keyboard.press('Enter');
+      await page.keyboard.press('Enter');
+      assert.deepEqual(await page.evaluate(() => window.fixture.probes), []);
+    });
+
+    await run('holding Escape stops a check and keeps its link', async page => {
+      const url = 'https://example.invalid/clip.mp4';
+      await field(page).fill(url);
+      await page.keyboard.press('Enter');
+      await page.locator('.probe-preview').waitFor();
+      for (let i = 0; i < 4; i++) await page.keyboard.down('Escape');
+      await page.keyboard.up('Escape');
+      await page.locator('.probe-preview').waitFor({ state: 'detached' });
+      assert.equal(await field(page).inputValue(), url);
+    });
+
     await run('a link inside a sentence is checked and added as one exact address', async page => {
       await field(page).fill('شوف (https://example.invalid/watch?v=1) النهارده');
       await page.keyboard.press('Enter');
