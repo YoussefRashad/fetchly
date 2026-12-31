@@ -136,18 +136,28 @@ async function cancelRow(page, selected, name, language) {
 }
 
 async function idleMotion(page) {
-  const motion = page.locator('[data-control="motion"]');
+  await page.locator('.rail-settings').click();
+  const motion = page.locator('.drawer [data-control=motion]');
   const icon = () => motion.locator('svg').innerHTML();
   const enabled = await icon();
   await motion.click();
-  assert.equal(await motion.getAttribute('aria-pressed'), 'false');
+  assert.equal(await motion.getAttribute('aria-checked'), 'false');
+  await page.locator('.app[data-reduced]').waitFor({ state: 'attached' });
   const disabled = await icon();
   assert.notEqual(disabled, enabled, 'Distinguish motion off even with no animation');
   await motion.click();
   assert.equal(await icon(), enabled);
   await page.emulateMedia({ reducedMotion: 'reduce' });
-  await page.locator('[data-control="motion"]:disabled').waitFor();
+  await page.locator('.drawer [data-control=motion]:disabled').waitFor();
   assert.equal(await icon(), disabled);
+  assert.ok((await motion.locator('small').innerText()).trim(), 'Say why it cannot change');
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  // No Save: it holds after Escape and after the window opens again, together with the layout.
+  await motion.click();
+  await page.keyboard.press('Escape');
+  await page.locator('[data-control=atlas]').click();
+  await page.reload();
+  await page.locator('.app[data-view=atlas][data-reduced]').waitFor();
 }
 
 async function cancelScope(page, language, collapsed) {
@@ -279,12 +289,12 @@ async function focusChecks(check, names) {
       await pause(page).press('Enter');
       if (destination === 'link') await link(page).focus();
       if (destination === 'dialog') await button(page, names.settings).click();
-      if (destination === 'new action') await more(page).last().focus();
+      if (destination === 'new action') await page.locator('.job [data-action=more]').last().focus();
       await publish(page, [paused, second]);
       if (destination === 'dialog') {
         assert.ok(await page.getByRole('dialog').evaluate(element => element.contains(document.activeElement)));
       } else {
-        assert.ok(await focused(destination === 'link' ? link(page) : more(page).last()));
+        assert.ok(await focused(destination === 'link' ? link(page) : page.locator('.job [data-action=more]').last()));
       }
     });
   }

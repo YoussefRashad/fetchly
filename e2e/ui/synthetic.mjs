@@ -150,3 +150,20 @@ export async function groupAction(page, verb) {
   if (await more.getAttribute('aria-expanded') !== 'true') await more.press('Enter');
   return page.locator('.group [data-menu-action="' + verb + '"]');
 }
+
+/** Runs a tool or a setting from the field, by its name. */
+export async function command(page, id, text = id) {
+  await page.keyboard.press('Control+k');
+  await page.keyboard.type(text);
+  await page.locator('.omnibox-results [data-command="' + id + '"]').click();
+}
+
+/** Whether Motion or Sound is on, read where the person sees it: in Settings. */
+export async function switchedOn(page, id) {
+  await page.locator('.rail-settings').click();
+  const control = page.locator(id === 'motion' ? '.drawer [data-control=motion]' : '.drawer [data-studio-sound]');
+  const on = await control.getAttribute(id === 'motion' ? 'aria-checked' : 'aria-pressed') === 'true';
+  await page.keyboard.press('Escape');
+  await page.locator('.drawer').waitFor({ state: 'detached' });
+  return on;
+}

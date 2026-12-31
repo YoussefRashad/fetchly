@@ -23,7 +23,8 @@ import { JobList } from './components/JobList';
 import { GalleryContext } from './components/galleryContext';
 import { MotionContext } from './components/motionContext';
 import { ViewControls } from './components/ViewControls';
-import { defaults, effectiveReduced, type Presentation, type View } from './model/presentation';
+import { loadLayout, saveLayout, type LayoutChoice } from './model/layoutChoice';
+import { effectiveReduced, type View } from './model/presentation';
 import { useSound } from './useSound';
 import { QueueFilters, Rail } from './components/Rail';
 import { RetryFailed } from './components/RetryFailed';
@@ -91,12 +92,11 @@ type Adding = { quality?: Quality; url: string; probe: ProbeResult; handoffId: s
 const ADDED_WAIT_MS = 5000;
 
 export function App() {
-  const [view, setView] = useState<View>(defaults.view);
+  const [layout, setLayout] = useState(() => loadLayout(key => window.localStorage.getItem(key)));
+  const { view, motion } = layout;
   const [editor, setEditor] = useState<ToolTarget | null>(null);
-  const [motion, setMotion] = useState(defaults.motion);
   const [osReduced, setOsReduced] = useState(() => window.matchMedia('(prefers-reduced-motion: reduce)').matches);
   const { enabled, failed, toggle, receiveSound, studio } = useSound();
-  const presentation: Presentation = { view, motion, sound: enabled };
   const motionState = useMemo(() => ({ motion, reduced: effectiveReduced(motion, osReduced) }), [motion, osReduced]);
   const [galleryThumbs, setGalleryThumbs] = useState(() => new Map<string, string>());
   const anchor = useRef<QueueAnchor | null>(null);
@@ -109,10 +109,18 @@ export function App() {
     return () => query.removeEventListener('change', sync);
   }, []);
 
+  /** Applied and remembered at once. These choices have no Save. */
+  function changeLayout(change: Partial<LayoutChoice>) {
+    const next = { ...layout, ...change };
+    setLayout(next);
+    saveLayout(next, (key, value) => window.localStorage.setItem(key, value));
+  }
+  const toggleMotion = () => changeLayout({ motion: !motion });
+
   function switchView(next: View) {
     if (next === view) return;
     anchor.current = queueAnchor();
-    setView(next);
+    changeLayout({ view: next });
   }
 
   useLayoutEffect(() => {
@@ -608,7 +616,7 @@ export function App() {
     tool: mode => {
       setEditor(mode === 'convert' ? { mode, jobId: snapshot.jobs.find(canEdit)?.id ?? '' } : { mode, url: typedLink(text) });
     },
-    motion: osReduced ? undefined : () => setMotion(value => !value),
+    motion: osReduced ? undefined : toggleMotion,
     sound: toggle,
     state: { resume: !batch.canStart, view, failed: counts.failed > 0, motion, sound: enabled },
   });
@@ -624,11 +632,8 @@ export function App() {
     <div className="app" data-docked={docked || undefined} data-view={view} data-filter={filter} data-reduced={motionState.reduced || undefined}>
       {!dialogOpen && !docked && <ActionHint />}
       <Rail updateAvailable={updates.available} onOpenSettings={() => requestSettings(updates.available ? 'tools' : null)} settingsDisabled={settingsDisabled} inert={dialogOpen}>
-        <ViewControls presentation={presentation}
-          openInsights={() => setPanel('insights')}
-          setView={switchView} toggleMotion={() => setMotion(value => !value)}
-          openDock={openDock} dockDisabled={dockDisabled}
-          toggleSound={toggle} soundFailed={failed} osReduced={osReduced} />
+        <ViewControls view={view} setView={switchView} openInsights={() => setPanel('insights')}
+          openDock={openDock} dockDisabled={dockDisabled} />
       </Rail>
 
       <div className="frame" inert={dialogOpen}>
@@ -670,6 +675,12 @@ export function App() {
             {dock.save === 'unconfirmed'
               ? <button type="button" onClick={() => void dock.speed()}>{S.dockReadRetry}</button>
               : <button type="button" onClick={dock.dismiss}>{S.close}</button>}
+          </div>
+        )}
+        {!docked && failed && (
+          <div className="dock-feedback" role="status">
+            <span>{S.retrySound}</span>
+            <button type="button" data-action="retrySound" onClick={toggle}>{S.verbs.retry}</button>
           </div>
         )}
         <Banners
@@ -753,6 +764,7 @@ export function App() {
       {settingsAt && (
         <SettingsDialog
           studio={studio}
+          motion={{ on: motion, blocked: osReduced, toggle: toggleMotion }}
           updates={updates}
           schedule={status.schedule}
           settings={settings}

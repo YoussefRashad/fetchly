@@ -461,7 +461,7 @@ describe('components/SettingsDialog.tsx (beyond 6.8: 4.7): every heading, the mo
   });
 
   it('takes initialSection as an optional prop that may be null', () => {
-    expect(propNames(SRC + 'components/SettingsDialog.tsx').sort()).toEqual(['inert', 'initialSection', 'onClose', 'onNotice', 'onPendingSave', 'onPreviewLanguage', 'onSaved', 'pendingSave', 'schedule', 'settings', 'studio', 'updates']);
+    expect(propNames(SRC + 'components/SettingsDialog.tsx').sort()).toEqual(['inert', 'initialSection', 'motion', 'onClose', 'onNotice', 'onPendingSave', 'onPreviewLanguage', 'onSaved', 'pendingSave', 'schedule', 'settings', 'studio', 'updates']);
     expect(source()).toMatch(/initialSection\?\s*:\s*SettingsSection\s*\|\s*null/);
   });
 

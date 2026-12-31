@@ -265,7 +265,6 @@ input[type='checkbox'] {
   font-weight: 600;
 }
 
-.preferences button[aria-pressed='true'],
 .rail-item[aria-pressed='true'] {
   background: var(--tint);
   color: var(--accent);
@@ -302,10 +301,8 @@ input[type='checkbox'] {
 }
 
 @media (max-width: 679px) {
-  .rail .preferences span:not(.sound-failure), .rail .rail-settings span { display: none; }
+  .rail .preferences span, .rail .rail-settings span { display: none; }
 }
-
-.rail[inert] .sound-failure { display: none; }
 
 .toasts[data-above] {
   inset-block-start: var(--toast-top, 16px);
@@ -315,18 +312,6 @@ input[type='checkbox'] {
 .toasts[data-opposite] {
   inset-inline-start: 16px;
   inset-inline-end: auto;
-}
-
-.sound-failure {
-  position: absolute;
-  inset-inline-end: 0;
-  inset-block-start: 100%;
-  background: var(--surface);
-  color: var(--bad);
-  border: 1px solid currentColor;
-  width: 190px;
-  border-radius: 8px;
-  padding: 8px;
 }
 
 .strip {
@@ -2012,13 +1997,6 @@ html[data-hidden] *::after {
   font-weight: 500;
 }
 
-@media (prefers-color-scheme: dark) {
-  .preferences button[aria-pressed='true'] {
-    color: var(--lane-a);
-    background: color-mix(in srgb, var(--lane-a) 13%, var(--bg));
-  }
-}
-
 .job-main :is(.job-quality, .job-size, .job-added, .job-eta) {
   color: color-mix(in srgb, var(--ink) 22%, var(--muted));
 }
@@ -2158,19 +2136,16 @@ html[data-hidden] *::after {
   block-size: 12px;
   background: var(--surface);
 }
-[aria-pressed='true'] .toggle-track {
+:is([aria-pressed='true'], [aria-checked='true']) .toggle-track {
   justify-content: flex-end;
   background: var(--accent);
-}
-@media (min-width: 680px) {
-  .preferences button[aria-pressed] .icon { display: none; }
 }
 @media (max-width: 900px) {
   .rail-brand { font-size: 18px; gap: 5px; margin-inline-end: 8px; }
   .rail .view-switch button { gap: 5px; padding-inline: 7px; }
 }
 @media (max-width: 679px) {
-  .rail-name, .toggle-track { display: none; }
+  .rail-name { display: none; }
 }
 @media (forced-colors: active) {
   .toggle-track { background: ButtonText; forced-color-adjust: none; }
@@ -2586,8 +2561,7 @@ html[data-hidden] *::after {
 }
 
 @media (forced-colors: active) {
-  .view-switch button[aria-pressed='true'],
-  .preferences button[aria-pressed='true'] {
+  .view-switch button[aria-pressed='true'] {
     border: 2px solid Highlight;
   }
   .scene, .gallery-tile .thumb-tile::after { display: none; }

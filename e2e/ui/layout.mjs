@@ -174,26 +174,13 @@ export async function layout(test) {
     for (const [width, height] of [[720, 480], [1120, 650]]) {
       await test({ language, name: 'Visible controls and compact transfers at ' + width, snapshot: active, width, height }, async page => {
         await render(page);
-        for (const selector of ['.rail-settings', '[data-control=dock]', '[data-control=motion]', '[data-control=sound]']) {
+        for (const selector of ['.rail-settings', '[data-control=dock]']) {
           const control = page.locator(selector);
           assert.ok((await control.innerText()).trim(), selector + ' has a visible label');
           assert.ok(await control.evaluate(el => el.scrollWidth <= el.clientWidth + 1 && el.getBoundingClientRect().right <= window.innerWidth &&
             el.getBoundingClientRect().left >= 0), selector + ' fits');
         }
         assert.ok(await page.locator('.rail-name').isVisible());
-        const sound = page.locator('[data-control=sound]');
-        const before = await sound.innerText();
-        assert.equal(await sound.getAttribute('aria-pressed'), 'false');
-        const position = () => sound.locator('.toggle-track').evaluate(el => window.getComputedStyle(el).justifyContent);
-        const off = await position();
-        await sound.click();
-        assert.equal(await sound.getAttribute('aria-pressed'), 'true');
-        assert.notEqual(await position(), off);
-        assert.equal(await sound.innerText(), before);
-        await sound.click();
-        assert.equal(await position(), off);
-        assert.equal(await sound.innerText(), before);
-        assert.equal(await sound.getAttribute('aria-pressed'), 'false');
         const first = row(page, 0);
         assert.ok(await first.locator('.lane-label').isVisible(), 'identify a current-part percentage');
         assert.ok((await first.boundingBox()).height <= 76, 'simple progress takes two lines');
