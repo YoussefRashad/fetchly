@@ -72,6 +72,47 @@ export async function omnibox(check) {
       assert.deepEqual(await sent(page), [[], []]);
     });
 
+    await run('Enter runs the result that was marked, whatever the queue does meanwhile', async page => {
+      const calm = snapshot(queue().jobs.filter(row => row.state !== 'failed'));
+      const set = async next => { await page.evaluate(value => window.fixture.publish(value), next); await settle(page); };
+      await set(calm);
+      await page.keyboard.press('Control+k');
+      await panel(page).waitFor();
+      const first = await selected(page).getAttribute('data-command');
+      assert.notEqual(first, 'filter-failed');
+      await set(queue());
+      await option(page, 'filter-failed').waitFor();
+      assert.equal(await selected(page).getAttribute('data-command'), first);
+      await page.keyboard.press('Escape');
+      await page.keyboard.press('Control+k');
+      assert.equal(await selected(page).getAttribute('data-command'), 'filter-failed');
+      await set(calm);
+      assert.equal(await selected(page).count(), 0, 'A result that is gone leaves no mark on another one');
+      await page.keyboard.press('Enter');
+      await settle(page);
+      assert.ok(await page.locator('.app[data-filter=all][data-view=pulse]').isVisible());
+      await page.keyboard.press('ArrowDown');
+      assert.equal(await selected(page).getAttribute('data-command'), first);
+    });
+
+    await run('undo leaves no link behind, and a cancelled check does not bring an older one back', async page => {
+      const old = 'https://example.invalid/old';
+      await field(page).fill(old);
+      await field(page).selectText();
+      await page.keyboard.type('example.org/b');
+      await page.keyboard.press('Enter');
+      await page.locator('.probe-preview').waitFor();
+      await page.keyboard.press('Escape');
+      await page.locator('.probe-preview').waitFor({ state: 'detached' });
+      for (let i = 0; i < '.org/b'.length; i++) await page.keyboard.press('Backspace');
+      assert.equal(await field(page).inputValue(), 'example');
+      assert.equal(await choice(page, 'back').count(), 0);
+      await page.keyboard.insertText('.org');
+      await page.keyboard.press('Control+z');
+      assert.doesNotMatch(await field(page).inputValue(), /org/);
+      assert.equal(await choice(page, 'back').count(), 0);
+    });
+
     await run('Ctrl+L and a returning focus never open the results', async page => {
       await field(page).fill('lesson');
       await panel(page).waitFor();
@@ -270,7 +311,10 @@ export async function omnibox(check) {
         window.fetchly.onMediaProgress = () => () => {};
         window.fetchly.mediaTask = async () => ({ ok: true });
       });
-      for (const [text, expected] of [['see https://example.invalid/page now', 'https://example.invalid/page'], ['some words', ''],
+      // A download with this name exists, so the text means that download and not a site.
+      const named = snapshot([...queue().jobs, job('notes', 'done', { title: 'notes.md' })]);
+      await page.evaluate(value => window.fixture.publish(value), named);
+      for (const [text, expected] of [['notes.md', ''], ['see https://example.invalid/page now', 'https://example.invalid/page'], ['some words', ''],
         ['https://example.invalid/a https://example.invalid/b', '']]) {
         await field(page).fill(text);
         await page.locator('[data-control=tools]').click();

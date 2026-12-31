@@ -9,7 +9,7 @@ import { readOmnibox } from '../model/omnibox';
 import { fieldResults, type Choice, type Command } from '../model/omniboxResults';
 import { searchItems } from '../model/queueSearch';
 import { pasteKey } from '../model/smartPaste';
-import { editDraft, endSearch, replacesText, settleDraft, typeDraft, type UrlDraft } from '../model/urlDraft';
+import { checkDraft, editDraft, endSearch, replacesText, settleDraft, typeDraft, type UrlDraft } from '../model/urlDraft';
 import type { Destination } from '../useQueueReveal';
 import { listItems } from '../rows';
 import { S } from '../strings';
@@ -132,7 +132,10 @@ export function Omnibox({ defaultQuality, draft, setDraft, onProbed, onProbeStar
     kept: kept !== undefined && keptLink?.kind === 'link' ? { host: keptLink.host } : null,
   }) : [];
   const choices = sections.flatMap(section => section.choices);
-  const chosen = choices.find(choice => choiceKey(choice) === active) ?? choices[0];
+  // Enter runs what was marked when the user last looked. The first result is marked once, for this text, and a change in
+  // the queue never moves the mark: not when another result comes first, and not when the marked one goes.
+  const chosen = active === null ? choices[0] : choices.find(choice => choiceKey(choice) === active);
+  if (active === null && chosen) setActive(choiceKey(chosen));
 
   function close() {
     setOpened(false);
@@ -201,7 +204,7 @@ export function Omnibox({ defaultQuality, draft, setDraft, onProbed, onProbeStar
     preference.current = undefined;
     running.current = owner;
     setStarted(owner);
-    if (!saved && failure !== null) setDraft((current) => ({ ...current, failure: null }));
+    if (!saved) setDraft(checkDraft);
     let res: Result<ProbeResult> | null;
     let relevant: boolean;
     try {
@@ -307,7 +310,7 @@ export function Omnibox({ defaultQuality, draft, setDraft, onProbed, onProbeStar
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault();
       if (!open) return setOpened(true);
-      const next = choices[moveOption(chosen ? choices.indexOf(chosen) : 0, e.key === 'ArrowDown' ? 1 : -1, choices.length)];
+      const next = choices[moveOption(chosen ? choices.indexOf(chosen) : e.key === 'ArrowDown' ? -1 : 0, e.key === 'ArrowDown' ? 1 : -1, choices.length)];
       if (next) setActive(choiceKey(next));
     } else if (e.key === 'Enter') {
       e.preventDefault();
