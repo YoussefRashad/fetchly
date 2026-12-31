@@ -242,35 +242,38 @@ describe('readOmnibox', () => {
     expect(read(text)).toEqual({ kind: 'badLink' });
   });
 
-  it('reads long text in linear time', () => {
+  // One slow input must fail by itself, so each has its own limit. A quadratic scan of these takes many seconds.
+  it.each([
+    ['https://example.org/' + ')'.repeat(200000) + ' https://example.net/'],
+    ['x' + ' '.repeat(200000) + 'x'],
+    ['a.'.repeat(100000)],
+    ['https://example.org/' + ' a'.repeat(100000)],
+    [' https://e.org/a'.repeat(20000)],
+    ['https://' + 'a '.repeat(100000)],
+    ['a.b/'.repeat(50000) + '(https://example.org/'],
+    ['('.repeat(200000) + 'https://example.org/'],
+    [')[a'.repeat(60000) + ' https://example.org/a'],
+    ['](https://a.b/('.repeat(20000)],
+    ['https://a.b' + ' c.zip'.repeat(33333)],
+    ['https://a.%/x' + ' .7z'.repeat(50000)],
+    ['_'.repeat(100000) + 'https://a.b/' + '_'.repeat(100000)],
+    ['https://a' + '. '.repeat(100000)],
+    ['(https://a.b/ '.repeat(15000)],
+    ['(https://a.b/)'.repeat(15000)],
+    ['a(https://a.b/'.repeat(15000)],
+    ['https://a.b ' + 'c '.repeat(100000)],
+    ['https://a.b/ ' + 'c.'.repeat(100000)],
+    ['https://a.b/' + 'c'.repeat(100000) + ' d'.repeat(50000)],
+    ['[a](https://a.b/ ' + "'".repeat(100000) + ')'],
+    ['[a](https://a.b/' + ' ('.repeat(50000) + ')'.repeat(50000) + ')'],
+    [' href=https://a.b/'.repeat(15000)],
+    ['<a' + ' href=https://a.b/'.repeat(15000)],
+    ['(https://' + 'a.'.repeat(100000) + ' @ )'],
+    ['https://a.b' + '\ufeff'.repeat(100000) + 'x y'],
+    ['https://a.b/ ' + '('.repeat(100000) + ')'.repeat(100000)],
+  ])('reads long text in linear time: %#', text => {
     const start = performance.now();
-    read('https://example.org/' + ')'.repeat(200000) + ' https://example.net/');
-    read('x' + ' '.repeat(200000) + 'x');
-    read('a.'.repeat(100000));
-    read('https://example.org/' + ' a'.repeat(100000));
-    read(' https://e.org/a'.repeat(20000));
-    read('https://' + 'a '.repeat(100000));
-    read('a.b/'.repeat(50000) + '(https://example.org/');
-    read('('.repeat(200000) + 'https://example.org/');
-    read(')[a'.repeat(60000) + ' https://example.org/a');
-    read('](https://a.b/('.repeat(20000));
-    read('https://a.b' + ' c.zip'.repeat(33333));
-    read('https://a.%/x' + ' .7z'.repeat(50000));
-    read('_'.repeat(100000) + 'https://a.b/' + '_'.repeat(100000));
-    read('https://a' + '. '.repeat(100000));
-    read('(https://a.b/ '.repeat(15000));
-    read('(https://a.b/)'.repeat(15000));
-    read('a(https://a.b/'.repeat(15000));
-    read('https://a.b ' + 'c '.repeat(100000));
-    read('https://a.b/ ' + 'c.'.repeat(100000));
-    read('https://a.b/' + 'c'.repeat(100000) + ' d'.repeat(50000));
-    read('[a](https://a.b/ ' + "'".repeat(100000) + ')');
-    read('[a](https://a.b/' + ' ('.repeat(50000) + ')'.repeat(50000) + ')');
-    read(' href=https://a.b/'.repeat(15000));
-    read('<a' + ' href=https://a.b/'.repeat(15000));
-    read('(https://' + 'a.'.repeat(100000) + ' @ )');
-    read('https://a.b' + '\ufeff'.repeat(100000) + 'x y');
-    read('https://a.b/ ' + '('.repeat(100000) + ')'.repeat(100000));
-    expect(performance.now() - start).toBeLessThan(2000);
+    read(text);
+    expect(performance.now() - start).toBeLessThan(1000);
   });
 });
