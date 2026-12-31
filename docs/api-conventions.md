@@ -193,7 +193,7 @@ bounded chunks. Revoking the source aborts pending reads. A second selection
 supersedes the first. Leaving expanded mode, closing the player, hiding the
 window through Close or quitting releases the source.
 
-### Library media operations
+### Media operations
 
 `fetchly:mediaTask` uses the normal handler registration and `Result<MediaReply>` envelope. Only the current main frame can send one strictly shaped request. Preload unwraps success and maps a rejected sender to a fixed failure. A renderer supplies an operation ID, a link, selected indexes or a completed job ID. It cannot choose a writable file path or pass encoder flags. Progress is best effort and carries the operation ID and an integer percentage.
 

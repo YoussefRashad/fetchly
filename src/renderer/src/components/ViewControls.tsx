@@ -4,9 +4,6 @@ import { Icon } from './Icon';
 
 interface Props {
   openInsights(): void;
-  library: boolean;
-  libraryDisabled: boolean;
-  openLibrary(): void;
   presentation: Presentation;
   setView(view: View): void;
   toggleMotion(): void;
@@ -17,7 +14,7 @@ interface Props {
   dockDisabled: boolean;
 }
 
-export function ViewControls({ openInsights, library, libraryDisabled, openLibrary, presentation, setView, toggleMotion, toggleSound, soundFailed, osReduced, openDock, dockDisabled }: Props) {
+export function ViewControls({ openInsights, presentation, setView, toggleMotion, toggleSound, soundFailed, osReduced, openDock, dockDisabled }: Props) {
   const sound = soundFailed ? S.retrySound : S.sound;
   const motion = osReduced ? S.osMotion : S.motion;
   const motionEnabled = presentation.motion && !osReduced;
@@ -25,15 +22,11 @@ export function ViewControls({ openInsights, library, libraryDisabled, openLibra
     <>
       <div role="group" aria-label={S.view} className="view-switch">
         {views.map(view => (
-          <button type="button" key={view} data-control={view} aria-pressed={!library && presentation.view === view}
+          <button type="button" key={view} data-control={view} aria-pressed={presentation.view === view}
             onClick={() => setView(view)} title={S[view]}>
             <Icon name={view} size={18} />{S[view]}
           </button>
         ))}
-        <button type="button" data-control="library" aria-pressed={library} disabled={libraryDisabled}
-          title={S.mediaTools.library} onClick={openLibrary}>
-          <Icon name="stack" size={18} />{S.mediaTools.library}
-        </button>
       </div>
       <div className="preferences">
         <button type="button" data-control="insights" aria-label={S.insights.title} title={S.insights.title}

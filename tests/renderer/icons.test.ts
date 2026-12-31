@@ -336,15 +336,15 @@ describe('every glyph site now draws its Icon (beyond 7.4: the replacement table
     expect(button).not.toMatch(/<Icon\b/);
   });
 
-  it.each([
-    ["act('pause')", 'pause'],
-    ["act('resume')", 'play'],
-    ["act('cancel')", 'close'],
-  ])('GroupRow.tsx: the %s button is an icon button that draws %s', (anchor, icon) => {
-    const button = buttonWith('components/GroupRow.tsx', anchor);
-    expect(button).toMatch(/<Icon\b/);
-    expect(names(button)).toEqual([icon]);
-    expect(button).toContain('icon-btn');
+  it('GroupRow.tsx: Show draws the same arrow as the twisty, and pause, resume, retry and cancel are only in its menu', () => {
+    const button = buttonWith('components/GroupRow.tsx', 'data-action="show"');
+    expect(new Set(names(button))).toEqual(new Set(['chevronDown', 'chevronEnd']));
+    const source = stripComments(read('components/GroupRow.tsx'));
+    const menu = source.slice(source.indexOf('<FileMenu'), source.indexOf(']} />}'));
+    for (const verb of ['pause', 'resume', 'retry', 'cancel']) {
+      expect(menu).toContain(`act('${verb}')`);
+      expect(source.split(`act('${verb}')`)).toHaveLength(2);
+    }
   });
 
   it('GroupRow.tsx: the twisty draws chevronDown when open and chevronEnd when closed, and keeps only the twisty class', () => {

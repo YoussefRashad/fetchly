@@ -2,6 +2,7 @@ import { studioAr } from './studioStrings';
 import { playlistSyncAr } from './playlistSyncStrings';
 import { insightsAR } from './insightsStrings';
 import { mediaAR } from './mediaStrings';
+import { listAR } from './listStrings';
 import { NOT_REGULAR_FILE } from '../../shared/errors';
 import { playerAR } from './miniPlayerStrings';
 import { dockAR } from './dockStrings';
@@ -20,7 +21,7 @@ export const AR: Strings = {
   studio: studioAr,
   insights: insightsAR,
   omnibox: omniboxAR,
-  mediaTools: mediaAR,
+  mediaTools: mediaAR, list: listAR,
   player: playerAR, dock: dockAR, paste: pasteAR,
   dockSaveBusy: 'جارٍ حفظ الإعدادات. حاول مجددًا بعد قليل.',
   dockSaveFailed: 'تعذّر حفظ حد السرعة.',
@@ -28,7 +29,7 @@ export const AR: Strings = {
   dockReadBack: 'فُقد الرد. راجع حد السرعة الحالي في الإعدادات.',
   dockReadFailed: 'تعذّر تأكيد حد السرعة. حدّث الإعدادات قبل التعديل.',
   dockReadRetry: 'تحديث الإعدادات',
-  view: 'طريقة عرض التنزيلات', pulse: 'نبض', atlas: 'أطلس', downloads: 'التنزيلات',
+  view: 'طريقة عرض التنزيلات', pulse: 'قائمة', atlas: 'شبكة', downloads: 'التنزيلات',
   motion: 'تأثيرات الحركة', osMotion: 'الحركة متوقفة من إعدادات النظام',
   sound: 'المؤثرات الصوتية', retrySound: 'الصوت غير متاح. حاول مرة أخرى.',
   globalSpeed: 'السرعة الإجمالية',

@@ -101,7 +101,7 @@ describe('toast components (6.6 checks 1-5)', () => {
   });
   it('AddDialog uses the probe tile and remembers successful adds before closing', () => {
     const source = code('components/AddDialog.tsx');
-    contains(source, ['<Thumb', 'probeThumb(probe)', "if (res?.ok) { onAdded(); onClose(); batch?.finish('added'); }"]);
+    contains(source, ['<Thumb', 'probeThumb(probe)', "if (res?.ok) { onAdded(known); onClose(); batch?.finish('added'); }"]);
     contains(source, ['<img'], false);
     inOrder(source, ['className="probe-thumb"', '<Thumb']);
   });

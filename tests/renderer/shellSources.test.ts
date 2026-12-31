@@ -201,8 +201,9 @@ describe('components/Banners.tsx (6.8): the first <span is the text', () => {
 });
 
 describe('components/JobList.tsx (6.8): its props', () => {
-  it('names exactly snapshot, filter, onError and the list\'s own search in interface Props', () => {
-    expect([...propNames(SRC + 'components/JobList.tsx')].sort()).toEqual(['filter', 'onError', 'search', 'snapshot']);
+  it('names exactly what the list shows, what it must not hide and where its two buttons lead', () => {
+    expect([...propNames(SRC + 'components/JobList.tsx')].sort())
+      .toEqual(['failed', 'filter', 'onConnect', 'onError', 'onShowFailed', 'search', 'shown', 'snapshot']);
   });
 });
 

@@ -51,6 +51,7 @@ async function middleAction(page) {
 
 async function playlistAnchor(page) {
   await page.locator('[data-control=atlas]').click();
+  await page.locator('.group [data-action=show]').click();
   const target = row(page, 42);
   await target.evaluate(el => {
     el.scrollIntoView({ block: 'start', behavior: 'instant' });
@@ -116,6 +117,8 @@ export async function layout(test) {
           };
         }));
         assert.equal(bounds.length, 4);
+        // The failed one leads the list, under its own heading.
+        bounds.push(bounds.shift());
         assert.ok(await page.locator('.job .job-status, .job .failure-label').evaluateAll(nodes =>
           nodes.every(n => window.getComputedStyle(n).backgroundColor === 'rgba(0, 0, 0, 0)')),
         'Passive states should not look like button fills');

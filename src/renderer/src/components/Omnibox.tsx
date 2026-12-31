@@ -21,7 +21,7 @@ import { SavedPlaylists, SyncNotice, savedPlaylists } from './PlaylistSync';
 import { ProbePreview } from './ProbePreview';
 import '../omnibox.css';
 
-/** What a shortcut or a command asks of the field, also when it has to come back from Library first. */
+/** What a shortcut or a command asks of the field, also when the field has to come back first. */
 export type FieldRequest = 'results' | 'saved';
 
 const toolIds = ['review', 'saved', 'find', 'remote', 'convert'];

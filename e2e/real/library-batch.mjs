@@ -90,7 +90,6 @@ async function check(root) {
     ctx = await launch();
     await waitFor(async () => (await appStatus(ctx.page)).engine.state === 'ready', { what: 'engine readiness' });
     assert.ok(await ctx.page.evaluate(async expected => (await window.fetchly.getSettings()).downloadDir === expected, downloadDir));
-    await ctx.page.locator('[data-control=library]').click();
     return ctx.page;
   }
   let primary;
@@ -104,7 +103,8 @@ async function check(root) {
     stage = 'review';
     const page = await open();
     assert.equal((await states()).length, 0);
-    await page.locator('[data-tool=batch]').click();
+    await page.locator('[data-control=tools]').click();
+    await page.locator('[data-menu-action=review]').click();
     await page.fill('.paste-review textarea', files.map(file => base + file).join('\n'));
     await page.locator('[data-paste=apply]').click();
     await page.locator('[data-paste=files]').click();
@@ -123,7 +123,7 @@ async function check(root) {
     }));
     assert.deepEqual(await inspect(), { ok: false, code: 'capacity' });
     stage = 'pause';
-    const all = () => ctx.page.locator('.library-heading button').first();
+    const all = () => ctx.page.locator('[data-action=changeAll]');
     await all().click();
     await waitFor(async () => (await states()).every(s => s === 'paused') && !active.size, { what: 'paused transfers' });
     assert.deepEqual(await inspect(), { ok: false, code: 'network' });

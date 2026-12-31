@@ -110,7 +110,7 @@ async function released(page) {
 
 export async function miniPlayer(check) {
   for (const language of ['en', 'ar']) {
-    for (const [view, ext] of [['pulse', 'mp4'], ['atlas', 'webm'], ['library', 'M4V']]) {
+    for (const [view, ext] of [['pulse', 'mp4'], ['atlas', 'webm'], ['pulse', 'M4V']]) {
       const fileName = 'Night Drive.' + ext;
       const ineligible = [
         job('live', 'downloading', { fileName: 'in-progress.mp4' }),

@@ -1,6 +1,6 @@
 // Plan 2026-12-30, phase 1: the sections of the Downloads list.
 import { describe, expect, it } from 'vitest';
-import { queueSections, sectionOf, SECTIONS } from '../../src/renderer/src/model/queueSections';
+import { ATTENTION_LIMIT, limitItems, queueSections, sectionOf, SECTIONS } from '../../src/renderer/src/model/queueSections';
 import { listItems } from '../../src/renderer/src/rows';
 import type { Group, JobState, Snapshot } from '../../src/shared/types';
 import { makeJob } from '../helpers';
@@ -55,5 +55,21 @@ describe('queueSections', () => {
     expect(sections.finished).toEqual([items[0], items[5]]);
     expect(sections.unfinished[0]).toBe(items[2]);
     expect(queueSections([])).toEqual({ attention: [], unfinished: [], finished: [] });
+  });
+});
+
+describe('limitItems', () => {
+  const items = listItems({ jobs: Array.from({ length: 6 }, (_, i) => makeJob({ id: 'f' + i, state: 'failed' })), groups: [] }, 'all');
+  const ids = (keep: (string | null)[]) => limitItems(items, new Set(keep)).map(item => item.kind === 'job' && item.job.id);
+
+  it('shows three, as the owner chose', () => {
+    expect(ATTENTION_LIMIT).toBe(3);
+    expect(ids([null])).toEqual(['f0', 'f1', 'f2']);
+  });
+
+  it('keeps a later item that was asked for or has the focus, in its own place', () => {
+    expect(ids(['f5', 'f1'])).toEqual(['f0', 'f1', 'f2', 'f5']);
+    expect(ids(['f5', 'f4'])).toEqual(['f0', 'f1', 'f2', 'f4', 'f5']);
+    expect(ids(['gone'])).toEqual(['f0', 'f1', 'f2']);
   });
 });

@@ -143,3 +143,10 @@ export function bridge({ language, snapshot, stacked, startup, preferences, sche
     retryFailed: command('retryFailed'), reviewRecovery: command('reviewRecovery'),
   };
 }
+
+/** An entry in the menu of the only playlist on screen. Opens the menu when it is closed. */
+export async function groupAction(page, verb) {
+  const more = page.locator('.group-head [data-action=more]');
+  if (await more.getAttribute('aria-expanded') !== 'true') await more.press('Enter');
+  return page.locator('.group [data-menu-action="' + verb + '"]');
+}

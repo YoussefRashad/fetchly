@@ -213,6 +213,7 @@ async function images(page, media) {
   for (const state of ['downloading', 'done']) {
     await page.evaluate(next => window.fixture.publish(next), snapshot([{ ...file, state }, member]));
     await render(page);
+    if (state === 'downloading') await page.locator('.group [data-action=show]').click();
     assert.equal(await tile.locator('.thumb-tile').count(), 2);
     assert.equal(await page.locator('.jobs img').count(), 0);
     assert.equal(await tile.locator('.gallery-ext').count(), 0, 'avoid a second archive extension');

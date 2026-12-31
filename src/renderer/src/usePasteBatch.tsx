@@ -1,4 +1,5 @@
 import { useCallback, useRef, useState } from 'react';
+import { knownIds } from './model/addedDownload';
 import type { AddRequest, ProbeResult, Snapshot } from '../../shared/types';
 import type { BatchDialog } from './components/AddDialog';
 import { PasteReview } from './components/PasteReview';
@@ -15,7 +16,7 @@ interface Props {
   openAdding(next: { url: string; probe: ProbeResult; handoffId: null; batchId?: string; retry?: AddRequest }): void;
   onInspect(): Promise<boolean>;
   /** At least one file was added, so the list must show it. */
-  onAdded(): void;
+  onAdded(urls: string[], known: ReadonlySet<string>): void;
 }
 
 type Parsed = Extract<ParsedPaste, { ok: true }>;
@@ -158,6 +159,7 @@ export function usePasteBatch({ snapshot, toolsStarting, onProbeStart, onProbeEn
     if (toolsStarting) return;
     const state = current.current;
     if (state?.phase !== 'review' || state.files?.phase !== 'confirm') return;
+    const known = knownIds(snapshot.current);
     const result = await queueFiles(state, state.files.files, {
       stopped: () => current.current?.phase !== 'review' ||
         (current.current.files?.phase === 'adding' && !!current.current.files.stopping),
@@ -167,7 +169,8 @@ export function usePasteBatch({ snapshot, toolsStarting, onProbeStart, onProbeEn
     });
     const live = current.current;
     if (live?.files?.phase !== 'adding') return;
-    if (result.rows.some((row, i) => row.status === 'added' && state.rows[i]?.status !== 'added')) onAdded();
+    const added = result.rows.filter((row, i) => row.status === 'added' && state.rows[i]?.status !== 'added');
+    if (added.length > 0) onAdded(added.map(row => row.url), known);
     if (result.rows.every(row => ['added', 'repeat', 'invalid'].includes(row.status))) {
       setEdit(undefined);
       inspection.reset();

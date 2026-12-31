@@ -50,6 +50,7 @@ export class QueueFocusBoundary extends Component<Props, unknown, FocusIntent | 
     }
 
     const current = new Map(rows().map(row => [key(row), row]));
+    // Only the same download may offer its own next action. On another one, Enter must stay harmless.
     for (const id of order) {
       const row = current.get(id);
       if (!row) continue;
@@ -57,15 +58,15 @@ export class QueueFocusBoundary extends Component<Props, unknown, FocusIntent | 
         .filter(button => button.closest('[data-queue-id]') === row);
       const find = (verb: string) => controls.find(button => button.dataset.action === verb);
       const replacement = action === 'pause' ? 'resume' : action === 'resume' || action === 'retry' ? 'pause' : '';
-      const target = (id === order[0] && find(replacement)) ||
-        (['pause', 'resume', 'retry', 'toggle', 'openFile'].includes(action) && find(action)) ||
-        find('openFolder') || find('toggle');
+      const same = id === order[0];
+      const target = (same && (find(replacement) || (['pause', 'resume', 'retry', 'openFile'].includes(action) && find(action)))) ||
+        find('more') || find('toggle');
       if (target) {
         target.focus();
         return;
       }
     }
-    const fallback = document.querySelector<HTMLElement>('main .empty-filter button, main .jobs button:enabled')
+    const fallback = document.querySelector<HTMLElement>('main .empty-filter button')
       ?? document.querySelector<HTMLElement>('.urlbar input');
     fallback?.focus();
   }

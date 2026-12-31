@@ -16,7 +16,7 @@ const playlist = (id: string, title: string, names: string[]): ListItem => {
 };
 
 function commands(state: Partial<Parameters<typeof queueCommands>[0]['state']> = {}) {
-  const spy = { settings: vi.fn(), view: vi.fn(), library: vi.fn(), filter: vi.fn(), insights: vi.fn(), dock: vi.fn(),
+  const spy = { settings: vi.fn(), view: vi.fn(), filter: vi.fn(), insights: vi.fn(), dock: vi.fn(),
     saved: vi.fn(), review: vi.fn(), tool: vi.fn(), motion: vi.fn(), sound: vi.fn() };
   return { spy, list: queueCommands({ ...spy, state: { resume: false, view: 'pulse', failed: false, motion: true, sound: false, ...state } }) };
 }

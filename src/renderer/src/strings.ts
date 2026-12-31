@@ -2,6 +2,7 @@ import { studioEn } from './studioStrings';
 import { playlistSyncEn } from './playlistSyncStrings';
 import { insightsEN } from './insightsStrings';
 import { mediaEN } from './mediaStrings';
+import { listEN } from './listStrings';
 import { ERROR_TEXT, SAVE_FAILED_PREFIX } from '../../shared/errors';
 import { fsi, type Lang } from '../../shared/i18n';
 import type { BinName, EntryReason, GroupVerb, JobVerb } from '../../shared/types';
@@ -26,7 +27,7 @@ export const EN = {
   studio: studioEn,
   insights: insightsEN,
   omnibox: omniboxEN,
-  mediaTools: mediaEN,
+  mediaTools: mediaEN, list: listEN,
   player: playerEN, dock: dockEN, paste: pasteEN,
   dockSaveBusy: 'Settings are being saved. Try again shortly.',
   dockSaveFailed: 'The speed limit could not be saved.',
@@ -34,7 +35,7 @@ export const EN = {
   dockReadBack: 'The response was lost. Check the current speed limit in Settings.',
   dockReadFailed: 'Couldn’t confirm the speed limit. Refresh settings before editing.',
   dockReadRetry: 'Refresh settings',
-  view: 'Queue view', pulse: 'Pulse', atlas: 'Atlas', downloads: 'Downloads',
+  view: 'Queue view', pulse: 'List', atlas: 'Grid', downloads: 'Downloads',
   motion: 'Motion effects', osMotion: 'Motion disabled by your system',
   sound: 'Sound effects', retrySound: 'Sound unavailable. Try again.',
   globalSpeed: 'Total speed',

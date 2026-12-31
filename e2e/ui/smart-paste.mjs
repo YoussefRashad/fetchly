@@ -63,9 +63,11 @@ export async function smartPaste(check) {
       assert.ok(await row(page, 4).isChecked());
     });
     await check({ name: 'Esc keeps a review that was opened empty, also when no control has the focus', language, snapshot: snapshot() }, async page => {
-      await page.locator('[data-control="library"]').click();
-      const open = page.locator('[data-tool="batch"]');
-      await open.click();
+      const open = async () => {
+        await page.locator('[data-control=tools]').click();
+        await page.locator('[data-menu-action=review]').click();
+      };
+      await open();
       await page.locator('.paste-review textarea').fill([first, second].join('\n'));
       await button(page, 'apply').click();
       await row(page, 2).waitFor();
@@ -75,7 +77,7 @@ export async function smartPaste(check) {
       assert.ok(await page.evaluate(() => window.document.activeElement === window.document.body));
       await page.keyboard.press('Escape');
       await page.locator('.paste-review').waitFor({ state: 'detached' });
-      await open.click();
+      await open();
       await row(page, 2).waitFor();
       assert.equal(await page.locator('.paste-row').count(), 2);
     });

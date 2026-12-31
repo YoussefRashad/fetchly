@@ -7,7 +7,8 @@ interface Props {
   anchor: HTMLButtonElement;
   point: { x: number; y: number } | null;
   label: string;
-  actions: readonly { id: string; label: string; run(): void }[];
+  /** `blocked` says why an action cannot run now. It stays in the menu, so the reason can be read. */
+  actions: readonly { id: string; label: string; blocked?: string; run(): void }[];
   onClose(): void;
 }
 
@@ -140,7 +141,9 @@ export function FileMenu({ anchor, point, label, actions, onClose }: Props) {
       onDoubleClick={event => event.stopPropagation()}>
       {actions.map(action => (
         <button type="button" role="menuitem" tabIndex={-1} key={action.id} data-menu-action={action.id}
+          aria-disabled={action.blocked !== undefined || undefined} title={action.blocked} aria-description={action.blocked}
           onClick={() => {
+            if (action.blocked !== undefined) return;
             if (!usable(anchor)) return onClose();
             finish();
             action.run();

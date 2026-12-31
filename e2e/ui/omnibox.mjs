@@ -96,7 +96,6 @@ export async function omnibox(check) {
     });
 
     await run('a result reveals a download that a filter and a closed playlist hide', async page => {
-      await page.locator('.group .twisty').click();
       assert.equal(await page.locator('.group .twisty').getAttribute('aria-expanded'), 'false');
       await page.locator('.rail-filters button').nth(4).click();
       await field(page).fill('hidden');
@@ -123,7 +122,7 @@ export async function omnibox(check) {
       await page.keyboard.press('Escape');
       await page.locator('[data-control=clear-search]').click();
       assert.equal(await page.locator('.list-search').count(), 0);
-      assert.equal(await page.locator('.job').count(), 15);
+      assert.equal(await page.locator('.job').count(), 13);
       assert.equal(await field(page).inputValue(), 'https://example.invalid/new');
       assert.ok(await page.evaluate(() => document.activeElement.matches('.rail-filters button')));
     });
@@ -137,7 +136,7 @@ export async function omnibox(check) {
       await page.locator('.empty-filter').waitFor();
       assert.equal(await page.locator('[data-action=retryFailed]').count(), 0);
       await page.locator('.empty-filter button').click();
-      assert.equal(await page.locator('.job').count(), 15);
+      assert.equal(await page.locator('.job').count(), 13);
     });
 
     await run('a link shows its host only, and one press brings back a link that a search replaced', async page => {
@@ -262,20 +261,12 @@ export async function omnibox(check) {
       await page.locator('.paste-review textarea').waitFor();
     });
 
-    await run('Library hands Ctrl+K to the field', async page => {
-      await page.locator('[data-control=library]').click();
-      await page.locator('.library').waitFor();
-      await page.keyboard.press('Control+k');
-      await page.locator('.urlbar input:focus').waitFor();
-      await panel(page).waitFor();
-      assert.equal(await page.locator('.library').count(), 0);
-      await page.keyboard.press('Escape');
-      await page.locator('[data-control=library]').click();
-      await page.locator('.library').waitFor();
-      await page.locator('[data-control=pulse]').click();
-      await field(page).waitFor();
-      await settle(page);
-      assert.equal(await panel(page).count(), 0, 'An old request must not open the results again');
+    await run('the old view names still find the layout', async page => {
+      for (const [text, view] of [['atlas', 'atlas'], ['library', 'pulse'], ['أطلس', 'atlas'], ['pulse', 'pulse']]) {
+        await field(page).fill(text);
+        await option(page, view).click();
+        await page.locator('.app[data-view=' + view + ']').waitFor();
+      }
     });
 
     await run('settings commands land on their section', async page => {
@@ -299,7 +290,7 @@ export async function omnibox(check) {
         window.fetchly.onMediaProgress = () => () => {};
         window.fetchly.mediaTask = async () => ({ ok: true });
       });
-      const names = ['filter-failed', 'atlas', 'pulse', 'review', 'find', 'remote', 'convert', 'insights', 'settings', 'library', 'appearance',
+      const names = ['filter-failed', 'atlas', 'pulse', 'review', 'find', 'remote', 'convert', 'insights', 'settings', 'appearance',
         'motion', 'sound', 'folders', 'speed', 'schedule', 'media', 'browser', 'updates', 'filter-all', 'filter-paused', 'filter-done'];
       const words = { 'filter-failed': 'failed', review: 'smart paste', remote: 'clip', updates: 'updates', media: 'subtitle', browser: 'pairing',
         speed: 'speed', 'filter-all': 'downloads all', 'filter-paused': 'paused', 'filter-done': 'downloads done', motion: 'animation', sound: 'audio' };

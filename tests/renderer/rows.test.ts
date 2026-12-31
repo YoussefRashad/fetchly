@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { groupView, matchesFilter, type Filter, type GroupView } from '../../src/renderer/src/format';
 import type { BarView, LaneColor, LaneLabel, LaneRow, MapView, MergeView } from '../../src/renderer/src/model/laneView';
 import type { Fill, Tone } from '../../src/renderer/src/model/lanes';
-import { dayStamp, groupStatusParts, laneTexts, listItems, sameRowProps, type ListItem, type RowProps } from '../../src/renderer/src/rows';
+import { dayStamp, groupStatusParts, laneTexts, listItems, sameGroupProps, sameRowProps, type GroupProps, type ListItem, type RowProps } from '../../src/renderer/src/rows';
 import { EN, S, setLanguage } from '../../src/renderer/src/strings';
 import { AR } from '../../src/renderer/src/strings.ar';
 import type { ErrorInfo, Group, Job, JobLive, JobState, Snapshot } from '../../src/shared/types';
@@ -1126,5 +1126,31 @@ describe('sameRowProps (6.8)', () => {
     const a = deepFreeze(props());
     const b = deepFreeze(clone(props()));
     expect(() => sameRowProps(a, b)).not.toThrow();
+  });
+});
+
+describe('sameGroupProps (plan 2026-12-30, phase 3)', () => {
+  const onError = () => undefined;
+  const props = (more: Partial<GroupProps> = {}, state: JobState = 'queued'): GroupProps => {
+    const members = [makeJob({ id: 'a', groupId: 'g', createdAt: 1, state: 'done' }), makeJob({ id: 'b', groupId: 'g', createdAt: 2, state })];
+    return { group: { id: 'g', title: 'List', dir: 'D:\\Dl', createdAt: 1, url: 'https://example.org/g' }, members, visible: members,
+      matching: false, gallery: false, live: undefined, today: 1, onError, ...more };
+  };
+
+  it('is equal for a new snapshot that says the same, so an unchanged playlist does not render again', () => {
+    expect(sameGroupProps(props(), props())).toBe(true);
+    expect(sameGroupProps(props(), props({ live: { other: makeLive() } }))).toBe(true);
+  });
+
+  it('sees every change a playlist shows', () => {
+    const base = props();
+    expect(sameGroupProps(base, props({}, 'failed'))).toBe(false);
+    expect(sameGroupProps(base, props({ visible: base.members.slice(1) }))).toBe(false);
+    expect(sameGroupProps(base, props({ members: base.members.slice(1) }))).toBe(false);
+    expect(sameGroupProps(base, props({ group: { ...base.group, title: 'New' } }))).toBe(false);
+    expect(sameGroupProps(base, props({ live: { b: makeLive() } }))).toBe(false);
+    for (const change of [{ matching: true }, { gallery: true }, { today: 2 }, { onError: () => undefined }]) {
+      expect(sameGroupProps(base, props(change)), Object.keys(change)[0]).toBe(false);
+    }
   });
 });

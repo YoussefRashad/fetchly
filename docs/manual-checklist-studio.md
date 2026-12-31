@@ -11,7 +11,7 @@ Keep the system volume at a comfortable level. Audio checks use short generated 
   rings, errors, file names and speed values stay legible. The status colors and audio/video lane colors
   stay independent of the chosen accent.
 - Choose Dots or Grid. The preview and queue background should change together. Try Ember and Mono.
-  The preview uses a still Pulse waveform. Check Pulse, Atlas and Dock after saving. Each should keep
+  The preview uses a still waveform. Check List, Grid and Dock after saving. Each should keep
   the chosen visualizer treatment without changing transfer data or motion settings.
 - Change language while editing. Check direction, focus, Western digits and the draft. Use Tab and
   Shift+Tab to reach each group, then Space or Enter to choose an option. Enable Windows contrast

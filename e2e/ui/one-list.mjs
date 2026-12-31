@@ -1,0 +1,129 @@
+/* global document, window, requestAnimationFrame */
+// One Downloads list instead of Pulse, Atlas and Library (plan 2026-12-30, phase 3).
+import assert from 'node:assert/strict';
+import { group, groupAction, job, snapshot } from './synthetic.mjs';
+
+const settle = page => page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+const publish = async (page, jobs) => { await page.evaluate(next => window.fixture.publish(next), snapshot(jobs)); await settle(page); };
+const commands = page => page.evaluate(() => window.fixture.commands);
+const rows = page => page.locator('.jobs > li').evaluateAll(items => items.map(li => li.dataset.section ? '# ' + li.dataset.section : li.dataset.queueId ?? 'more'));
+const focusedRow = page => page.evaluate(() => document.activeElement.closest('[data-queue-id]')?.dataset.queueId ?? null);
+const row = (page, id) => page.locator('[data-queue-id="' + id + '"]');
+const failures = n => Array.from({ length: n }, (_, i) => job('bad-' + i, 'failed', { reason: 'network error' }));
+const member = (id, state, index) => job(id, state, { groupId: group.id, index });
+const link = 'https://example.invalid/new';
+const media = { kind: 'media', title: 'Added', thumbnail: null, heights: [720] };
+
+export async function oneList(check) {
+  for (const language of ['en', 'ar']) for (const view of ['pulse', 'atlas']) {
+    const run = (name, jobs, action, more = {}) => check({ language, snapshot: snapshot(jobs), ...more, name: view + ' one list · ' + name }, async page => {
+      if (view === 'atlas') await page.locator('[data-control=atlas]').click();
+      await page.locator('.app[data-view=' + view + ']').waitFor();
+      await action(page);
+    });
+    const headed = (...names) => view === 'pulse' ? names : names.filter(name => !name.startsWith('#'));
+
+    await run('sections in order, three failures and a button that opens the rest', [
+      job('done', 'done'), job('wait', 'queued'), ...failures(5), member('m1', 'done', 1), member('m2', 'failed', 2), member('m3', 'queued', 3),
+    ], async page => {
+      assert.deepEqual(await rows(page), headed('# attention', 'bad-0', 'bad-1', 'bad-2', 'more', '# unfinished', 'wait', group.id, '# finished', 'done'));
+      // The playlist says what failed inside it, also while it is closed.
+      assert.match(await page.locator('.group .job-status').innerText(), /1/);
+      const more = page.locator('[data-action=showFailed]');
+      const shown = await page.locator('.rail-filters button').last().locator('.rail-count').innerText();
+      assert.equal(shown, '6', 'A failed playlist item counts too');
+      assert.ok((await more.innerText()).includes(shown), 'The button and the filter show the same number');
+      await more.click();
+      await page.locator('.app[data-filter=failed]').waitFor();
+      assert.equal(await page.locator('.job').count(), 6);
+      assert.deepEqual(await commands(page), []);
+    });
+
+    await run('a row keeps its element, its focus and its place when it changes section', [job('a', 'downloading'), ...failures(3), job('b', 'queued')], async page => {
+      const name = row(page, 'a').locator('.job-name');
+      await name.focus();
+      await row(page, 'a').evaluate(el => { el.dataset.same = 'yes'; });
+      for (const state of ['done', 'failed']) {
+        // Listed after the others, so it is the fourth failure and past the limit.
+        await publish(page, [...failures(3), job('a', state), job('b', 'queued')]);
+        assert.equal(await row(page, 'a').getAttribute('data-same'), 'yes', state);
+        assert.equal(await focusedRow(page), 'a', state);
+      }
+      assert.deepEqual((await rows(page)).filter(id => id.startsWith('bad') || id === 'a'), ['bad-0', 'bad-1', 'bad-2', 'a']);
+    });
+
+    await run('Pause all sends waiting downloads first, then Resume all keeps the order', [job('run', 'downloading'), job('wait', 'queued'), job('held', 'paused')], async page => {
+      const button = page.locator('[data-action=changeAll]');
+      await button.evaluate(el => { el.click(); el.click(); });
+      await page.waitForFunction(() => window.fixture.commands.length === 2);
+      assert.deepEqual(await commands(page), [['job', 'wait', 'pause'], ['job', 'run', 'pause']]);
+      await publish(page, [job('run', 'paused'), job('wait', 'paused'), job('cut', 'paused', { interrupted: true })]);
+      assert.equal(await button.getAttribute('data-verb'), 'resume');
+      await button.press('Enter');
+      await page.waitForFunction(() => window.fixture.commands.length === 4);
+      await settle(page);
+      assert.ok(await button.evaluate(el => el === document.activeElement), 'The button keeps the focus');
+      assert.deepEqual((await commands(page)).slice(2), [['job', 'run', 'resume'], ['job', 'wait', 'resume']]);
+      await page.locator('.rail-filters button').nth(2).click();
+      assert.equal(await button.count(), 0, 'Never beside a filter that hides part of what it changes');
+    });
+
+    await run('a playlist opens among matches and keeps its own choice in the whole list', [member('m1', 'done', 1), member('m2', 'queued', 2), job('x', 'done')], async page => {
+      const show = page.locator('.group [data-action=show]');
+      assert.equal(await page.locator('.group .job').count(), 0);
+      await page.locator('.rail-filters button').nth(3).click();
+      assert.deepEqual(await page.locator('.group .job').evaluateAll(items => items.map(el => el.dataset.queueId)), ['m1']);
+      await page.locator('.rail-filters button').first().click();
+      assert.equal(await page.locator('.group .job').count(), 0);
+      await show.press('Enter');
+      assert.equal(await page.locator('.group .job').count(), 2);
+      assert.equal(await show.getAttribute('aria-expanded'), 'true');
+      await (await groupAction(page, 'pause')).press('Enter');
+      assert.deepEqual(await commands(page), [['group', group.id, 'pause']]);
+    });
+
+    await run('an open playlist menu closes when what it offers changes', [member('m1', 'queued', 1)], async page => {
+      await groupAction(page, 'pause');
+      await publish(page, [member('m1', 'failed', 1)]);
+      await page.locator('.file-menu').waitFor({ state: 'detached' });
+      assert.deepEqual(await commands(page), []);
+    });
+
+    const queue = Array.from({ length: 30 }, (_, i) => job('row-' + i, 'queued'));
+    const add = async page => {
+      await page.locator('.urlbar input').fill(link);
+      await page.keyboard.press('Enter');
+      await page.locator('.probe-preview').waitFor();
+      await page.evaluate(value => window.fixture.settle('ok', value), media);
+      await page.locator('.dialog.sheet .dialog-actions .primary').click();
+      await page.locator('.dialog.sheet').waitFor({ state: 'detached' });
+    };
+    await run('a new download is shown, focused and marked once', queue, async page => {
+      await page.locator('.rail-filters button').last().click();
+      await add(page);
+      await publish(page, [...queue, job('new', 'queued', { url: link })]);
+      await page.locator('[data-queue-id=new][data-toast-target]').waitFor();
+      assert.equal(await focusedRow(page), 'new');
+      assert.ok(await row(page, 'new').evaluate(el => {
+        const box = el.getBoundingClientRect(), list = el.closest('main').getBoundingClientRect();
+        return box.top >= list.top && box.bottom <= list.bottom + 1;
+      }));
+      await page.locator('.urlbar input').focus();
+      await publish(page, [...queue, job('new', 'downloading', { url: link })]);
+      assert.equal(await focusedRow(page), null, 'Later progress must not take the focus back');
+    });
+
+    await run('a text typed after Add keeps the focus', queue, async page => {
+      await add(page);
+      await page.locator('.urlbar input').fill('next');
+      await publish(page, [...queue, job('new', 'queued', { url: link })]);
+      assert.ok(await page.evaluate(() => document.activeElement.matches('.urlbar input')));
+      assert.equal(await page.locator('[data-toast-target]').count(), 0);
+    });
+
+    await run('the empty screen offers the browser settings', [], async page => {
+      await page.locator('.empty [data-action=connect]').click();
+      await page.locator('.drawer [data-section=browser]:focus').waitFor();
+    }, { width: 720, height: 480 });
+  }
+}

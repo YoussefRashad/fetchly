@@ -25,3 +25,13 @@ export function queueSections(items: readonly ListItem[]): Record<Section, ListI
   for (const item of items) sections[sectionOf(item)].push(item);
   return sections;
 }
+
+/** How many items that need attention show before the button that opens the Failed filter. */
+export const ATTENTION_LIMIT = 3;
+
+export const itemId = (item: ListItem) => item.kind === 'job' ? item.job.id : item.group.id;
+
+/** The first items of a long section, and any later one that was asked for or has the focus, in their own order. */
+export function limitItems(items: ListItem[], keep: ReadonlySet<string | null>): ListItem[] {
+  return items.filter((item, i) => i < ATTENTION_LIMIT || keep.has(itemId(item)));
+}

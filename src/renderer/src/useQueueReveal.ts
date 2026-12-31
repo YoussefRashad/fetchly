@@ -1,15 +1,18 @@
 import { useCallback, useLayoutEffect, useState } from 'react';
 
-export type Destination =
-  | { kind: 'group'; id: string }
+/** `also` lists rows that only get the mark. */
+export type Destination = { also?: string[] } & (
+  /** `closed` leaves the playlist as it is, instead of opening it. */
+  | { kind: 'group'; id: string; closed?: boolean }
   /** `groupId` is the playlist to open when the item is folded away in it. */
-  | { kind: 'job'; id: string; groupId: string | null };
+  | { kind: 'job'; id: string; groupId: string | null });
 
 /**
  * Shows one download or playlist in the list, focuses its name and marks it for a moment. The caller clears the filter
  * and the search first. A playlist opens when it, or one of its items, is asked for.
+ * `shown` is the row of the list that was last asked for, for the caller to keep in view.
  */
-export function useQueueReveal(): (target: Destination) => void {
+export function useQueueReveal(): [reveal: (target: Destination) => void, shown: string | null] {
   const [destination, setDestination] = useState<Destination | null>(null);
 
   // Run once for the click, after React renders the new filter. Later progress
@@ -17,20 +20,22 @@ export function useQueueReveal(): (target: Destination) => void {
   useLayoutEffect(() => {
     if (!destination) return;
     const { kind, id } = destination;
-    const find = () => [...document.querySelectorAll<HTMLElement>('main .jobs .' + kind + '[data-queue-id]')]
-      .find(node => node.dataset.queueId === id);
-    let marked: HTMLElement | null = null;
+    const rows = () => [...document.querySelectorAll<HTMLElement>('main .jobs [data-queue-id]')];
+    const find = () => rows().find(node => node.dataset.queueId === id && node.classList.contains(kind));
+    let marked: Element[] = [];
     let timer: number | undefined;
     let frame: number | undefined;
-    const clear = () => marked?.removeAttribute('data-toast-target');
+    const clear = () => marked.forEach(row => row.removeAttribute('data-toast-target'));
     const show = (row: HTMLElement) => {
       if (row.closest('[inert]')) return;
       const target = kind === 'job' ? row : row.querySelector<HTMLElement>('.group-head');
       const control = target?.querySelector<HTMLElement>(kind === 'job' ? '.job-name' : '.twisty');
       if (!target || !control) return;
-      if (kind === 'group' && control.getAttribute('aria-expanded') === 'false') control.click();
-      marked = target;
-      target.setAttribute('data-toast-target', '');
+      if (kind === 'group' && !destination.closed && control.getAttribute('aria-expanded') === 'false') control.click();
+      const also = rows().filter(node => destination.also?.includes(node.dataset.queueId ?? ''))
+        .map(node => node.querySelector(':scope > .group-head') ?? node);
+      marked = [target, ...also];
+      marked.forEach(node => node.setAttribute('data-toast-target', ''));
       // Scroll the playlist itself, since its sticky header may already be visible over later members.
       row.scrollIntoView({ block: kind === 'group' ? 'start' : 'center', behavior: 'instant' });
       control.focus({ preventScroll: true });
@@ -55,5 +60,7 @@ export function useQueueReveal(): (target: Destination) => void {
   }, [destination]);
 
   // A new object each time, so asking twice for the same download shows it twice.
-  return useCallback((target: Destination) => setDestination({ ...target }), []);
+  const reveal = useCallback((target: Destination) => setDestination({ ...target }), []);
+  const shown = destination && (destination.kind === 'job' && destination.groupId !== null ? destination.groupId : destination.id);
+  return [reveal, shown];
 }

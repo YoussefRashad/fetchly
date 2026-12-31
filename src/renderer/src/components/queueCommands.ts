@@ -9,7 +9,6 @@ import { RAIL_ENTRIES } from '../frame';
 interface Targets {
   settings(section: SettingsSection | null): void;
   view(name: View): void;
-  library(): void;
   filter(value: Filter): void;
   insights(): void;
   dock(): void;
@@ -36,7 +35,7 @@ export function queueCommands(target: Targets): Command[] {
   add('filter-failed', 'alert', t => t.omnibox.showFailed, () => target.filter('failed'),
     filterName('failed')(EN) + ' ' + filterName('failed')(AR), { suggested: state.failed });
   for (const view of ['pulse', 'atlas'] as const) {
-    add(view, view, t => t[view], () => target.view(view), view === 'atlas' ? 'gallery grid معرض شبكة' : 'list قائمة',
+    add(view, view, t => t[view], () => target.view(view), view === 'atlas' ? 'atlas gallery أطلس معرض' : 'pulse library نبض المكتبة',
       { suggested: view !== state.view });
   }
   if (target.review) add('review', 'stack', t => state.resume ? t.paste.resume : t.omnibox.several, target.review,
@@ -48,7 +47,6 @@ export function queueCommands(target: Targets): Command[] {
   add('settings', 'gear', t => t.settingsTitle, () => target.settings(null), '', suggested);
   add('remote', 'film', t => t.mediaTools.remote, () => target.tool('remote'), 'clip قص مقطع');
   add('convert', 'retry', t => t.mediaTools.convert, () => target.tool('convert'), 'convert تصغير تحويل');
-  add('library', 'stack', t => t.mediaTools.library, target.library, 'search بحث');
   add('appearance', 'palette', t => t.appearance, () => target.settings('appearance'),
     [EN.studio.title, AR.studio.title, EN.studio.pack, AR.studio.pack, 'language theme dark light لون لغة سمة أصوات'].join(' '));
   if (target.motion) add('motion', 'motion', t => t.motion, target.motion, 'animation تحريك', { on: state.motion });

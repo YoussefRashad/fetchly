@@ -1,6 +1,6 @@
 # One field for links, downloads and tools
 
-The field at the top of Pulse and Atlas takes a link, finds a download and opens a tool. It replaces the
+The field at the top of the Downloads screen takes a link, finds a download and opens a tool. It replaces the
 separate command window. The rules that decide what a text means are in
 [amendment 1](plans/2026-12-30-one-downloads-view-amendment-1.md) and
 [amendment 2](plans/2026-12-30-one-downloads-view-amendment-2.md) of the plan.
@@ -9,8 +9,7 @@ separate command window. The rules that decide what a text means are in
 
 | Window | How to reach the field |
 | --- | --- |
-| Pulse or Atlas | Click it, or press Ctrl+K, Ctrl+Shift+K or Ctrl+L |
-| Library | Ctrl+K or Ctrl+Shift+K opens the queue with the field ready. Library keeps its own search box for a click |
+| Downloads, as List or Grid | Click it, or press Ctrl+K, Ctrl+Shift+K or Ctrl+L |
 | Dock or Mini Player | Return to the main window first. Escape returns to Fetchly |
 
 With an Arabic keyboard layout active, try the physical K key with the same modifiers.
