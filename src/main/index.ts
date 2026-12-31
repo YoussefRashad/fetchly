@@ -37,6 +37,8 @@ import { productionDeps, start as startServer, type RunningServer } from './serv
 import { settingsWriter } from './settingsWriter';
 import { attachQueue, createTray, refreshTray, type ShellActions } from './shell';
 import { shellStrings } from './shellStrings';
+import { oldPartials } from './oldPartials';
+import { dropFinished } from './privateFolder';
 import { startupNotice } from './shellText';
 import { killStrays } from './strays';
 import { ToolGate } from './toolGate';
@@ -154,6 +156,9 @@ async function main(): Promise<void> {
     app.quit();
     return;
   }
+  // Looked for before any download starts.
+  const left = oldPartials(loaded.snapshot.jobs);
+  void dropFinished(loaded.snapshot.jobs);
   let settings: Settings = loaded.settings;
   // A reload or crash can discard Settings before React runs its preview cleanup.
   restoreSavedTheme = () => applyTheme(settings.theme);
@@ -479,7 +484,7 @@ async function main(): Promise<void> {
       return answer.response === 0;
     },
     showItem: (path) => shell.showItemInFolder(path),
-    startupNotice: startupNotice(lang, loaded.recoveredCorrupt, loadedPairings.aside, settings.downloadDir),
+    startupNotice: startupNotice(lang, loaded.recoveredCorrupt, loadedPairings.aside, settings.downloadDir, left),
     pairing,
     server: {
       status: () => server.status(),
@@ -538,6 +543,10 @@ if (!app.requestSingleInstanceLock()) {
 } else {
   void app.whenReady().then(main);
 
+  /** The whole Quit, and the part of it kept for ending aria2. */
+  const QUIT_MS = 5000;
+  const QUIT_KILL_MS = 250;
+
   // Stop what is running so partial files are left in a resumable state, then let the app go.
   // A job whose stop is not confirmed in time is already saved as cut off; the next start checks.
   app.on('before-quit', (event) => {
@@ -556,16 +565,24 @@ if (!app.requestSingleInstanceLock()) {
     const installsStopped = stopInstalls?.();
     const portableStopped = stopPortable?.();
     const startupStopped = host?.stopStarting();
-    const cap = new Promise<void>((r) => setTimeout(r, 5000));
+    const from = performance.now();
+    const cap = new Promise<void>((r) => setTimeout(r, QUIT_MS));
+    const queueStopped = (async () => {
+      await serverStopped;
+      await host?.queue()?.shutdown();
+    })();
     const tidy = (async () => {
-      try {
-        await serverStopped;
-        await host?.queue()?.shutdown();
-      } finally {
-        await host?.daemon()?.stop();
-      }
+      // aria2 must end within the cap even when it no longer answers the queue. Its end then settles the queue's stops.
+      await Promise.race([queueStopped.catch(() => undefined), new Promise<void>((r) => setTimeout(r, 3500))]);
+      // Timers can fire late, so its grace comes from what is really left.
+      await host?.daemon()?.stop(Math.max(0, from + QUIT_MS - QUIT_KILL_MS - performance.now()));
+      await queueStopped;
     })();
     const stopped = Promise.allSettled([tidy, installsStopped, mediaStopped, portableStopped, startupStopped]);
-    void Promise.race([stopped, cap]).then(() => app.exit(0));
+    void Promise.race([stopped, cap]).then(() => {
+      // Kills it at once if it still runs: nothing may write after the app is gone.
+      void host?.daemon()?.stop(0);
+      app.exit(0);
+    });
   });
 }

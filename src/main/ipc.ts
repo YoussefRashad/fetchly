@@ -99,7 +99,7 @@ export interface HandlerDeps {
   /** Asks the user before a downloaded file that can run a program is opened; true = open it. */
   confirmOpenRunnable(fileName: string): Promise<boolean>;
   showItem(path: string): void;
-  startupNotice(): string | null;
+  startupNotice(): Promise<string | null>;
   /** The browser pairings (code, tokens, pairing.json). */
   pairing: PairingStore;
   /** The local server: its state, and a listen on a port (also the retry after portBusy or an error). */

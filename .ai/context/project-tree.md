@@ -32,6 +32,8 @@ extension --HTTP POST 127.0.0.1:<port>--> main (local server)
 | `engineHost.ts` | aria2 daemon start, retry and restart (single-flight) |
 | `engines/media.ts` | yt-dlp supervision (spawn, progress, stop, cancel) |
 | `workFolder.ts` | Verifies and rotates the working folder for yt-dlp and version checks, reserves retired paths and sweeps earlier empty folders |
+| `privateFolder.ts` | The private folder of a resumable or media job: names, `ready.json`, publishing without replacing, deletion |
+| `oldPartials.ts` | Finds partial files of Beta 1 for the start notice, read-only |
 | `ownedLeaf.ts` | Checks listed regular files and case-only variants before completion, removal and partial cleanup |
 | `systemTool.ts` | Resolves PowerShell and taskkill under SystemRoot |
 | `ytdlp/environment.ts` | Disables yt-dlp plugin loading for each child |

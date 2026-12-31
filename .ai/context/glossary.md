@@ -4,7 +4,7 @@
 
 | Term | Meaning |
 |---|---|
-| Job | One download (`Job`). Key fields: `state`, `reason` (why it failed or was skipped), `baseName` (fixed so resume finds its partial files), `interrupted` (cut off at a crash; resume refused until leftovers are checked), `attempts` |
+| Job | One download (`Job`). Key fields: `state`, `reason` (why it failed or was skipped), `baseName` (the name wanted for the finished file; unfinished data is in a private folder named from the job ID), `interrupted` (cut off at a crash; resume refused until leftovers are checked), `attempts` |
 | Group | A playlist: one `Group`, every item its own job |
 | `JobKind` | `media` (yt-dlp, with ffmpeg) or `file` (aria2) |
 | `JobState` | `queued`, `probing`, `downloading`, `paused`, `merging`, `done`, `failed`, `skipped`. See `docs/business-rules/job-lifecycle.md` |

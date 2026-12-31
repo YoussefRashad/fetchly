@@ -11,6 +11,17 @@
 - [ ] Upgrade a copy of a populated Beta 1 profile to the rebuilt Beta 3. Confirm the queue, settings and pairing survive.
 - [ ] Verify the final distribution files and confirm release approval separately from integration into `dev`.
 
+## Private download folders · review follow-ups (NON-BLOCKING)
+
+From the last external review of PR #31. No file is lost and nothing is shown as done by mistake.
+
+- [ ] A video publishes as `Clip (2).mp4` after a first try that failed, while a row for `Clip (2).zip` was added in between: Resume of that
+  row is refused until the finished row is removed. `freeStem` checks the stem only when it chooses a new name
+  (`src/main/privateFolder.ts`).
+- [ ] A finished file without an extension can take the name of a playlist folder that is still waiting to be created. The playlist items
+  fail until the file is moved or renamed (`Queue.reservesPath` checks names of files, not of folders).
+- [ ] The web mark can be missing on a video when Quit comes between the video and its failed subtitles.
+
 ## Pending owner review · 2026-12-21
 
 The owner has not reviewed this batch. Keep each item open until the owner checks it and records a decision.

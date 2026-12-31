@@ -176,8 +176,12 @@ own rules: `extension/AGENTS.md`; its side of the protocol: `docs/api-convention
   `{ state: 'wait' }` (exactly that one key) means the worker's X20 refused the poll and made no call; it changes no
   X20 state. The loop counts it as neither a failure nor a reset and polls again 2 s later. An app reply of
   `200 { state: 'wait' }` is not that: it ends the run as `mismatch`.
-- X12: one hand-off per tab per 3000 ms; a second is dropped silently. X20: per tab, one poll call in flight and at
-  most one call per 1000 ms. Both live in the worker's memory and reset when it restarts (A3-Q21).
+- X12: one hand-off per tab per 3000 ms; a second is dropped silently. A media click takes the turn when it is
+  accepted and gives it back if it ends before any call to the app: its record is missing, the candidate store cannot
+  be read, or the tab navigates first (at once, not when the read ends). An excluded source never takes the turn. From
+  the call on the turn is kept, whatever the client answers (`not_paired` and `storage_blocked` included). X20: per
+  tab, one poll call in flight and at most one call per 1000 ms. Both live in the worker's memory and reset when it
+  restarts (A3-Q21).
 - Content script (`src/content.ts`, rules in `src/lib/contentModel.ts`):
   - The button and the toast are plain `div` hosts made with `createElementNS` in the XHTML namespace, each with a
     closed shadow root. A custom-element name is never used, because a page could register it first.
@@ -229,7 +233,7 @@ Invariants:
   for termination. Every yt-dlp launch disables plugins and uses a verified work directory. An identity
   mismatch fails that launch and retires its path for the rest of the run.
 - Pause counts only after the process has really stopped (`taskkill /T /F` for yt-dlp and ffmpeg); otherwise the
-  user sees that the pause was not confirmed.
+  user sees that the pause was not confirmed. If yt-dlp ended but one of its processes may not have, the job is cut off.
 - At start, leftover yt-dlp, ffmpeg and aria2c processes running from `%APPDATA%\fetchly\bin` are ended. If that
   check cannot run, the app still starts and resume stays refused for cut-off jobs until the user confirms.
   Restored queued jobs are included because a probing save may have failed before a crash.
@@ -238,8 +242,10 @@ Invariants:
 
 ## 4. Files handed to the user
 
-Files: `src/main/fileSafety.ts`, `src/main/ownedLeaf.ts`. The engines verify listed regular files before
-completion. The queue checks again on Remove with File. Links and short aliases alone cannot establish
+Files: `src/main/privateFolder.ts`, `src/main/oldPartials.ts`, `src/main/engines/stagePublish.ts`, `src/main/fileSafety.ts`,
+`src/main/ownedLeaf.ts`. Unfinished data lives in a private folder per job, and a final name is only ever created without
+replacing anything. Only a valid `ready.json` proves completion; no tool may start while it is valid, and no tool may write to
+a private name that has a second link. Any change to these rules needs the crash specs in `tests/privateFolder.test.ts`. The queue checks again on Remove with File. Links and short aliases alone cannot establish
 ownership. The engine checks precede the separate best-effort attempt to write a `Zone.Identifier`
 stream (zone 3, host URL without credentials) before the job is shown as done. Opening a runnable type (the `RUNNABLE` list: programs, scripts,
 shortcuts, disk images) asks first.

@@ -328,28 +328,25 @@ describe('destination aliases', () => {
     }
   });
 
-  it('stops a recovered alias without discarding partial files held by another job', async () => {
+  it('cancels each of two recovered aliases: a private folder belongs to one job', async () => {
     const { real, alias } = junction();
     try {
       const q = build({}, { jobs: [paused('old', real), paused('other', alias)], groups: [] });
       expect(await q.job('old', 'cancel')).toEqual(OK);
-      expect(file.stopped).toEqual(['old']);
-      expect(file.discarded).toEqual([]);
+      expect(file.discarded).toEqual(['old']);
       expect(ids(q)).toEqual(['other']);
       expect(await q.job('other', 'cancel')).toEqual(OK);
-      expect(file.discarded).toEqual(['other']);
+      expect(file.discarded).toEqual(['old', 'other']);
     } finally {
       unlinkSync(alias);
     }
   });
 
-  it('rechecks shared ownership after a junction changes during engine stop', async () => {
+  it('rechecks the tools folder after a junction changes during engine stop', async () => {
     const { alias } = junction();
-    const other = join(dir, 'other');
-    mkdirSync(other);
-    const q = build({}, { jobs: [paused('old', alias), paused('other', other)], groups: [] }, true, {
-      binDir: join(dir, 'bin'),
-    });
+    const bin = join(dir, 'bin');
+    mkdirSync(bin);
+    const q = build({}, { jobs: [paused('old', alias)], groups: [] }, true, { binDir: bin });
     let release!: () => void;
     file.stopGate = new Promise<void>(resolve => { release = resolve; });
     const cancel = q.job('old', 'cancel');
@@ -357,11 +354,11 @@ describe('destination aliases', () => {
       await tick();
       expect(file.stopped).toEqual(['old']);
       unlinkSync(alias);
-      symlinkSync(other, alias, 'junction');
+      symlinkSync(bin, alias, 'junction');
       release();
       expect(await cancel).toEqual(OK);
       expect(file.discarded).toEqual([]);
-      expect(ids(q)).toEqual(['other']);
+      expect(ids(q)).toEqual([]);
     } finally {
       release();
       unlinkSync(alias);
@@ -6268,19 +6265,19 @@ describe('ownership at allocation and cancellation', () => {
       store: new Store(dir, dir), settings: makeSettings({ autoResumeOnStart: false }), extrasFor: () => null,
     });
     expect(await (mode === 'group' ? q.group('old', 'cancel') : q.job(skipped.id, 'cancel'))).toEqual(OK);
-    expect(discard).not.toHaveBeenCalled();
+    expect(discard.mock.calls.map(([job]) => job.id)).toEqual([skipped.id]);
     expect(q.snapshot()).toEqual({ jobs: [paused], groups: [groups[1]] });
     expect(readFileSync(partial, 'utf8')).toBe('paused bytes');
   });
 
-  it('does not discard a job skipped by the engine', async () => {
+  it('discards what a job skipped by the engine left', async () => {
     const q = build();
     q.add(video());
     const { id } = jobAt(q, 0);
     media.emit(error(id, 'private', false, 'skipped'));
     expect(jobAt(q, 0).state).toBe('skipped');
     expect(await q.job(id, 'cancel')).toEqual(OK);
-    expect(media.discarded).toEqual([]);
+    expect(media.discarded).toEqual([id]);
     expect(q.snapshot().jobs).toEqual([]);
   });
 });
