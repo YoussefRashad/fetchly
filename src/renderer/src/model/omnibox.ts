@@ -53,51 +53,119 @@ function withoutClosing(link: string, marks = ''): string {
   return link.slice(0, end);
 }
 
-/** Set apart the address of each Markdown link, [text](https://…). It ends at its own closing bracket, so mark that end. */
-function spaceMarkdown(text: string): string {
-  const [before = '', ...targets] = text.split(/\]\((?=https?:)/iu);
-  return [before, ...targets.map(target => {
-    let depth = 0;
-    for (let i = 0; i < target.length; i++) {
-      if (target[i] === '(') depth++;
-      else if (target[i] === ')' && --depth < 0) return target.slice(0, i) + '>' + target.slice(i + 1);
+// These end a link wherever they stand.
+const breaks = /[\s<>"“”«»`]/u;
+const carriesAddress = /[.:][^.:/?#]+[/?#]|[/=&]$/u;
+
+/** The position of the closing bracket for each opening bracket that has one. */
+function bracketPairs(text: string): Map<number, number> {
+  const open = new Map<string, number[]>([['(', []], ['[', []], ['{', []]]);
+  const pairs = new Map<number, number>();
+  for (let i = 0; i < text.length; i++) {
+    const char = text.charAt(i);
+    open.get(char)?.push(i);
+    const start = open.get(openers.get(char) ?? '')?.pop();
+    if (start !== undefined) pairs.set(start, i);
+  }
+  return pairs;
+}
+
+/**
+ * Turn the brackets right around a link, as in (https://…) and [text](https://…), into < and >, which always end a link.
+ * Brackets inside an address stay, so an address that carries a link is not split in two. Every position stays the same.
+ */
+function fenceLinks(text: string): string {
+  const pairs = bracketPairs(text);
+  const chars = text.split('');
+  const web = /https?:\/\//iuy;
+  const startsLink = (at: number) => { web.lastIndex = at; return web.test(text); };
+  let wordStart = 0;
+  let hasLink = false;
+  for (let i = 0; i < chars.length; i++) {
+    const close = pairs.get(i);
+    if (close !== undefined && !hasLink && startsLink(i + 1)
+      && (text[i - 1] === ']' || !carriesAddress.test(text.slice(wordStart, i)))) {
+      chars[i] = '<';
+      chars[close] = '>';
     }
-    return target;
-  })].join(' ');
+    if (breaks.test(chars[i] ?? '')) {
+      wordStart = i + 1;
+      hasLink = false;
+    } else if (startsLink(i)) hasLink = true;
+  }
+  return chars.join('');
 }
 
 // A word can glue something to the front of its link, as in "Mirror:https://". A second link in the same word is part
 // of the first one, as in an archive address.
-const linkStart = /(?:^|[\s<>"“”«»])[^\s<>"“”«»]*?(https?:\/\/)/giu;
+const linkStart = /(?:^|[\s<>"“”«»`])[^\s<>"“”«»`]*?(https?:\/\/)/giu;
 
 /**
  * The link at the start of a text, or null when it is not safe to cut. A file name with spaces runs to its first word
  * with a file ending. Any other link ends at the first space.
  */
-function firstLink(text: string, marks: string): string | null {
+function firstLink(text: string, marks: string, fenced: boolean): string | null {
   // A space in a login would leave its user name as the host.
   const authority = text.slice(text.indexOf('//') + 2).split(/[/?#\\]/u, 1)[0] ?? '';
-  if (/[\s<>"“”«»]/u.test(authority.slice(0, Math.max(0, authority.lastIndexOf('@'))))) return null;
+  if (breaks.test(authority.slice(0, Math.max(0, authority.lastIndexOf('@'))))) return null;
 
-  const [body = ''] = text.split(/[<>"“”«»]/u, 1);
-  // Part of a host cut off by a space can be another site: "https://www.youtube .com".
-  if (/^https?:\/\/[^\s/?#]*(?:\s+\.[a-z\d]|\.\s+[a-z][a-z\d-]+(?::\d|[/?#]\S))/iu.test(body)) return null;
+  const [body = ''] = text.split(/[<>"“”«»`]/u, 1);
+  // Between two fences the end is certain, so punctuation there belongs to the link.
+  const whole = body.trimEnd();
+  if (fenced && body.length < text.length && !/\s/u.test(whole)) return URL.canParse(whole) ? whole : null;
+
+  // Part of a host cut off by a space can be another site: "https://www.youtube .com", "https://example.co m/video".
+  if (/^https?:\/\/[^\s/?#]*(?:\s+\.[a-z\d]|\s+[^\s/?#]*(?:[/?#]\S|:\d)|\s[^/?#]*\s[/?#]\S)/iu.test(body)) return null;
   const words = body.split(/(\s+)/u);
   const plain = withoutClosing(words[0] ?? '', marks);
   if (words.length > 1) {
     // "https://www. example.org" is a broken link, not a site named www.
     if (/^https?:\/\/(?:www\.)?[^./?#]*$/iu.test(plain)) return null;
+    const depth = new Map<string, number>();
     for (let i = 0; i < words.length && !/[?#]/u.test(plain); i += 2) {
       const word = withoutClosing(words[i] ?? '', marks);
-      if (!isFileName(word.split(/[?#]/u, 1)[0] ?? '')) continue;
-      const named = words.slice(0, i).join('') + word;
-      // Only the host can make it invalid, so a longer cut would fail too.
-      // An open bracket starts the label of the next Markdown link.
-      if (named.split('[').length <= named.split(']').length && URL.canParse(named)) return named;
-      break;
+      if (isFileName(word.split(/[?#]/u, 1)[0] ?? '')) {
+        const named = words.slice(0, i).join('') + word;
+        // "https://example.org/a example.net/b.zip" is two addresses and not one file name.
+        if (holdsAddress(words.slice(1, i + 1).join(''))) return null;
+        // Only the host can make it invalid, so a longer cut would fail too.
+        // An open bracket starts the label of the next Markdown link.
+        if (named.split('[').length <= named.split(']').length && URL.canParse(named)) return named;
+        break;
+      }
+      // A bracket that the link did not open, or a mark that stood before it, closes the text around the link. The words
+      // after it are not part of a file name.
+      const last = /([*'_~|])[.,;:!?…،؛؟)\]}]*$/u.exec((words[i] ?? '').slice(-8))?.[1];
+      if (last && marks.includes(last) || closesMore(words[i] ?? '', depth)) break;
     }
   }
+  // "https://example.org/a(example.net/b)" and "*https://example.org/a**example.net/b*" are two addresses.
+  const glued = [...plain].findIndex(char => '()[]{}'.includes(char) || marks.includes(char));
+  if (glued >= 0 && holdsAddress([...plain].slice(glued).join(''))) return null;
   return URL.canParse(plain) ? plain : null;
+}
+
+/** Add the brackets of a word to `depth`, and tell whether one closes that was never opened. */
+function closesMore(word: string, depth: Map<string, number>): boolean {
+  for (const char of word) {
+    const opener = openers.get(char);
+    const count = (depth.get(opener ?? char) ?? 0) + (opener ? -1 : 1);
+    if (count < 0) return true;
+    depth.set(opener ?? char, count);
+  }
+  return false;
+}
+
+/** Whether the words around the links hold another address, which must not be dropped in silence. */
+function holdsAddress(rest: string, links: ReadonlySet<string> = new Set()): boolean {
+  return rest.split(/[\s<>"“”«»`()[\]{}]+/u).some(part => {
+    const word = withoutClosing(part.replace(/^[*_~|'‘,;]+/u, ''), '_~|').replace(/^\p{L}+:(?!\d|\/\/|\?)/u, '');
+    if (/^(?:[a-z][a-z\d+.-]*:\/\/|magnet:\?)\S/iu.test(word)) return true;
+    const site = siteAddress.exec(word);
+    if (isFileName(word.split(/[?#]/u, 1)[0] ?? '') && !word.includes('/')) return false;
+    // The label of a Markdown link often repeats its address without the scheme.
+    return !!site && (!!site[1] || /^www\./iu.test(word)) && !links.has('https://' + word) && !links.has('http://' + word);
+  });
 }
 
 const link = (url: string): Intent => ({ kind: 'link', url, host: safeHost(url) });
@@ -126,23 +194,30 @@ export function readOmnibox(raw: string, isDownload: (text: string) => boolean):
     return { kind: 'badLink' }; // The app would have to repair this link, so it cannot tell where it ends.
   }
 
-  const spaced = spaceMarkdown(text);
+  const fenced = fenceLinks(text);
   const starts: { at: number; marks: string }[] = [];
-  for (const match of spaced.matchAll(linkStart)) {
+  for (const match of fenced.matchAll(linkStart)) {
     const front = match[0].slice(0, -(match[1] ?? '').length);
     // An address that carries a link, such as an archive page, is not the link it carries.
-    if (/[.:][^.:/?#]+[/?#]/u.test(front.split(/[()[\]]/u).at(-1) ?? '')) return { kind: 'badLink' };
-    starts.push({ at: match.index + front.length, marks: /[([{*`'‘_~|]*$/u.exec(front.slice(-8))?.[0].replace(/[^_~|]/gu, '') ?? '' });
+    if (carriesAddress.test(front)) return { kind: 'badLink' };
+    starts.push({ at: match.index + front.length, marks: /[([{*'‘_~|]*$/u.exec(front.slice(-8))?.[0].replace(/[([{‘]/gu, '') ?? '' });
   }
   const links = new Set<string>();
+  const rest: string[] = [];
+  let end = 0;
   for (const [i, { at, marks }] of starts.entries()) {
-    const found = firstLink(spaced.slice(at, starts[i + 1]?.at), marks);
-    if (!found) return { kind: 'badLink' };
+    const found = firstLink(fenced.slice(at, starts[i + 1]?.at), marks, /[<"“«`]/u.test(fenced.charAt(at - 1)));
+    // With words around it, a link that holds another link could be two links.
+    if (!found || /https?:/iu.test(found.slice(1))) return { kind: 'badLink' };
     links.add(found);
+    rest.push(fenced.slice(end, at));
+    end = at + found.length;
   }
+  rest.push(fenced.slice(end));
   const [first] = links;
   // Another link that the app would have to repair must not be dropped in silence.
-  if (first && /(?:^|[\s<>"“”«»])(?:(?!:\/\/)[^\s<>"“”«»])*?https?:(?!\/\/)\S/iu.test(spaced)) return { kind: 'badLink' };
+  if (first && /(?:^|[\s<>"“”«»`])(?:(?!:\/\/)[^\s<>"“”«»`])*?https?:(?!\/\/)\S/iu.test(fenced)) return { kind: 'badLink' };
+  if (first && holdsAddress(rest.join(' '), links)) return { kind: 'badLink' };
   if (first) return links.size > 1 ? { kind: 'links', text: [...links].join('\n') } : link(first);
   return { kind: 'search', query: text };
 }

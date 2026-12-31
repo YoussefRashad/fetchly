@@ -46,13 +46,20 @@ describe('readOmnibox', () => {
     ['see https://example.org/a_', 'https://example.org/a_'],
     ['https://example.org. What?', 'https://example.org'],
     ['https://example.org. note: hi', 'https://example.org'],
-    ['https://example.org. 5/10', 'https://example.org'],
     ['what?https://example.org/a', 'https://example.org/a'],
     ['24/7:https://example.org/a', 'https://example.org/a'],
     ['Source/mirror:https://example.org/a', 'https://example.org/a'],
     ['https://example.org. next', 'https://example.org'],
     ...[...'.,;:!?…’،؛؟'].map(end => [`see https://example.org/a${end} ok`, 'https://example.org/a'] satisfies [string, string]),
     ['https://example.org/a or https://example.org/a.', 'https://example.org/a'],
+    // Inside brackets or quotes the end is certain, so nothing is taken off.
+    ['[Download](https://example.org/file?value=ok!)', 'https://example.org/file?value=ok!'],
+    ['[Download](https://example.org/file?value=ok! "title")', 'https://example.org/file?value=ok!'],
+    ['see <https://example.org/file?value=ok!>', 'https://example.org/file?value=ok!'],
+    ['شاهد (https://example.org/a) ثم notes.pdf', 'https://example.org/a'],
+    ['See (https://example.org/a) and notes.pdf', 'https://example.org/a'],
+    ['(see https://example.org/a) and notes.pdf', 'https://example.org/a'],
+    ['[example.org/a](https://example.org/a)', 'https://example.org/a'],
   ])('finds the link inside %j', (text, url) => {
     expect(read(text)).toEqual(link(url, 'example.org'));
   });
@@ -91,6 +98,24 @@ describe('readOmnibox', () => {
     }
   });
 
+  it('gives both of two addresses or refuses the text, however they are joined', () => {
+    const first = ['https://example.org/a', 'https://example.org/a.zip', 'https://example.org/v?x=1', 'https://example.org/F_(x)', 'https://example.org'];
+    const second = ['https://example.net/b', 'https://example.net/b.zip', 'https://example.net/w?u[]=1', 'example.net/b.zip', 'www.example.net'];
+    const wraps = [['', ''], ['(', ')'], ['[', ']'], ['{', '}'], ['"', '"'], ['<', '>'], ['`', '`'], ['*', '*'], ['_', '_'], ['[text](', ')'], ['[1.pdf](', ')'], ['Mirror:', '']] as const;
+    const joins = [' ', ', ', ' or ', ' ثم ', ' (', ') ', ' - ', '. ', ' notes.pdf ', ''];
+    for (const a of first) for (const b of second) for (const [open, close] of wraps) for (const [open2, close2] of wraps) for (const join of joins) {
+      // With nothing between them, two bare addresses are one word.
+      if (!join && !(close && open2)) continue;
+      for (const text of [open + a + close + join + open2 + b + close2, open2 + b + close2 + join + open + a + close]) {
+        const intent = read(text);
+        if (intent.kind === 'badLink') continue;
+        expect(intent.kind, text).toBe('links');
+        const urls = intent.kind === 'links' ? intent.text.split('\n') : [];
+        expect(urls.map(url => url.replace(/ .*/u, '')).sort(), text).toEqual([a, b].sort());
+      }
+    }
+  });
+
   it('shows only the host in a label, and none when the link holds a login', () => {
     expect(read('https://www.youtube.com/watch?v=A1234567890')).toMatchObject({ host: 'www.youtube.com' });
     for (const url of ['https://name:pass@example.org/a', 'https://name@example.org/a', 'https://example.org\\@example.net/a']) {
@@ -123,6 +148,9 @@ describe('readOmnibox', () => {
     ['[1.pdf](https://example.org/1/view)[2.pdf](https://example.org/2/view)', ['https://example.org/1/view', 'https://example.org/2/view']],
     ['https://example.org/view and [Lecture 2.pdf](https://example.net/b)', ['https://example.org/view', 'https://example.net/b']],
     ['[https://example.org/a](https://example.net/b)', ['https://example.org/a', 'https://example.net/b']],
+    ['(https://example.org/a)(https://example.net/b)', ['https://example.org/a', 'https://example.net/b']],
+    ['[https://example.org/a][https://example.net/b]', ['https://example.org/a', 'https://example.net/b']],
+    ['(https://example.org/a and https://example.net/b)', ['https://example.org/a', 'https://example.net/b']],
   ])('never merges or cuts one of several links: %j', (text, urls) => {
     expect(read(text)).toEqual({ kind: 'links', text: urls.join('\n') });
   });
@@ -137,6 +165,17 @@ describe('readOmnibox', () => {
     'https://www.example. org', 'https://www.exam ple.org/a', 'https://www.example .org/a', 'https://www.example. org/a',
     'web.example.org/save/https://example.net/a ok', '(web.example.org/save/https://example.net/a)',
     '192.168.1.1:8080/p/https://example.net/a', 'https://example.org/a or https://alice:1 2@example.net/b',
+    // A space cut the host, so the rest of it is another site.
+    'https://files.example.co m/video', 'https://files.example.co m/video.zip', 'https://files.example.co m:80 x', 'https://files.example.co m?v=1',
+    'https://files.example.co m /video', 'https://example.org. 5/10',
+    // An address that carries another link, with words around it.
+    'see example.org/open?url[]=https://example.net/a', 'see example.org/open?u(x)=https://example.net/a', 'see server/save/https://example.net/a',
+    'see https://example.org/open?u=https://example.net/a', 'see example.org/save/(https://example.net/a)',
+    'see https://example.org/save/(https://example.net/a)', 'see https://example.org/a)(https://example.net/b)',
+    // A second address that has no web scheme.
+    'https://example.org/a.zip example.net/b.zip', 'example.net/b.zip https://example.org/a.zip', 'https://example.org/a or www.example.net',
+    'https://example.org/a Mirror:example.net/b', 'https://example.org/a (example.net/b)', 'https://example.org/a ftp://example.net/b',
+    'https://example.org/a magnet:?xt=urn:btih:1', '[example.net/b](https://example.org/a)',
   ])('refuses %j, which it cannot cut safely', text => {
     expect(read(text)).toEqual({ kind: 'badLink' });
   });
@@ -195,6 +234,12 @@ describe('readOmnibox', () => {
     read('https://a.%/x' + ' .7z'.repeat(50000));
     read('_'.repeat(100000) + 'https://a.b/' + '_'.repeat(100000));
     read('https://a' + '. '.repeat(100000));
+    read('(https://a.b/ '.repeat(15000));
+    read('(https://a.b/)'.repeat(15000));
+    read('a(https://a.b/'.repeat(15000));
+    read('https://a.b ' + 'c '.repeat(100000));
+    read('https://a.b/ ' + 'c.'.repeat(100000));
+    read('https://a.b/ ' + '('.repeat(100000) + ')'.repeat(100000));
     expect(performance.now() - start).toBeLessThan(2000);
   });
 });
