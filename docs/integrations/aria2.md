@@ -47,11 +47,10 @@ file first from 5 MiB (5,242,880 bytes) up. A smaller unfinished file can start 
 each with a control file that nothing held open, the control file is deleted and the next attempt starts from zero.
 
 Non-resumable jobs also send `always-resume=false`. Each attempt first chooses the next free name if something, also an older
-version's partial or its `.aria2` file, has the final name. Once its stage is recorded, the row takes that name, so no other
-download gets it. The attempt then reserves a new directory named
+version's partial or its `.aria2` file, has the final name. It then reserves a new directory named
 `.fetchly-<random>` under the resolved destination and an empty `payload.part` with exclusive creation.
-These become `dir` and `out`. Fetchly records their volume IDs, file IDs and creation times before calling
-aria2. This also covers a probe with a known length followed by a GET without a length. A name taken later gives "file already exists" and keeps the stage for review. The random suffix is 16 base64url characters. A preflight checks hard-link
+These become `dir` and `out`. Fetchly records their volume IDs, file IDs and creation times, and the row takes the chosen
+name, so no other download gets it. Only then it calls aria2. This also covers a probe with a known length followed by a GET without a length. A name taken later gives "file already exists" and keeps the stage for review. The random suffix is 16 base64url characters. A preflight checks hard-link
 support. On Windows, an unsupported link can select a same-volume move through the system PowerShell
 without overwriting a destination. Both paths need verifiable file identities.
 
