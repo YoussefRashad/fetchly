@@ -98,6 +98,7 @@ export async function oneList(check) {
         [() => page.keyboard.down('Space'), () => page.keyboard.up('Space')],
         [() => page.keyboard.down('Space'), async () => {
           for (const key of ['Shift', 'Enter']) await page.keyboard.press(key);
+          await settle(page);
           await page.keyboard.up('Space');
         }],
         [async () => { await page.mouse.move(box.x + 10, box.y + 10); await page.mouse.down(); }, () => page.mouse.up()],

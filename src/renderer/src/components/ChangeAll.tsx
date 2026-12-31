@@ -20,21 +20,22 @@ export function ChangeAll({ jobs, visible, onError }: Props) {
   const [sending, setSending] = useState<'pause' | 'resume' | null>(null);
   const pending = useRef(false);
   /** What the button said when the press began. A press ends on release, and the queue can change in between. */
-  const pressed = useRef<'pause' | 'resume' | null>(null);
+  const pressed = useRef<{ verb: 'pause' | 'resume'; by: string } | null>(null);
   const verb = sending ?? (jobs.some(job => allowedVerbs(job).includes('pause')) ? 'pause' : 'resume');
   const targets = jobs.filter(job => allowedVerbs(job).includes(verb));
   if (!visible || (targets.length === 0 && sending === null)) return null;
 
-  function press() {
-    pressed.current = verb;
+  function press(by: string) {
+    pressed.current = { verb, by };
   }
   /** The click of a press comes right after its release, so forget the press only then. A tool can click without one. */
-  function release() {
+  function release(by: string) {
+    if (pressed.current?.by !== by) return;
     window.setTimeout(() => { pressed.current = null; });
   }
 
   async function run() {
-    const meant = pressed.current ?? verb;
+    const meant = pressed.current?.verb ?? verb;
     pressed.current = null;
     if (pending.current || meant !== verb) return;
     pending.current = true;
@@ -57,16 +58,16 @@ export function ChangeAll({ jobs, visible, onError }: Props) {
       onKeyDown={event => {
         if (event.key !== ' ' && event.key !== 'Enter') return;
         if (event.repeat || pressed.current !== null) event.preventDefault();
-        else press();
+        else press(event.key);
       }}
-      onKeyUp={event => { if (event.key === ' ' || event.key === 'Enter') release(); }}
+      onKeyUp={event => release(event.key)}
       onPointerDown={event => {
         if (event.button !== 0) return;
-        press();
+        press('pointer');
         // It can end outside the button.
         const done = new AbortController();
         for (const name of ['pointerup', 'pointercancel']) {
-          window.addEventListener(name, () => { done.abort(); release(); }, { signal: done.signal });
+          window.addEventListener(name, () => { done.abort(); release('pointer'); }, { signal: done.signal });
         }
       }}
       onBlur={() => { pressed.current = null; }}
