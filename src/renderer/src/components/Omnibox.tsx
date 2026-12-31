@@ -9,7 +9,7 @@ import { readOmnibox } from '../model/omnibox';
 import { fieldResults, type Choice, type Command } from '../model/omniboxResults';
 import { searchItems } from '../model/queueSearch';
 import { pasteKey } from '../model/smartPaste';
-import { checkDraft, editDraft, endSearch, replacesText, settleDraft, typeDraft, type UrlDraft } from '../model/urlDraft';
+import { checkDraft, editDraft, editKind, endSearch, settleDraft, typeDraft, type UrlDraft } from '../model/urlDraft';
 import type { Destination } from '../useQueueReveal';
 import { listItems } from '../rows';
 import { S } from '../strings';
@@ -252,7 +252,7 @@ export function Omnibox({ defaultQuality, draft, setDraft, onProbed, onProbeStar
     if (!busy) stopCheck?.();
     else if (!started.saved) cancel();
     setSyncFailed(false);
-    setDraft((current) => typeDraft(current, next, replacesText(current.text, next, edit), isLink));
+    setDraft((current) => typeDraft(current, next, editKind(current.text, next, edit), isLink));
     setActive(null);
     setOpened(true);
   }
@@ -316,7 +316,8 @@ export function Omnibox({ defaultQuality, draft, setDraft, onProbed, onProbeStar
       e.preventDefault();
       if (e.repeat) return;
       if (open && chosen) choose(chosen);
-      else submitText();
+      // The marked result is gone, and Enter must not start something else in its place.
+      else if (!open || active === null) submitText();
     }
   }
 

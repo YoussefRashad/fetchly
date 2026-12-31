@@ -109,8 +109,37 @@ export async function omnibox(check) {
       assert.equal(await choice(page, 'back').count(), 0);
       await page.keyboard.insertText('.org');
       await page.keyboard.press('Control+z');
+      await settle(page);
       assert.doesNotMatch(await field(page).inputValue(), /org/);
       assert.equal(await choice(page, 'back').count(), 0);
+    });
+
+    await run('a link comes back after undo and redo of the search over it', async page => {
+      const url = 'https://example.invalid/clip.mp4';
+      await field(page).fill(url);
+      await field(page).selectText();
+      await page.keyboard.insertText('lesson');
+      await page.keyboard.press('Control+z');
+      assert.equal(await field(page).inputValue(), url);
+      await page.keyboard.press('Control+y');
+      assert.equal(await field(page).inputValue(), 'lesson');
+      await choice(page, 'job').first().click();
+      assert.equal(await field(page).inputValue(), url);
+    });
+
+    await run('a name whose download has just gone is not checked as a site', async page => {
+      const named = [...queue().jobs, job('notes', 'done', { title: 'notes.md' })];
+      await page.evaluate(value => window.fixture.publish(value), snapshot(named));
+      await field(page).fill('notes.md');
+      assert.equal(await selected(page).getAttribute('data-choice'), 'job');
+      await page.evaluate(value => window.fixture.publish(value), queue());
+      await choice(page, 'check').waitFor();
+      await page.keyboard.press('Enter');
+      await settle(page);
+      assert.deepEqual(await page.evaluate(() => window.fixture.probes), []);
+      await page.keyboard.press('ArrowDown');
+      await page.keyboard.press('Enter');
+      await page.locator('.probe-preview').waitFor();
     });
 
     await run('Ctrl+L and a returning focus never open the results', async page => {
