@@ -82,8 +82,7 @@ export async function toastActions(check) {
         await page.emulateMedia({ reducedMotion: 'reduce' });
         if (view === 'atlas') await page.locator('[data-control=atlas]').click();
         const toggle = page.locator('.group .twisty');
-        await toggle.click();
-        assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
+        assert.equal(await toggle.getAttribute('aria-expanded'), 'false', 'A playlist starts closed');
         await finish(page, playlist('done'));
         assert.equal(await page.locator('.toast button').count(), 2);
         await action(page, 'show').press('Space');

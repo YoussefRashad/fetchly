@@ -4,12 +4,12 @@
 
 Use a scratch profile and generated files. Follow mode is a temporary selection in the same window. The toolbar still opens the aggregate Dock. No media player, new IPC, permissions or persisted preference is required.
 
-1. Start three files and queue a fourth. In Pulse, Atlas and Library, open More actions with Shift+F10 and select Follow in Dock. Repeat with one item in a playlist. Entry must send no transfer command.
+1. Start three files and queue a fourth. In List and Grid, open More actions with Shift+F10 and select Follow in Dock. Repeat with one item in a playlist. Entry must send no transfer command.
 2. At 320 × 94 DIP check the selected transfer's speed. Inspect the compact view and its accessible names for private titles, URLs and paths. For a stream with unknown size, expect its type without a percentage. Compare a completed sibling with the selected item.
 3. Hover directly over Pause in compact mode. The window must stay compact. Expand and hover over Pause for two seconds. It must stay expanded. Use Space while another control changes state. Releasing Space must never reverse that change.
 4. Pause one download. Check that the next queued item can start. Resume the selected item, allow it to finish and check that the final state replaces the action and percentage. Remove a selected item and expect Transfer unavailable without a substitute.
 5. At 424 × 416 DIP check the name, stream, schedule, global speed limit and confirmation. Turn on Keep expanded, then Stop following. The list stays expanded. Open Fetchly restores the full view and, when still available, the originating More actions button.
-6. Reject a resize and simulate a lost speed reply followed by a failed read. Check that Library exposes recovery. Delay a browser offer and check that it takes priority over compact entry. Restart and confirm the full window opens without a remembered selection.
+6. Reject a resize and simulate a lost speed reply followed by a failed read. Check that the Downloads screen exposes recovery. Delay a browser offer and check that it takes priority over compact entry. Restart and confirm the full window opens without a remembered selection.
 7. Repeat in Arabic and English. On suitable hardware, check dragging between monitors with different scale factors, display removal, tray restore, keyboard focus and Narrator speech.
 
 ## Original Dock smoke test
@@ -45,7 +45,7 @@ node e2e/ui/pulse-atlas.mjs --case qa-settings
 
 - [ ] Delay a synthetic public YouTube response. Choose audio, cancel, and start another link. The next link starts with the saved preference. Return the old response late and confirm that only the new link opens Add. Test a ceiling above the reported maximum. The sheet shows Best available and waits for confirmation.
 - [ ] Simulate one unreadable tool. Opening Settings performs no version checks. Press Update and verify an incomplete result with no tool names. Other verified offers still work. Repair the fixture and press Update again.
-- [ ] In Pulse and Atlas, select part of an existing link and paste several lines. Verify original field content and selection on return. Check a repeat, a playlist already in the queue, an invalid line and two distinct queries on one host. Raw text is visible only when editing.
+- [ ] In List and Grid, select part of an existing link and paste several lines. Verify original field content and selection on return. Check a repeat, a playlist already in the queue, an invalid line and two distinct queries on one host. Raw text is visible only when editing.
 - [ ] Press Escape. The review parks safely. Resume, deselect a link, edit the same list, and confirm that the selection survives. Try 51 nonempty lines. The previous draft stays intact.
 - [ ] Prepare a playlist, deselect an item, close Add and prepare again after replacing another item at its original index. Only matching, available and previously selected entries remain checked.
 - [ ] While a probe is pending, send a synthetic browser offer. Check for one dialog, no stale probe result, a recoverable review and no silent addition. Double-click Add while the response is delayed. Only one request is sent.
@@ -58,13 +58,13 @@ node e2e/ui/pulse-atlas.mjs --case qa-settings
 
 ### Stress check with synthetic responses
 
-Run in English Pulse and Arabic Atlas at 720 × 480. Start with a typed draft, then paste 50 distinct links. Deselect lines 1, 13, 40 and 50, and park the review. Cycle through compact, expanded and full 15 times. Resume and try to apply a 51st link in Edit. After the error, cancel the edit and verify the same 46 selections.
+Run in English List and Arabic Grid at 720 × 480. Start with a typed draft, then paste 50 distinct links. Deselect lines 1, 13, 40 and 50, and park the review. Cycle through compact, expanded and full 15 times. Resume and try to apply a 51st link in Edit. After the error, cancel the edit and verify the same 46 selections.
 
 Hold each of ten probes open, stopping and resuming between attempts. Start an eleventh and resolve it first. Deliver the ten stale results in reverse order, alternating successes and rejections. Only the latest title should appear in Add. Escape and resume. Verify the initial draft, selection, 45 window transitions, 11 probes and zero Add requests. Keep all URLs and error details synthetic.
 
 ## Windows checks
 
-- [ ] Enter Dock from a scrolled Atlas queue with an expanded playlist. Check a single topmost window and a 320 × 94 content area. The compact view conceals titles.
+- [ ] Enter Dock from a scrolled Grid with an open playlist. Check a single topmost window and a 320 × 94 content area. The compact view conceals titles.
 - [ ] Hover, pin and use the keyboard. Verify the expanded 424 × 416 content area, control visibility, three rows and a stable pointer target. Test Escape and Open Fetchly. Verify the old view, scroll anchor, group expansion and focus.
 - [ ] Observe the speed wave, then disable motion and finish a synthetic job. Numeric speed and completion remain visible without continuous motion or duplicate sounds.
 - [ ] Change the speed preset. Cancel once, then confirm. Check the saved limit and an unrelated setting. Simulate a missing response and a failed read. Retry the read after returning to the main window.

@@ -1,40 +1,43 @@
-import { Fragment, useContext, useId, useState, type CSSProperties } from 'react';
-import type { Group, GroupVerb, Job, JobLive } from '../../../shared/types';
-import type { QueueError } from '../errors';
+import { Fragment, memo, useContext, useId, useState, type CSSProperties } from 'react';
+import type { GroupVerb } from '../../../shared/types';
 import { addedText, addedTitle, formatSpeed, groupView } from '../format';
 import { runQueueCommand } from '../queueCommand';
 import { groupImpact } from '../model/queueInteraction';
-import { groupStatusParts } from '../rows';
+import { groupStatusParts, sameGroupProps, type GroupProps } from '../rows';
 import { S } from '../strings';
 import { Icon } from './Icon';
 import { GroupCancelContext } from './groupCancelContext';
+import { FileMenu } from './FileMenu';
 import { JobRow } from './JobRow';
+import { LanguageContext } from './languageContext';
 
-interface Props {
-  group: Group;
-  /** every job of the group, for the head */
-  members: Job[];
-  /** the members that pass the current filter */
-  visible: Job[];
-  /** Playlist members use only local type tiles. */
-  gallery: boolean;
-  /** The snapshot's live map, passed on unchanged; a member's entry is live?.[job.id]. */
-  live: Record<string, JobLive> | undefined;
-  today: number;
-  onError(info: QueueError): void;
-}
-
-export function GroupRow({ group, members, visible, gallery, live, today, onError }: Props) {
-  const [open, setOpen] = useState(true);
+function GroupRowView({ group, members, visible, scope, gallery, live, today, onError }: GroupProps) {
+  const matching = scope !== '';
+  // Closed in the whole list and open among matches. Closing it holds for that filter and search only, so that it never
+  // hides what another one finds.
+  const [openInList, setOpenInList] = useState(false);
+  const [closedIn, setClosedIn] = useState('');
+  const open = matching ? closedIn !== scope : openInList;
+  const toggle = () => matching ? setClosedIn(open ? scope : '') : setOpenInList(!open);
+  const [menu, setMenu] = useState<HTMLButtonElement | null>(null);
+  useContext(LanguageContext);
   const id = useId();
   const nameId = `${id}-name`;
   const scopeId = `${id}-scope`;
-  const resumeId = `${id}-resume`;
-  const description = `${nameId} ${scopeId}`;
   const cancelGroup = useContext(GroupCancelContext);
   const view = groupView(members);
   const impact = groupImpact(members, visible, open);
   const speed = formatSpeed(view.speed);
+  // Commands reach the whole playlist. Say so when a filter hides some of it, and when a safety check holds an item back.
+  const waits = impact.interrupted > 0;
+  const description = matching || waits ? `${nameId} ${scopeId}` : nameId;
+  // The menu offers what the playlist can do now. When that changes, it closes instead of changing under the pointer.
+  const offers = [view.canPause, view.canResume, view.canRetry, view.unfinished, impact.eligible > 0, impact.interrupted > 0].join();
+  const [offered, setOffered] = useState(offers);
+  if (offered !== offers) {
+    setOffered(offers);
+    setMenu(null);
+  }
 
   async function act(verb: GroupVerb) {
     if (verb === 'cancel' && !window.confirm(S.confirmCancelGroup(group.title, impact))) return;
@@ -53,11 +56,11 @@ export function GroupRow({ group, members, visible, gallery, live, today, onErro
           type="button"
           className="twisty"
           data-action="toggle"
-          onClick={() => setOpen(!open)}
+          onClick={toggle}
           aria-expanded={open}
           aria-controls={open ? id : undefined}
           aria-label={group.title}
-          aria-describedby={scopeId}
+          aria-describedby={matching || waits ? scopeId : undefined}
         >
           {open ? <Icon name="chevronDown" /> : <Icon name="chevronEnd" />}
         </button>
@@ -82,57 +85,14 @@ export function GroupRow({ group, members, visible, gallery, live, today, onErro
           <bdi>{addedText(group.createdAt)}</bdi>
         </span>
         <span className="job-actions">
-          {view.canPause && (
-            <button
-              type="button"
-              className="icon-btn"
-              data-action="pause"
-              onClick={() => void act('pause')}
-              title={S.groupVerbs.pause}
-              aria-label={S.groupVerbs.pause}
-              aria-describedby={description}
-            >
-              <Icon name="pause" />
-            </button>
-          )}
-          {view.canResume && (
-            <button
-              type="button"
-              className="icon-btn"
-              data-action="resume"
-              disabled={impact.eligible === 0}
-              onClick={() => void act('resume')}
-              title={S.groupVerbs.resume}
-              aria-label={S.groupVerbs.resume}
-              aria-describedby={`${description} ${resumeId}`}
-            >
-              <Icon name="play" />
-            </button>
-          )}
-          {view.canRetry && (
-            <button
-              type="button"
-              className="icon-btn"
-              data-action="retry"
-              onClick={() => void act('retry')}
-              title={S.groupVerbs.retry}
-              aria-label={S.groupVerbs.retry}
-              aria-describedby={description}
-            >
-              <Icon name="retry" />
-            </button>
-          )}
-          <button
-            type="button"
-            className="icon-btn"
-            data-action="cancel"
-            disabled={impact.interrupted > 0}
-            onClick={() => void act('cancel')}
-            title={impact.interrupted > 0 ? S.status.waitingForCheck : view.unfinished ? S.groupVerbs.cancel : S.verbs.remove}
-            aria-label={view.unfinished ? S.groupVerbs.cancel : S.verbs.remove}
-            aria-describedby={impact.interrupted > 0 ? `${description} ${resumeId}` : description}
-          >
-            <Icon name="close" />
+          <button type="button" data-action="show" aria-expanded={open} aria-controls={open ? id : undefined}
+            aria-describedby={nameId} onClick={toggle}>
+            <Icon name={open ? 'chevronDown' : 'chevronEnd'} size={14} />
+            <span className="transfer-label">{open ? S.list.hide : S.list.show}</span>
+          </button>
+          <button type="button" className="icon-btn" data-action="more" aria-haspopup="menu" aria-expanded={menu !== null}
+            aria-label={S.moreActions} aria-describedby={description} onClick={event => setMenu(menu ? null : event.currentTarget)}>
+            <span aria-hidden="true">⋯</span>
           </button>
         </span>
         <div
@@ -147,10 +107,18 @@ export function GroupRow({ group, members, visible, gallery, live, today, onErro
           <i className="lane-fill" style={{ '--f': view.percent / 100 } as CSSProperties} />
         </div>
       </div>
-      <div className="group-scope">
-        <span id={scopeId}>{S.groupScope(impact)}</span>
-        {view.canResume && <span id={resumeId}>{S.resumeScope(impact)}</span>}
-      </div>
+      {(matching || waits) && <div className="group-scope" id={scopeId}>
+        {matching && <span>{S.groupScope(impact)}</span>}
+        {waits && <span>{S.resumeScope(impact)}</span>}
+      </div>}
+      {menu && <FileMenu anchor={menu} point={null} label={S.moreActions} onClose={() => setMenu(null)} actions={[
+        ...(view.canPause ? [{ id: 'pause', label: S.groupVerbs.pause, run: () => void act('pause') }] : []),
+        ...(view.canResume ? [{ id: 'resume', label: S.groupVerbs.resume, run: () => void act('resume'),
+          ...(impact.eligible === 0 && { blocked: S.resumeScope(impact) }) }] : []),
+        ...(view.canRetry ? [{ id: 'retry', label: S.groupVerbs.retry, run: () => void act('retry') }] : []),
+        { id: 'cancel', label: view.unfinished ? S.groupVerbs.cancel : S.verbs.remove, run: () => void act('cancel'),
+          ...(impact.interrupted > 0 && { blocked: S.status.waitingForCheck }) },
+      ]} />}
       {open && (
         <ul className="group-members" id={id}>
           {visible.map((job) => (
@@ -168,3 +136,6 @@ export function GroupRow({ group, members, visible, gallery, live, today, onErro
     </li>
   );
 }
+
+/** Renders again only when the group, one of its members or a live entry changes by value. */
+export const GroupRow = memo(GroupRowView, sameGroupProps);

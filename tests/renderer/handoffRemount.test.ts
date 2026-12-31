@@ -186,8 +186,13 @@ function makeApp(opts: { installScreen?: boolean; settingsOpen?: boolean; dialog
     get track(): PasteTrack {
       return track;
     },
-    /** The user types into the mounted bar. */
+    /** The user types into the mounted bar. Phase 2 of the one Downloads view: typing ends the running check. */
     type(text: string): void {
+      if (pastedProbe) {
+        track = pasteStarted(track);
+        pastedProbe = false;
+        bar.busy = false;
+      }
       draft = editDraft(draft, text);
     },
     /** The language changes. The new bar can submit, while the old one's probe keeps its callbacks. */
@@ -292,28 +297,26 @@ describe('a pasted probe\'s end and result count only while its start is the lat
     expect(app.dialog).toStrictEqual({ handoffId: null, url: LINK_3 });
   });
 
-  it('A settles after the remount and no newer paste started: it opens when no offer superseded it, as it does today', () => {
+  it('A settles after the remount and other text was typed: typing ended its check, so no dialog opens (before phase 2 A opened)', () => {
     const app = makeApp();
     const a = paste(app, LINK);
     app.remount();
     app.type(LINK_3); // typed into the new bar, not submitted
-    expect(app.pastedProbe).toBe(true); // the flag lives in App: a remount does not touch it
-    expect(a.settle()).toBe(true);
-    expect(app.dialog).toStrictEqual({ handoffId: null, url: LINK });
-    expect(app.pastedProbe).toBe(false); // A is still the latest start: its end applies
-    expect(app.bar).toBe(LINK_3); // A's submitted revision is stale
+    expect(app.pastedProbe).toBe(false);
+    expect(a.settle()).toBe(false);
+    expect(app.dialog).toBeNull();
+    expect(app.bar).toBe(LINK_3);
   });
 
-  it('keeps B through a remount even if A opens its dialog, then allows editing and submitting B', () => {
+  it('keeps B through a remount, drops A because B was typed over it, then allows editing and submitting B', () => {
     const app = makeApp();
     const a = paste(app, LINK);
     app.type(LINK_2);
     app.remount();
     expect(app.bar).toBe(LINK_2);
-    expect(a.settle()).toBe(true);
-    expect(app.dialog).toStrictEqual({ handoffId: null, url: LINK });
+    expect(a.settle()).toBe(false);
+    expect(app.dialog).toBeNull();
     expect(app.bar).toBe(LINK_2);
-    app.closeDialog(null);
     expect(paste(app, LINK_3).settle()).toBe(true);
     expect(app.bar).toBe('');
   });
@@ -549,7 +552,6 @@ describe('a pasted probe\'s end and result count only while its start is the lat
   it('the simulation itself refuses a second submit on a bar that is busy (the guard the remount escapes)', () => {
     const app = makeApp();
     const a = paste(app, LINK);
-    app.type(LINK_2);
     expect(app.submit()).toBeNull();
     app.remount();
     app.type(LINK_2);
@@ -726,8 +728,8 @@ function sourceOf(...parts: string[]): string {
 
 const IDENT = String.raw`[A-Za-z_$][\w$]*`;
 
-describe('UrlBar.tsx carries the probe token from its start to both completion calls (source check)', () => {
-  const src = sourceOf('components', 'UrlBar.tsx');
+describe('Omnibox.tsx carries the probe token from its start to both completion calls (source check)', () => {
+  const src = sourceOf('components', 'Omnibox.tsx');
   const start = new RegExp(String.raw`\b(?:const|let)\s+(${IDENT})\s*=\s*onProbeStart\(\s*\)\s*;`, 'u').exec(src);
   const token = start?.[1] ?? '';
   const probeAt = src.indexOf('window.fetchly.probe(');
@@ -805,11 +807,11 @@ describe('App.tsx applies a probe\'s end and result only for the latest start (s
     expect(body).toContain("return onPastedProbe(model.current, pasteTrack.current, token) === 'open';");
   });
 
-  it('hands all three to UrlBar, and the tokenless onProbing is gone', () => {
-    const el = /<UrlBar\b[\s\S]*?\/>/u.exec(body)?.[0] ?? '';
-    expect(el, '<UrlBar ... />').not.toBe('');
+  it('hands all three to the one field, and the tokenless onProbing is gone', () => {
+    const el = /<Omnibox\b[\s\S]*?\/>/u.exec(body)?.[0] ?? '';
+    expect(el, '<Omnibox ... />').not.toBe('');
     expect(el).not.toMatch(/\bkey=/u);
-    for (const prop of ['onProbeStart', 'onProbeEnd', 'onProbed']) expect(new RegExp(String.raw`\b${prop}=\{`, 'u').test(el), `<UrlBar ${prop}={...}>`).toBe(true);
+    for (const prop of ['onProbeStart', 'onProbeEnd', 'onProbed']) expect(new RegExp(String.raw`\b${prop}=\{`, 'u').test(el), `<Omnibox ${prop}={...}>`).toBe(true);
     expect(/\bonProbing\b/u.test(body), 'a leftover onProbing').toBe(false);
   });
 });

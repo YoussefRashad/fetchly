@@ -737,7 +737,7 @@ describe('components (derived, 4.2 to 4.4 and section 3): the DOM the style shee
     });
 
     it('keeps the list <ul className="jobs"> (the style sheet isolates it)', () => {
-      expect(jobList()).toContain('<ul className="jobs">');
+      expect(jobList()).toContain('<ul className="jobs"');
     });
   });
 
@@ -779,7 +779,7 @@ describe('components (derived, 4.2 to 4.4 and section 3): the DOM the style shee
   describe('no component has a return-type annotation and none names JSX.Element (C1 plan 5.4)', () => {
     it.each([
       ['JobRow.tsx', 'JobRowView'],
-      ['GroupRow.tsx', 'GroupRow'],
+      ['GroupRow.tsx', 'GroupRowView'],
       ['JobList.tsx', 'JobList'],
       ['Lanes.tsx', 'Lanes'],
     ])('%s: function %s has no return type, and the file never writes JSX.Element', (name, fn) => {

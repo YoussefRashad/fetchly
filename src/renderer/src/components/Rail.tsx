@@ -53,6 +53,7 @@ export function QueueFilters({ children, filter, counts, onFilter }: FilterProps
               key={f}
               type="button"
               className="rail-item"
+              data-filter={f}
               aria-pressed={f === filter}
               aria-label={S.filters[f]}
               title={f === 'downloading' ? S.downloadingFilterHint : S.filters[f]}

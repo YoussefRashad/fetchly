@@ -99,9 +99,10 @@ export function laneTexts(row: LaneRow): LaneTexts {
   }
 }
 
-/** The parts of a playlist head's status: its percent, then the skipped count when it is above 0. */
+/** The parts of a playlist head's status: its percent, then the failed and skipped counts that are above 0. */
 export function groupStatusParts(view: GroupView): string[] {
   const parts = [`${view.percent}%`];
+  if (view.failed > 0) parts.push(S.list.failed(view.failed));
   if (view.skipped > 0) parts.push(S.group.skipped(view.skipped));
   return parts;
 }
@@ -124,4 +125,32 @@ export interface RowProps {
 /** Compare the resolved image, so changing one session entry only invalidates rows using that image. */
 export function sameRowProps(a: RowProps, b: RowProps): boolean {
   return a.thumbSrc === b.thumbSrc && a.today === b.today && a.onError === b.onError && sameRow(a.job, b.job, a.live, b.live);
+}
+
+export interface GroupProps {
+  group: Group;
+  /** Every job of the playlist, for its head. */
+  members: Job[];
+  /** The members that pass the filter and the search. */
+  visible: Job[];
+  /** The filter and the search that picked the members, so they show at once. Empty for the whole list. */
+  scope: string;
+  /** Playlist members use only local type tiles. */
+  gallery: boolean;
+  /** The snapshot's live map, passed on unchanged; a member's entry is live?.[job.id]. */
+  live: Record<string, JobLive> | undefined;
+  today: number;
+  onError(info: QueueError): void;
+}
+
+/** Whether a playlist would look the same. Every snapshot brings new objects, so members compare by value, as rows do. */
+export function sameGroupProps(a: GroupProps, b: GroupProps): boolean {
+  return a.scope === b.scope && a.gallery === b.gallery && a.today === b.today && a.onError === b.onError
+    && a.group.id === b.group.id && a.group.title === b.group.title && a.group.createdAt === b.group.createdAt
+    && a.members.length === b.members.length && a.visible.length === b.visible.length
+    && a.visible.every((job, i) => job.id === b.visible[i]?.id)
+    && a.members.every((job, i) => {
+      const next = b.members[i];
+      return next !== undefined && sameRow(job, next, a.live?.[job.id], b.live?.[next.id]);
+    });
 }

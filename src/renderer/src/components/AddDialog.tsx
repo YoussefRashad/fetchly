@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { channelSource, isChannelId } from '../../../shared/channel';
-import type { AddRequest, Job, ProbeResult, Quality, Settings } from '../../../shared/types';
+import type { AddRequest, Group, Job, ProbeResult, Quality, Settings } from '../../../shared/types';
 import { errorText } from '../errors';
 import { formatBytes } from '../format';
 import { type PriorFolder, choiceReady, unsupportedFolder, editFolder, initialFolder, receiveFolder, resetFolder } from '../model/folderChoice';
@@ -9,6 +9,7 @@ import { classifyAdd, type Outcome } from '../model/pasteBatch';
 import { browserSource, type PlaylistChoices } from '../model/smartPaste';
 import { maxVideos, playlistId, playlistLink, syncReview } from '../model/playlistSync';
 import { SavePlaylist, savedPlaylists } from './PlaylistSync';
+import { knownIds } from '../model/addedDownload';
 import { S } from '../strings';
 import { decodeQuality, encodeQuality, parseLangs, qualityOptions } from './quality';
 import { Thumb } from './Thumb';
@@ -44,7 +45,8 @@ export interface BatchDialog {
 }
 
 interface Props {
-  jobs: readonly Job[];
+  jobs: Job[];
+  groups: Group[];
   waiting: string | null;
   toolsStarting: boolean;
   batch?: BatchDialog;
@@ -58,7 +60,8 @@ interface Props {
   settings: Settings;
   /** The add succeeded (called just before onClose): App remembers the probe's thumbnail for the toast. */
   onClip?(): void;
-  onAdded(): void;
+  /** `known` holds what the queue held just before the add. */
+  onAdded(known: ReadonlySet<string>): void;
   onClose(): void;
 }
 
@@ -68,7 +71,7 @@ interface Props {
  */
 const ADD_RETURN_FOCUS: readonly string[] = ['.dialog.drawer h2', 'header.urlbar input'];
 
-export function AddDialog({ jobs, waiting, toolsStarting, requestedQuality, url, probe, handoffId, settings, onClip, onAdded, onClose, batch, retry, onUncertain }: Props) {
+export function AddDialog({ jobs, groups, waiting, toolsStarting, requestedQuality, url, probe, handoffId, settings, onClip, onAdded, onClose, batch, retry, onUncertain }: Props) {
   const root = useRef<HTMLDivElement>(null);
   const submitting = useRef(false);
   // Esc calls close(), so on a hand-off sheet it tells main exactly as the Close button does.
@@ -236,6 +239,7 @@ export function AddDialog({ jobs, waiting, toolsStarting, requestedQuality, url,
       selectedIndexes: probe.kind === 'playlist' ? [...selected].sort((a, b) => a - b) : null,
       handoffId,
     };
+    const known = knownIds({ jobs, groups });
     let res;
     try {
       res = await window.fetchly.add(request);
@@ -251,7 +255,7 @@ export function AddDialog({ jobs, waiting, toolsStarting, requestedQuality, url,
       if (batch) batch.finish(outcome, { dir, mode });
       else onUncertain(request);
     } else if (res?.ok) {
-      onAdded();
+      onAdded(known);
       onClose();
       batch?.finish('added');
     } else {

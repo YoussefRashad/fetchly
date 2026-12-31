@@ -1,6 +1,6 @@
 import { FollowContext } from './followContext';
 import { canFollow } from '../model/followTransfer';
-import { LibraryContext, MediaContext } from './MediaDialog';
+import { MediaContext } from './MediaDialog';
 import { canPlay } from '../../../shared/playable';
 import { canEdit } from '../model/mediaTools';
 import { Fragment, memo, useContext, useEffect, useId, useReducer, useRef, useState, type RefObject } from 'react';
@@ -15,7 +15,7 @@ import { laneModel } from '../model/lanes';
 import { runQueueCommand } from '../queueCommand';
 import { sameRowProps } from '../rows';
 import { S } from '../strings';
-import { nameParts, splitName } from '../model/presentation';
+import { nameParts } from '../model/presentation';
 import { RequestDeleteContext } from './DeleteFileDialog';
 import { LanguageContext, WaitingUntilContext } from './languageContext';
 import { MotionContext } from './motionContext';
@@ -85,7 +85,6 @@ function SizeCell({ job }: { job: Job }) {
 function JobRowView({ job, live, onError, thumbSrc }: Props) {
   const name = job.fileName ?? (job.index !== null && job.baseName ? job.baseName : job.title);
   const [stem, suffix] = nameParts(name);
-  const extension = splitName(name)[1];
   const canOpen = job.state === 'done' && job.fileName !== null;
   const view = laneView(laneModel(job, live), job);
   useContext(LanguageContext);
@@ -93,8 +92,6 @@ function JobRowView({ job, live, onError, thumbSrc }: Props) {
   const waitLabel = waiting && job.state === 'queued' ? S.destination.waiting + ' ' + waiting : null;
   const follow = useContext(FollowContext);
   const edit = useContext(MediaContext);
-  const library = useContext(LibraryContext);
-  const badge = library && /^\.[a-z0-9]{2,4}$/iu.test(extension) ? extension.slice(1).toUpperCase() : '';
   const requestDelete = useContext(RequestDeleteContext);
   const { motion, reduced } = useContext(MotionContext);
   const quality = qualityLabel(job);
@@ -214,8 +211,7 @@ function JobRowView({ job, live, onError, thumbSrc }: Props) {
       }}>
       {thumbSrc !== undefined && <GalleryTile job={job} src={thumbSrc} />}
       <div className="job-main" ref={mainRef}>
-        {badge ? <span aria-hidden="true" className="job-kind library-type" data-kind={badge}>{badge}</span> :
-          <Icon name={kindIcon(job)} className="job-kind" />}
+        <Icon name={kindIcon(job)} className="job-kind" />
         <span className="job-name" title={name} tabIndex={0}>
           <bdi dir="auto" className="job-name-text" id={nameId}>
             <span className="name-stem">{stem}</span>{suffix && <bdi dir="ltr" className="name-suffix">{suffix}</bdi>}
@@ -242,12 +238,6 @@ function JobRowView({ job, live, onError, thumbSrc }: Props) {
           <bdi>{addedText(job.createdAt)}</bdi>
         </span>
         <span className="job-actions">
-          {library && canEdit(job) && <>
-            <button type="button" className="library-video" aria-describedby={nameId}
-              onClick={() => edit({ mode: 'clip', jobId: job.id })}>{S.mediaTools.local}</button>
-            <button type="button" className="library-video" aria-describedby={nameId}
-              onClick={() => edit({ mode: 'convert', jobId: job.id })}>{S.mediaTools.convert}</button>
-          </>}
           <button type="button" className="icon-btn" data-action="openFolder" aria-describedby={nameId} onClick={() => void open('folder')} data-hint={S.actionHints.openFolder} aria-label={S.openFolder}>
             <Icon name="folder" />
           </button>

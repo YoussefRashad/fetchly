@@ -29,11 +29,6 @@ export function rangeIssue(start: number | null, end: number | null, duration: n
   return null;
 }
 
-export function libraryJobs(jobs: Job[], query: string) {
-  const key = query.trim().toLowerCase();
-  return key ? jobs.filter(job => (job.title + '\n' + (job.fileName ?? '')).toLowerCase().includes(key)) : jobs;
-}
-
 export function copyChange(original: number | undefined, bytes: number) {
   if (!original || original === bytes) return null;
   const direction = bytes < original ? 'smaller' : 'larger';

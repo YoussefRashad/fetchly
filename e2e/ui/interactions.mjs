@@ -1,6 +1,6 @@
 /* global window, document, NodeFilter, requestAnimationFrame */
 import assert from 'node:assert/strict';
-import { group, job, snapshot } from './synthetic.mjs';
+import { group, groupAction, job, snapshot } from './synthetic.mjs';
 
 const labels = {
   en: {
@@ -37,6 +37,10 @@ async function switchLanguage(page, language) {
 
 async function probeRace(page, language, outcome) {
   const input = link(page);
+  await page.evaluate(() => {
+    window.fixture.stopped = [];
+    window.fetchly.cancelProbe = async id => { window.fixture.stopped.push(id); return { ok: true, value: null }; };
+  });
   await input.fill(A);
   await input.press('Enter');
   assert.ok(await submit(page).isDisabled());
@@ -56,7 +60,10 @@ async function probeRace(page, language, outcome) {
   });
   await render(page);
   assert.deepEqual(await page.evaluate(() => window.fixture.probes), [A]);
-  if (['success', 'language', 'unchanged', 'edited back'].includes(outcome)) {
+  // Typing ends the check of the old link. It used to go on and open its window over the new text.
+  const typed = outcome !== 'unchanged' && outcome !== 'current rejection';
+  assert.equal(await page.evaluate(() => window.fixture.stopped.length), typed ? 1 : 0);
+  if (outcome === 'unchanged') {
     const dialog = page.getByRole('dialog');
     await dialog.getByText(media.title).waitFor();
     assert.deepEqual(await page.evaluate(() => window.fixture.adds), []);
@@ -109,7 +116,8 @@ async function confirmCancel(page, target, accept) {
   return message;
 }
 
-const confirmGroup = (page, names, accept) => confirmCancel(page, button(page, names.cancelGroup), accept);
+const more = page => page.locator('.group-head [data-action=more]');
+const confirmGroup = async (page, accept) => confirmCancel(page, await groupAction(page, 'cancel'), accept);
 
 async function cancelRow(page, selected, name, language) {
   const row = page.locator('[data-queue-id="' + selected.id + '"]');
@@ -148,8 +156,9 @@ async function cancelScope(page, language, collapsed) {
   if (collapsed) await button(page, group.title).click();
   const shown = collapsed ? 0 : 1;
   assert.equal(await page.locator('.group-members .job').count(), shown);
-  await verifyDescriptions(button(page, names.cancelGroup), group.title);
-  const message = await confirmGroup(page, names, false);
+  await verifyDescriptions(more(page), group.title);
+  assert.equal(await (await groupAction(page, 'cancel')).innerText(), names.cancelGroup);
+  const message = await confirmGroup(page, false);
   assert.deepEqual(await commands(page), [], 'Back must send no commands');
   assert.ok(message.includes(group.title));
   const expected = language === 'en'
@@ -159,30 +168,31 @@ async function cancelScope(page, language, collapsed) {
       'ستبقى الملفات المكتملة', 'قد تُحذف الملفات الجزئية لعناصر عددها 2', 'التنزيلات الفاشلة', 'المخفي منها 2'];
   for (const part of expected) assert.ok(message.includes(part), 'Missing playlist impact: ' + part);
   await respond(page, 'fail');
-  await confirmGroup(page, names, true);
+  await confirmGroup(page, true);
   assert.deepEqual(await commands(page), [['group', group.id, 'cancel']]);
   assert.match(await page.locator('.banners').innerText(), names.blocked);
-  assert.ok(await button(page, names.cancelGroup).isEnabled());
+  assert.ok(await focused(more(page)));
   await publish(page, [playlist[3]]);
   assert.equal(await page.locator('.empty-filter button').count(), 1, 'Reflect the actual snapshot after a failed stop');
 }
 
 async function resumeScope(page, names) {
-  const resume = button(page, names.resumeGroup);
+  const resume = await groupAction(page, 'resume');
   const text = page.locator('.group-scope');
-  assert.ok(await resume.isEnabled());
+  assert.equal(await resume.innerText(), names.resumeGroup);
+  assert.equal(await resume.getAttribute('aria-disabled'), null);
   assert.deepEqual((await text.innerText()).match(/\d+/g).slice(-2), ['1', '1']);
   await resume.press('Enter');
   assert.deepEqual(await commands(page), [['group', group.id, 'resume']]);
   await publish(page, [{ ...playlist[3], interrupted: true }]);
-  assert.ok(await resume.isDisabled());
+  assert.equal(await (await groupAction(page, 'resume')).getAttribute('aria-disabled'), 'true');
   assert.deepEqual((await text.innerText()).match(/\d+/g).slice(-2), ['0', '1']);
 }
 
 async function failedAction(page, names, action, outcome) {
-  const target = button(page, names[action]);
+  const target = action === 'cancelGroup' ? more(page) : button(page, names[action]);
   await respond(page, outcome);
-  if (action === 'cancelGroup') await confirmGroup(page, names, true);
+  if (action === 'cancelGroup') await confirmGroup(page, true);
   else await target.press('Enter');
   await render(page);
   const expected = action === 'cancelGroup' ? ['group', group.id, 'cancel']
@@ -242,7 +252,7 @@ async function focusChecks(check, names) {
   await check('merge displaces pause', [active], async page => {
     await pause(page).focus();
     await publish(page, [job('first', 'merging')]);
-    assert.ok(await focused(button(page, names.openFolder)), 'Automatic merge should select a safe action');
+    assert.ok(await focused(page.locator('.job [data-action=more]')), 'Automatic merge should select a safe action');
     assert.deepEqual(await commands(page), []);
   });
   for (const automatic of [true, false]) {
@@ -260,7 +270,8 @@ async function focusChecks(check, names) {
       await button(page, names.downloading).click();
       await button(page, names.pause).nth(index).press('Enter');
       await publish(page, index === 0 ? [paused, second] : [active, job('second', 'paused')]);
-      assert.ok(await focused(button(page, names.pause)), 'Move to the same action in the remaining row');
+      // It used to go to Pause on the other download, so a second Enter paused that one too.
+      assert.ok(await focused(page.locator('.job [data-action=more]')), 'Move to a safe control of the remaining row');
     });
   }
   for (const destination of ['link', 'dialog', 'new action']) {
@@ -287,22 +298,18 @@ async function retryFailed(page) {
   const all = page.locator('[data-action="retryFailed"]');
   await publish(page, rows);
   assert.equal(await all.count(), 0, 'offered only where failed downloads are listed');
-  await page.locator('.group-head [data-action="retry"]').click();
+  await (await groupAction(page, 'retry')).click();
   assert.deepEqual(await commands(page), [['group', group.id, 'retry']]);
-  for (const library of [false, true]) {
-    const filter = '[aria-pressed]:has(.icon)';
-    if (library) await page.locator('[data-control="library"]').click();
-    await page.locator(library ? '.library aside nav button' : '.rail-filters ' + filter).last().click();
-    const before = (await commands(page)).length;
-    await respond(page, 'holdRetry');
-    await all.evaluate(button => { button.click(); button.click(); });
-    await page.waitForFunction(count => window.fixture.commands.length >= count, before + 1);
-    assert.equal(await all.isDisabled(), true);
-    assert.deepEqual((await commands(page)).slice(before), [['retryFailed']]);
-    await page.evaluate(() => window.fixture.settle('ok'));
-    await respond(page, 'ok');
-    await page.waitForFunction(() => document.querySelector('[data-action="retryFailed"]')?.disabled === false);
-  }
+  await page.locator('.rail-filters button').last().click();
+  const before = (await commands(page)).length;
+  await respond(page, 'holdRetry');
+  await all.evaluate(button => { button.click(); button.click(); });
+  await page.waitForFunction(count => window.fixture.commands.length >= count, before + 1);
+  assert.equal(await all.isDisabled(), true);
+  assert.deepEqual((await commands(page)).slice(before), [['retryFailed']]);
+  await page.evaluate(() => window.fixture.settle('ok'));
+  await respond(page, 'ok');
+  await page.waitForFunction(() => document.querySelector('[data-action="retryFailed"]')?.disabled === false);
   await publish(page, rows.filter(row => row.state !== 'failed'));
   assert.equal(await all.count(), 0);
 }
@@ -347,7 +354,10 @@ export async function interactions(test) {
       const duplicate = { ...report, id: 'copy', fileName: 'Report (2).pdf' };
       await inView('cancel duplicate file', [report, duplicate], page => cancelRow(page, duplicate, duplicate.fileName, language));
       const member = { ...playlist[3], title: 'Lesson', baseName: '04 - Lesson' };
-      await inView('cancel numbered member', [...playlist.slice(0, 3), member], page => cancelRow(page, member, member.baseName, language));
+      await inView('cancel numbered member', [...playlist.slice(0, 3), member], async page => {
+        await page.locator('.group [data-action=show]').click();
+        await cancelRow(page, member, member.baseName, language);
+      });
       for (const collapsed of [false, true]) {
         await inView('filtered cancel ' + (collapsed ? 'collapsed' : 'expanded'), playlist, page => cancelScope(page, language, collapsed));
       }
@@ -355,7 +365,7 @@ export async function interactions(test) {
         page => resumeScope(page, names));
       await inView('cancelGroup reject', playlist, page => failedAction(page, names, 'cancelGroup', 'reject'));
       await inView('last playlist removed', playlist, async page => {
-        await confirmGroup(page, names, true);
+        await confirmGroup(page, true);
         assert.deepEqual(await commands(page), [['group', group.id, 'cancel']]);
         await publish(page, []);
         assert.ok(await focused(link(page)), 'Removing the last playlist returns to the URL field');

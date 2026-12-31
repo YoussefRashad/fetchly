@@ -25,14 +25,14 @@ describe('Command palette', () => {
   });
   const event = { code: 'KeyK', key: 'k', ctrlKey: true, altKey: false, metaKey: false, shiftKey: false,
     repeat: false, isComposing: false, defaultPrevented: false };
-  it('preserves Ctrl+K in Library, supports Arabic layout, and accepts Ctrl+Shift+K anywhere', () => {
-    expect(isCommandKey({ ...event, key: 'j' }, false)).toBe(false);
-    expect(isCommandKey(event, true)).toBe(false);
-    expect(isCommandKey({ ...event, key: 'ن' }, false)).toBe(true);
-    expect(isCommandKey({ ...event, shiftKey: true }, true)).toBe(true);
+  it('accepts Ctrl+K and Ctrl+Shift+K in every view, Library included, also on an Arabic layout', () => {
+    expect(isCommandKey({ ...event, key: 'j' })).toBe(false);
+    expect(isCommandKey(event)).toBe(true);
+    expect(isCommandKey({ ...event, key: 'ن' })).toBe(true);
+    expect(isCommandKey({ ...event, shiftKey: true })).toBe(true);
   });
   it.each([{ ctrlKey: false }, { altKey: true }, { metaKey: true }, { isComposing: true },
     { repeat: true }, { defaultPrevented: true }, { code: 'KeyL', key: 'l' }])('ignores %j', flags => {
-    expect(isCommandKey({ ...event, ...flags }, false)).toBe(false);
+    expect(isCommandKey({ ...event, ...flags })).toBe(false);
   });
 });

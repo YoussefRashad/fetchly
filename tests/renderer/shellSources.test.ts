@@ -131,8 +131,8 @@ const TABLE: readonly Spec[] = [
     has: ['role="alert"', 'role="status"', 'persistent', 'banner-', 'bannerIcon', 'S.openSettings'],
   },
   {
-    file: SRC + 'components/UrlBar.tsx',
-    has: ['className="urlbar"', 'type="submit"', 'isFocusLinkKey', 'aria-keyshortcuts="Control+L"', 'shortcutEnabled'],
+    file: SRC + 'components/Omnibox.tsx',
+    has: ['className="urlbar"', 'type="submit"', 'isFocusLinkKey', 'aria-keyshortcuts="Control+K Control+L"', 'shortcutEnabled'],
     hasNot: ['onOpenSettings', 'S.settings'],
   },
   {
@@ -200,9 +200,10 @@ describe('components/Banners.tsx (6.8): the first <span is the text', () => {
   });
 });
 
-describe('components/JobList.tsx (6.8): the props stay frozen', () => {
-  it('names exactly snapshot, filter and onError in interface Props', () => {
-    expect([...propNames(SRC + 'components/JobList.tsx')].sort()).toEqual(['filter', 'onError', 'snapshot']);
+describe('components/JobList.tsx (6.8): its props', () => {
+  it('names exactly what the list shows, what it must not hide and where the focus and its two buttons lead', () => {
+    expect([...propNames(SRC + 'components/JobList.tsx')].sort())
+      .toEqual(['failed', 'filter', 'onConnect', 'onError', 'onLeave', 'onShowFailed', 'search', 'shown', 'snapshot']);
   });
 });
 
@@ -304,7 +305,7 @@ describe('styles.css (beyond 6.8: 4.8 and section 5): the pause rule, the rail a
     expect(styles).toContain('.rail-filters { flex-wrap: wrap;');
   });
 
-  it('hides only the Ctrl+L hint at narrow widths and retains filter text', () => {
+  it('hides only the Ctrl+K hint at narrow widths and retains filter text', () => {
     const styles = css();
     const narrow = mediaBlocks(styles).find((block) => block.query === '(width < 900px)');
     expect(narrow?.body).toContain('.urlbar kbd { display: none; }');
@@ -552,19 +553,20 @@ describe('components/Banners.tsx (beyond 6.8: 4.5)', () => {
   });
 });
 
-describe('components/UrlBar.tsx (beyond 6.8: 4.4)', () => {
-  const source = (): string => code(SRC + 'components/UrlBar.tsx');
+describe('components/Omnibox.tsx (beyond 6.8: 4.4)', () => {
+  const source = (): string => code(SRC + 'components/Omnibox.tsx');
 
-  it.each(['<kbd', 'Ctrl+L</kbd>', "window.addEventListener('keydown'", "window.removeEventListener('keydown'", 'defaultPrevented', 'preventDefault()', '.select()', '.focus()', 'autoFocus', 'className="error"'])('contains %s', (needle) => {
+  it.each(['<kbd', 'Ctrl+K</kbd>', "window.addEventListener('keydown'", "window.removeEventListener('keydown'", 'defaultPrevented', 'preventDefault()', '.select()', '.focus()', 'autoFocus', 'className="error"'])('contains %s', (needle) => {
     expect(source()).toContain(needle);
   });
 
   it('takes the App-owned draft, probe callbacks and separate single and batch inspection state', () => {
-    expect(propNames(SRC + 'components/UrlBar.tsx').sort()).toEqual([
-      'defaultQuality', 'draft', 'held', 'inspectQueue', 'inspection', 'onProbeEnd', 'onProbeStart', 'onProbed', 'onReview',
-      'pasteIssue', 'resumeReview', 'reviewRevision', 'setDraft', 'shortcutEnabled', 'single', 'uncertainUrl',
+    expect(propNames(SRC + 'components/Omnibox.tsx').sort()).toEqual([
+      'commands', 'defaultQuality', 'draft', 'held', 'inspectQueue', 'inspection', 'onProbeEnd', 'onProbeStart', 'onProbed',
+      'onRequestDone', 'onReveal', 'onReview', 'onSearch', 'pasteIssue', 'request', 'resumeReview', 'reviewRevision', 'setDraft',
+      'shortcutEnabled', 'single', 'snapshot', 'stopCheck', 'uncertainUrl',
     ]);
-    expect(code(SRC + 'App.tsx')).toMatch(/<UrlBar\b[^>]*draft=\{draft\}[^>]*setDraft=\{setDraft\}/);
+    expect(code(SRC + 'App.tsx')).toMatch(/<Omnibox\b[^>]*draft=\{draft\}[^>]*setDraft=\{setDraft\}/);
   });
 
   it('hides the key hint from the accessible name: the kbd is aria-hidden', () => {
@@ -587,7 +589,7 @@ describe('components/UrlBar.tsx (beyond 6.8: 4.4)', () => {
 describe('components/JobList.tsx (beyond 6.8: 4.6)', () => {
   const source = (): string => code(SRC + 'components/JobList.tsx');
 
-  it.each(['useContext', 'empty-filter', 'className="ghost"', '<p>{S.emptyHint}</p>', '<p>{S.emptyFilter}</p>'])('contains %s', (needle) => {
+  it.each(['useContext', 'empty-filter', 'className="ghost"', '<p>{S.emptyHint}</p>', ': S.emptyFilter}</p>'])('contains %s', (needle) => {
     expect(source()).toContain(needle);
   });
 
@@ -669,15 +671,15 @@ describe('App.tsx (beyond 6.8: 4.1, 4.4 and section 5)', () => {
     expect(source()).toMatch(/document\.documentElement[\s\S]{0,200}data-hidden|data-hidden[\s\S]{0,200}document\.documentElement/);
   });
 
-  it('draws Rail, SummaryStrip, Banners and UrlBar, and no filter bar of its own', () => {
-    for (const element of ['<Rail', '<SummaryStrip', '<Banners', '<UrlBar']) expect(source(), element).toContain(element);
+  it('draws Rail, SummaryStrip, Banners and the one field, and no filter bar of its own', () => {
+    for (const element of ['<Rail', '<SummaryStrip', '<Banners', '<Omnibox']) expect(source(), element).toContain(element);
     expect(source()).not.toContain('FILTERS');
   });
 
   it('keeps main as the list\'s only scroll container, inside the frame, after the strip', () => {
     const text = source();
     const rail = text.indexOf('<Rail');
-    const bar = text.indexOf('<UrlBar');
+    const bar = text.indexOf('<Omnibox');
     const strip = text.indexOf('<SummaryStrip');
     const banners = text.indexOf('<Banners');
     const main = text.indexOf('<main');

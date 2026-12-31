@@ -2,8 +2,7 @@ import type { MediaFailure, MediaHeight } from '../../shared/mediaTasks';
 import { fsi } from '../../shared/i18n';
 
 export const mediaEN = {
-  library: 'Library', all: 'All downloads', search: 'Search downloads', tools: 'Media tools',
-  add: 'Add links', resume: 'Resume review', remote: 'Clip from link', local: 'Clip a copy',
+  resume: 'Resume review', remote: 'Clip from link', local: 'Clip a copy',
   convert: 'Convert video', find: 'Find media', scan: 'Scan page',
   direct: 'Paste a direct MP4 link', page: 'Paste a public page link',
   remoteHint: 'Use a public MP4 link that supports partial downloads. If the full file is required, Fetchly stops.',
@@ -40,8 +39,7 @@ export const mediaEN = {
   } satisfies Record<MediaFailure, string>,
 };
 export const mediaAR: typeof mediaEN = {
-  library: 'المكتبة', all: 'كل التنزيلات', search: 'ابحث في التنزيلات', tools: 'أدوات الوسائط',
-  add: 'إضافة روابط', resume: 'متابعة المراجعة', remote: 'قص من رابط', local: 'قص نسخة',
+  resume: 'متابعة المراجعة', remote: 'قص من رابط', local: 'قص نسخة',
   convert: 'تحويل فيديو', find: 'البحث عن وسائط', scan: 'فحص الصفحة',
   direct: 'الصق رابط MP4 مباشرًا', page: 'الصق رابط صفحة عامة',
   remoteHint: 'استخدم رابط MP4 عامًا يدعم التنزيل الجزئي. يتوقف Fetchly إذا تطلّب المصدر تنزيل الملف كاملًا.',

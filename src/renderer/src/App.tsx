@@ -19,7 +19,6 @@ import { GroupCancelContext } from './components/groupCancelContext';
 import { InstallScreen } from './components/InstallScreen';
 import { MediaContext, MediaDialog } from './components/MediaDialog';
 import type { ToolTarget } from './model/mediaTools';
-import { Library } from './components/Library';
 import { JobList } from './components/JobList';
 import { GalleryContext } from './components/galleryContext';
 import { MotionContext } from './components/motionContext';
@@ -32,11 +31,13 @@ import { clockText } from './model/settingsDraft';
 import { LanguageContext, WaitingUntilContext } from './components/languageContext';
 import { SettingsDialog } from './components/SettingsDialog';
 import { ShowAllContext } from './components/showAllContext';
+import { ChangeAll } from './components/ChangeAll';
 import { ActionHint } from './components/ActionHint';
 import { SummaryStrip } from './components/SummaryStrip';
 import { Toasts } from './components/Toasts';
-import { useToastActions } from './useToastActions';
-import { UrlBar } from './components/UrlBar';
+import { toastActions } from './toastActions';
+import { useQueueReveal, type Destination } from './useQueueReveal';
+import { Omnibox, type FieldRequest } from './components/Omnibox';
 import { noticeText, type Notice, type QueueError } from './errors';
 import { filterCounts, type Filter } from './format';
 import { isDocumentHidden, sectionForOpens } from './frame';
@@ -72,19 +73,24 @@ import {
   unmarkCancel,
   type ToastState,
 } from './model/toasts';
-import { PlaylistGroups, savedPlaylists } from './components/PlaylistSync';
-import { CommandPalette } from './components/CommandPalette';
+import { PlaylistGroups, hasSavedPlaylists } from './components/PlaylistSync';
 import { queueCommands } from './components/queueCommands';
 import { isCommandKey } from './model/commandPalette';
 import { canEdit } from './model/mediaTools';
+import { Icon } from './components/Icon';
+import { searchItems } from './model/queueSearch';
+import { addedDownloads, type Added } from './model/addedDownload';
+import { listItems } from './rows';
 import { DownloadInsights, useDownloadInsights } from './components/DownloadInsights';
 import { S, setLanguage } from './strings';
 
 type Adding = { quality?: Quality; url: string; probe: ProbeResult; handoffId: string | null; batchId?: string; retry?: AddRequest };
 
+/** How long to look for a download that was just added. */
+const ADDED_WAIT_MS = 5000;
+
 export function App() {
   const [view, setView] = useState<View>(defaults.view);
-  const [library, setLibrary] = useState(false);
   const [editor, setEditor] = useState<ToolTarget | null>(null);
   const [motion, setMotion] = useState(defaults.motion);
   const [osReduced, setOsReduced] = useState(() => window.matchMedia('(prefers-reduced-motion: reduce)').matches);
@@ -103,7 +109,6 @@ export function App() {
   }, []);
 
   function switchView(next: View) {
-    setLibrary(false);
     if (next === view) return;
     anchor.current = queueAnchor();
     setView(next);
@@ -121,7 +126,10 @@ export function App() {
 
   const [snapshot, setSnapshot] = useState<Snapshot>({ jobs: [], groups: [] });
   const insights = useDownloadInsights(snapshot);
-  const [panel, setPanel] = useState<'commands' | 'insights' | null>(null);
+  const [panel, setPanel] = useState<'insights' | null>(null);
+  // A shortcut or a command that wants the one field, kept until the field is on screen.
+  const [fieldRequest, setFieldRequest] = useState<FieldRequest | null>(null);
+  const fieldRequestDone = useCallback(() => setFieldRequest(null), []);
   const [deletion, setDeletion] = useState<DeleteTarget | null>(null);
   const deleting = useRef(false);
   const [hasSnapshot, setHasSnapshot] = useState(false);
@@ -131,6 +139,8 @@ export function App() {
   const [status, setStatus] = useState<AppStatus | null>(null);
   const [startup, setStartup] = useState<'loading' | 'failed' | 'retrying'>('loading');
   const [filter, setFilter] = useState<Filter>('all');
+  // Only "Show all in the list" sets it. What is typed in the field never filters the list.
+  const [search, setSearch] = useState('');
   // handoffId: the browser hand-off this dialog shows; null for a link pasted in the bar.
   const [adding, setAdding] = useState<Adding | null>(null);
   // null: Settings is closed. Open: the section to scroll to, null for the top.
@@ -151,7 +161,21 @@ export function App() {
   const savedLang = resolveLang(settings?.language ?? 'system', navigator.language);
   const lang = settingsAt?.language ? resolveLang(settingsAt.language, navigator.language) : savedLang;
   setLanguage(lang);
-  const dock = useDockWindow(setSettings);
+  /** The whole queue, so that nothing can hide a download that is already in it. */
+  const clearList = useCallback(() => {
+    setFilter('all');
+    setSearch('');
+  }, []);
+  const [revealRow, shown, forgetShown] = useQueueReveal();
+  const reveal = useCallback((target: Destination) => {
+    clearList();
+    revealRow(target);
+  }, [clearList, revealRow]);
+  const dock = useDockWindow(setSettings, id => {
+    const job = snapshot.jobs.find(candidate => candidate.id === id);
+    if (job) reveal({ kind: 'job', id, groupId: job.groupId });
+    return job !== undefined;
+  });
   const docked = dock.mode !== 'full';
   useEffect(() => {
     if (docked || !dockCommandError) return;
@@ -329,9 +353,17 @@ export function App() {
     pasteTrack.current = pasteStarted(pasteTrack.current);
     onProbeEnd(latestPaste(pasteTrack.current));
   }, [onProbeEnd]);
+  // What was just added, until the queue shows it.
+  const [added, setAdded] = useState<(Added & { at: number; revision: number }) | null>(null);
+  const typed = useRef(draft.revision);
+  typed.current = draft.revision;
+  const showAdded = useCallback((urls: string[], known: ReadonlySet<string>) => {
+    clearList();
+    setAdded(old => ({ urls: [...old?.urls ?? [], ...urls], known: old?.known ?? known,
+      at: performance.now(), revision: typed.current }));
+  }, [clearList]);
   const inspectQueue = useCallback(async () => {
-    setLibrary(false);
-    setFilter('all');
+    clearList();
     // Move focus with the user's action. A late IPC reply must never interrupt typing.
     const trigger = document.activeElement;
     requestAnimationFrame(() => {
@@ -340,9 +372,9 @@ export function App() {
       }
     });
     return await refresh() && !model.current.adding && !model.current.settingsOpen;
-  }, [refresh]);
+  }, [refresh, clearList]);
   const batch = usePasteBatch({ snapshot: prevSnapshot, onProbeStart, onProbeEnd, openAdding, invalidateProbe,
-    toolsStarting: status?.engine.state === 'starting', onInspect: inspectQueue });
+    toolsStarting: status?.engine.state === 'starting', onInspect: inspectQueue, onAdded: showAdded });
   const { preempt, acceptDrop } = batch;
 
   useEffect(() => {
@@ -467,33 +499,46 @@ export function App() {
   // While a dialog is open the rail and the frame are inert: Tab and clicks cannot reach the list, the strip, the banners
   // or the rail behind it.
   const dialogOpen = settingsAt !== null || adding !== null || batch.visible || deletion !== null || editor !== null || panel !== null;
-  const dockDisabled = takingOffers > 0 || dialogOpen || pastedProbe || dock.moving || saveLocked || !!drop || docked;
-  const canOpen = loaded && status?.engine.state !== 'notInstalled' && !dockDisabled;
+  // The user went on to something else while the list was late, so nothing may take the focus from there.
+  const awaiting = added !== null && !dialogOpen && !docked;
   useEffect(() => {
-    if (!canOpen) return;
+    if (!awaiting) return;
+    // Any key but one that is still held from Add, or a modifier on its own.
+    const moved = (e: Event) => {
+      if (!(e instanceof KeyboardEvent) || !(e.repeat || ['Control', 'Shift', 'Alt', 'Meta'].includes(e.key))) setAdded(null);
+    };
+    window.addEventListener('keydown', moved, true);
+    window.addEventListener('pointerdown', moved, true);
+    return () => {
+      window.removeEventListener('keydown', moved, true);
+      window.removeEventListener('pointerdown', moved, true);
+    };
+  }, [awaiting]);
+  // Take the user to what they added, once every window is closed. A text typed since then keeps the focus.
+  useEffect(() => {
+    if (!added || dialogOpen || docked) return;
+    const targets = addedDownloads(added, snapshot);
+    if (targets === null && performance.now() - added.at < ADDED_WAIT_MS) return;
+    setAdded(null);
+    const [first, ...others] = targets ?? [];
+    if (!first || (draft.text !== '' && draft.revision !== added.revision)) return;
+    const also = others.map(target => target.id);
+    reveal(first.kind === 'group' ? { kind: 'group', id: first.id, closed: true, also } : { kind: 'job', id: first.id, groupId: null, also });
+  }, [added, dialogOpen, docked, snapshot, draft.text, draft.revision, reveal]);
+  const dockDisabled = takingOffers > 0 || dialogOpen || pastedProbe || dock.moving || saveLocked || !!drop || docked;
+  // A running link check does not close the field: its results then keep to this screen.
+  const canSearch = loaded && status?.engine.state !== 'notInstalled' && !dialogOpen && !docked && !dock.moving
+    && takingOffers === 0 && !saveLocked && !drop;
+  useEffect(() => {
+    if (!canSearch) return;
     const shortcut = (e: KeyboardEvent) => {
-      if (!isCommandKey(e, library) || model.current.adding) return;
+      if (!isCommandKey(e) || model.current.adding) return;
       e.preventDefault();
-      setPanel('commands');
+      setFieldRequest('results');
     };
     window.addEventListener('keydown', shortcut);
     return () => window.removeEventListener('keydown', shortcut);
-  }, [canOpen, library]);
-  const afterClose = useRef<'link' | 'saved' | null>(null);
-  useEffect(() => {
-    const action = afterClose.current;
-    afterClose.current = null;
-    if (!action || !canOpen || model.current.adding) return;
-    if (action === 'saved') {
-      const button = document.querySelector<HTMLButtonElement>('.urlbar button[data-sync="saved"]:enabled');
-      button?.focus();
-      if (button?.getAttribute('aria-expanded') === 'false') button.click();
-    } else {
-      const input = document.querySelector<HTMLInputElement>('.urlbar input');
-      input?.focus();
-      input?.select();
-    }
-  }, [panel, canOpen]);
+  }, [canSearch]);
   const entry = useRef<FollowAction | null>(null);
   useLayoutEffect(() => {
     entry.current = dockDisabled ? null : (id, opener, action) => {
@@ -504,7 +549,7 @@ export function App() {
     };
   });
   const follow = useCallback<FollowAction>((id, opener, action) => entry.current?.(id, opener, action), []);
-  const toastAction = useToastActions(snapshot, filter, setFilter, setMessage, dialogOpen || docked, () => setLibrary(false));
+  const toastAction = toastActions(snapshot, setMessage, dialogOpen || docked, reveal);
   const requestSettings = (section: SettingsSection | null) => {
     if (!settingsDisabled) setSettingsAt({ section });
   };
@@ -518,8 +563,16 @@ export function App() {
   // No dependency, so the context value is the same on every render.
   const showAll = useCallback(() => {
     setFilter('all');
+    setSearch('');
     document.querySelector<HTMLElement>('.rail-filters .rail-item')?.focus();
   }, []);
+
+  /** Its button goes with the limit, so the focus moves to the filter that it opened. */
+  function showFailed() {
+    setSearch('');
+    setFilter('failed');
+    document.querySelector<HTMLElement>('.rail-filters [data-filter=failed]')?.focus();
+  }
 
   async function runBannerAction(action: BannerAction) {
     if (action === 'confirmStraysGone' && !window.confirm(S.confirmStraysGone)) return;
@@ -561,47 +614,75 @@ export function App() {
     );
   }
 
-  const openLibrary = () => { setView('pulse'); setFilter('all'); setLibrary(true); };
   const openDock = () => {
     batch.interruptInspection();
     void dock.move('compact');
   };
+  const commands = (link: string) => queueCommands({
+    settings: requestSettings, view: switchView, dock: openDock,
+    filter: next => { setSearch(''); setFilter(next); },
+    insights: () => setPanel('insights'),
+    saved: hasSavedPlaylists() ? () => setFieldRequest('saved') : undefined,
+    review: batch.canStart ? batch.openLinks : batch.urlProps.resumeReview,
+    tool: mode => {
+      setEditor(mode === 'convert' ? { mode, jobId: snapshot.jobs.find(canEdit)?.id ?? '' } : { mode, url: link });
+    },
+    motion: osReduced ? undefined : () => setMotion(value => !value),
+    sound: toggle,
+    state: { resume: !batch.canStart, view, failed: counts.failed > 0, motion, sound: enabled },
+  });
   const counts = filterCounts(snapshot.jobs);
+  const found = search ? searchItems(listItems(snapshot, filter), search)
+    .reduce((sum, item) => sum + (item.kind === 'job' ? 1 : item.visible.length), 0) : 0;
   const totals = summary(snapshot.jobs);
   const minute = status.schedule?.startMinute === undefined ? settings.startWindow?.startMinute : status.schedule.startMinute;
   const waiting = status.schedule?.startsAllowed === false && minute != null
     ? clockText(minute) : null;
 
   return (
-    <div className="app" data-library={library || undefined} data-docked={docked || undefined} data-view={library ? 'library' : view} data-filter={filter} data-reduced={motionState.reduced || undefined}>
+    <div className="app" data-docked={docked || undefined} data-view={view} data-filter={filter} data-reduced={motionState.reduced || undefined}>
       {!dialogOpen && !docked && <ActionHint />}
       <Rail updateAvailable={updates.available} onOpenSettings={() => requestSettings(updates.available ? 'tools' : null)} settingsDisabled={settingsDisabled} inert={dialogOpen}>
-        <ViewControls presentation={presentation} library={library} libraryDisabled={pastedProbe || !!drop || dock.moving}
-          openCommands={() => setPanel('commands')} openInsights={() => setPanel('insights')}
-          openLibrary={openLibrary} setView={switchView} toggleMotion={() => setMotion(value => !value)}
+        <ViewControls presentation={presentation}
+          openInsights={() => setPanel('insights')}
+          setView={switchView} toggleMotion={() => setMotion(value => !value)}
           openDock={openDock} dockDisabled={dockDisabled}
           toggleSound={toggle} soundFailed={failed} osReduced={osReduced} />
       </Rail>
 
       <div className="frame" inert={dialogOpen}>
-        {!library && <>
         <SummaryStrip summary={totals} view={view} reduced={motionState.reduced} modal={dialogOpen} />
         <PlaylistGroups value={snapshot.groups}>
-        <UrlBar
+        <Omnibox
           defaultQuality={settings.defaultQuality}
           draft={draft}
           setDraft={setDraft}
           onProbeStart={onProbeStart}
           onProbeEnd={onProbeEnd}
           onProbed={onProbed}
+          stopCheck={pastedProbe ? invalidateProbe : undefined}
           shortcutEnabled={!dialogOpen && !docked && !dock.moving}
+          snapshot={snapshot}
+          commands={commands}
+          request={fieldRequest}
+          onRequestDone={fieldRequestDone}
+          onReveal={reveal}
+          onSearch={query => { setFilter('all'); setSearch(query); }}
           {...batch.urlProps}
         />
         </PlaylistGroups>
         <QueueFilters filter={filter} counts={counts} onFilter={setFilter}>
-          {filter === 'failed' && <RetryFailed jobs={snapshot.jobs} onError={setMessage} />}
+          <ChangeAll visible={filter === 'all' && !search} jobs={snapshot.jobs} onError={setMessage} />
+          {filter === 'failed' && !search && <RetryFailed jobs={snapshot.jobs} onError={setMessage} />}
         </QueueFilters>
-        </>}
+        {search && <div className="list-search">
+          <span role="status">{S.omnibox.found(found, search)}</span>
+          <button type="button" data-control="clear-search" onClick={() => {
+            setSearch('');
+            // The button goes with the search, so the focus moves to a control that starts nothing.
+            document.querySelector<HTMLElement>('.rail-filters [aria-pressed=true]')?.focus();
+          }}><Icon name="close" size={15} />{S.omnibox.clearSearch}</button>
+        </div>}
         {!docked && dock.notice && (
           <div className="dock-feedback" role="status">
             <span>{dock.notice}</span>
@@ -629,12 +710,9 @@ export function App() {
                     <RequestDeleteContext value={requestDelete}>
                       <FollowContext value={dockDisabled ? null : follow}>
                       <MediaContext value={setEditor}>
-                        {library ? (
-                          <Library snapshot={snapshot} filter={filter} onFilter={setFilter} onError={setMessage}
-                            speed={totals.speed} reduced={motionState.reduced} modal={dialogOpen || docked}
-                            draft={draft.text} add={() => batch.canStart ? batch.openLinks() : batch.urlProps.resumeReview?.()}
-                            resume={!batch.canStart} />
-                        ) : <JobList snapshot={snapshot} filter={filter} onError={setMessage} />}
+                        <JobList search={search} snapshot={snapshot} filter={filter} shown={shown} onLeave={forgetShown} failed={counts.failed}
+                          onShowFailed={showFailed}
+                          onConnect={() => requestSettings('browser')} onError={setMessage} />
                       </MediaContext>
                       </FollowContext>
                     </RequestDeleteContext>
@@ -690,18 +768,6 @@ export function App() {
       )}
 
       {panel === 'insights' && <DownloadInsights data={insights} onClose={() => setPanel(null)} />}
-      {panel === 'commands' && <CommandPalette onClose={() => setPanel(null)} commands={queueCommands({
-        settings: requestSettings, view: switchView, library: openLibrary, dock: openDock,
-        filter: setFilter, insights: () => setPanel('insights'),
-        link: () => { setLibrary(false); afterClose.current = 'link'; },
-        saved: savedPlaylists.read().lists.length
-          ? () => { setLibrary(false); afterClose.current = 'saved'; } : undefined,
-        review: batch.canStart ? batch.openLinks : batch.urlProps.resumeReview,
-        resume: !batch.canStart,
-        tool: mode => setEditor(mode === 'convert'
-          ? { mode, jobId: snapshot.jobs.find(canEdit)?.id ?? '' }
-          : { mode, url: draft.text }),
-      })} />}
 
       {settingsAt && (
         <SettingsDialog
@@ -727,6 +793,7 @@ export function App() {
           key={adding.handoffId ?? adding.batchId ?? 'own'}
           {...batch.addProps(adding.batchId, adding.probe)}
           jobs={snapshot.jobs}
+          groups={snapshot.groups}
           waiting={waiting}
           toolsStarting={status.engine.state === 'starting'}
           requestedQuality={adding.quality}
@@ -743,8 +810,9 @@ export function App() {
           // Bound to this render's handoffId, the same value as the handoffId prop beside it, so every onClose a dialog
           // holds (its mount-time acknowledgement included) closes only that dialog (NB1).
           onClose={() => closeAdding(adding.handoffId)}
-          onAdded={() => {
+          onAdded={known => {
             if (adding.retry) batch.clearSingle();
+            showAdded([adding.url], known);
             rememberThumb(thumbs.current, adding.url, adding.probe.kind === 'media' ? adding.probe.thumbnail : null);
             setGalleryThumbs(new Map(thumbs.current));
           }}

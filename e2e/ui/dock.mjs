@@ -74,8 +74,7 @@ export async function dock(check) {
     await open(page);
     assert.equal(await page.locator('.fd-shell').getAttribute('data-following'), 'false');
   });
-  await check({ name: 'Library shows a rejected Follow and can retry', language: 'en', snapshot: selectedQueue }, async page => {
-    await page.locator('[data-control=library]').click();
+  await check({ name: 'the list shows a rejected Follow and can retry', language: 'en', snapshot: selectedQueue }, async page => {
     await page.evaluate(() => { window.fixture.refuseDock = true; });
     await page.locator('[data-queue-id=chosen] [data-action=more]').click();
     await page.locator('[data-menu-action=follow]').click();
@@ -458,8 +457,7 @@ export async function dock(check) {
     await page.keyboard.press('Escape');
     await page.locator('.fd-shell[data-expanded=false]').waitFor();
   });
-  for (const library of [true, false]) await check({ name: (library ? 'Library ' : '') + 'speed readback failure locks presets until read retry', language: 'en', snapshot: sample, stacked: true }, async page => {
-    if (library) await page.locator('[data-control=library]').click();
+  await check({ name: 'speed readback failure locks presets until read retry', language: 'en', snapshot: sample, stacked: true }, async page => {
     await expand(page);
     await page.evaluate(() => {
       window.fixture.loseSpeedReply = true;

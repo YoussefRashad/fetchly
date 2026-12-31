@@ -36,17 +36,6 @@ export function ProbePreview({ token, active, cancel, defaultQuality, choose }: 
       clearTimeout(slowTimer);
     };
   }, [token]);
-  useEffect(() => {
-    if (!active) return;
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return;
-      event.preventDefault();
-      cancel();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [active, cancel]);
-
   if (!active) return null;
 
   return (
